@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">OmniFormat</string>
+    <string name="qs_tile_label">OmniFormat 快转</string>
+    <string name="widget_description">快速导入转换、离线 OCR 与 PDF 水印一键直达</string>
+    <string name="widget_btn_import">快速导入</string>
+    <string name="widget_btn_ocr">离线 OCR</string>
+    <string name="widget_btn_watermark">PDF 水印</string>
+    <string name="widget_idle_status">离线 93 种格式 · 随时一键转换</string>
+</resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="import_staging" path="import_staging/" />
+    <cache-path name="export_temp" path="export_temp/" />
+    <external-path name="downloads" path="Download/" />
+</paths>

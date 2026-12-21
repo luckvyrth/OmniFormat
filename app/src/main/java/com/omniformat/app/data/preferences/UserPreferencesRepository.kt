@@ -1,0 +1,262 @@
+package com.omniformat.app.data.preferences
+
+import android.content.Context
+import com.omniformat.app.domain.model.AccentPreset
+import com.omniformat.app.domain.model.AppLanguage
+import com.omniformat.app.domain.model.ColorStyle
+import com.omniformat.app.domain.model.DuotonePreset
+import com.omniformat.app.domain.model.LiquidGlassLevel
+import com.omniformat.app.domain.model.SliderStyle
+import com.omniformat.app.domain.model.ThemeMode
+import com.omniformat.app.domain.model.TileStyle
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class UserPreferencesRepository @Inject constructor(
+    @ApplicationContext context: Context
+) {
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun isDynamicColorEnabled(): Boolean =
+        prefs.getBoolean(KEY_DYNAMIC_COLOR, false)
+
+    fun setDynamicColorEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DYNAMIC_COLOR, enabled).apply()
+    }
+
+    fun getLiquidGlassLevel(): LiquidGlassLevel {
+        val raw = prefs.getString(KEY_LIQUID_GLASS_LEVEL, null)
+        return LiquidGlassLevel.entries.firstOrNull { it.name == raw } ?: LiquidGlassLevel.STANDARD
+    }
+
+    fun setLiquidGlassLevel(level: LiquidGlassLevel) {
+        prefs.edit().putString(KEY_LIQUID_GLASS_LEVEL, level.name).apply()
+    }
+
+    fun getAppLanguage(): AppLanguage {
+        val raw = prefs.getString(KEY_APP_LANGUAGE, null)
+        return AppLanguage.entries.firstOrNull { it.name == raw } ?: AppLanguage.ZH_CN
+    }
+
+    fun setAppLanguage(language: AppLanguage) {
+        prefs.edit().putString(KEY_APP_LANGUAGE, language.name).apply()
+    }
+
+    fun getThemeMode(): ThemeMode {
+        val raw = prefs.getString(KEY_THEME_MODE, null)
+        return ThemeMode.entries.firstOrNull { it.name == raw } ?: ThemeMode.SYSTEM
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
+    }
+
+    fun getAccentPreset(): AccentPreset {
+        val raw = prefs.getString(KEY_ACCENT_PRESET, null)
+        return AccentPreset.entries.firstOrNull { it.name == raw } ?: AccentPreset.IOS_BLUE
+    }
+
+    fun setAccentPreset(preset: AccentPreset) {
+        prefs.edit().putString(KEY_ACCENT_PRESET, preset.name).apply()
+    }
+
+    fun getColorStyle(): ColorStyle {
+        val raw = prefs.getString(KEY_COLOR_STYLE, null)
+        return ColorStyle.entries.firstOrNull { it.name == raw } ?: ColorStyle.VIVID
+    }
+
+    fun setColorStyle(style: ColorStyle) {
+        prefs.edit().putString(KEY_COLOR_STYLE, style.name).apply()
+    }
+
+    fun getTileStyle(): TileStyle {
+        val raw = prefs.getString(KEY_TILE_STYLE, null)
+        return TileStyle.entries.firstOrNull { it.name == raw } ?: TileStyle.STAMP_SLOT
+    }
+
+    fun setTileStyle(style: TileStyle) {
+        prefs.edit().putString(KEY_TILE_STYLE, style.name).apply()
+    }
+
+    fun getSliderStyle(): SliderStyle {
+        val raw = prefs.getString(KEY_SLIDER_STYLE, null)
+        return SliderStyle.entries.firstOrNull { it.name == raw } ?: SliderStyle.SEA_WAVE
+    }
+
+    fun setSliderStyle(style: SliderStyle) {
+        prefs.edit().putString(KEY_SLIDER_STYLE, style.name).apply()
+    }
+
+    fun isCustomAccentEnabled(): Boolean =
+        prefs.getBoolean(KEY_CUSTOM_ACCENT_ENABLED, false)
+
+    fun setCustomAccentEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CUSTOM_ACCENT_ENABLED, enabled).apply()
+    }
+
+    fun getCustomAccentArgb(): Long {
+        val raw = prefs.getLong(KEY_CUSTOM_ACCENT_ARGB, DEFAULT_CUSTOM_ACCENT_ARGB)
+        return 0xFF000000L or (raw and 0xFFFFFFL)
+    }
+
+    fun hasSavedCustomAccent(): Boolean =
+        prefs.getBoolean(KEY_HAS_SAVED_CUSTOM_ACCENT, false)
+
+    fun setCustomAccentArgb(argb: Long) {
+        val opaque = 0xFF000000L or (argb and 0xFFFFFFL)
+        prefs.edit()
+            .putLong(KEY_CUSTOM_ACCENT_ARGB, opaque)
+            .putBoolean(KEY_HAS_SAVED_CUSTOM_ACCENT, true)
+            .apply()
+    }
+
+    fun getDuotonePreset(): DuotonePreset? {
+        if (!prefs.contains(KEY_DUOTONE_PRESET)) {
+            return DEFAULT_DUOTONE_PRESET
+        }
+        val raw = prefs.getString(KEY_DUOTONE_PRESET, null) ?: return null
+        if (raw == VALUE_DUOTONE_NONE) return null
+        return DuotonePreset.entries.firstOrNull { it.name == raw }
+    }
+
+    fun getLastDuotonePreset(): DuotonePreset {
+        val raw = prefs.getString(KEY_LAST_DUOTONE_PRESET, null)
+            ?: prefs.getString(KEY_DUOTONE_PRESET, null)
+        return DuotonePreset.entries.firstOrNull { it.name == raw }
+            ?: DEFAULT_DUOTONE_PRESET
+    }
+
+    fun setDuotonePreset(preset: DuotonePreset?) {
+        val editor = prefs.edit()
+        if (preset == null) {
+            editor.putString(KEY_DUOTONE_PRESET, VALUE_DUOTONE_NONE)
+        } else {
+            editor.putString(KEY_DUOTONE_PRESET, preset.name)
+            editor.putString(KEY_LAST_DUOTONE_PRESET, preset.name)
+        }
+        editor.apply()
+    }
+
+    fun isDuotoneSwapped(): Boolean {
+        if (prefs.contains(KEY_DUOTONE_SWAPPED)) {
+            return prefs.getBoolean(KEY_DUOTONE_SWAPPED, false)
+        }
+        return !prefs.contains(KEY_DUOTONE_PRESET) && DEFAULT_DUOTONE_SWAPPED
+    }
+
+    fun setDuotoneSwapped(swapped: Boolean) {
+        prefs.edit().putBoolean(KEY_DUOTONE_SWAPPED, swapped).apply()
+    }
+
+    fun getDuotoneSwappedPresets(): Set<DuotonePreset> {
+        if (prefs.contains(KEY_DUOTONE_SWAPPED_PRESETS)) {
+            val rawSet = prefs.getStringSet(KEY_DUOTONE_SWAPPED_PRESETS, emptySet()).orEmpty()
+            return rawSet.mapNotNull { name -> DuotonePreset.entries.firstOrNull { it.name == name } }.toSet()
+        }
+        if (prefs.contains(KEY_DUOTONE_SWAPPED)) {
+            val active = getDuotonePreset()
+            return if (active != null && prefs.getBoolean(KEY_DUOTONE_SWAPPED, false)) setOf(active) else emptySet()
+        }
+        return if (DEFAULT_DUOTONE_SWAPPED) setOf(DEFAULT_DUOTONE_PRESET) else emptySet()
+    }
+
+    fun setDuotoneSwappedPresets(presets: Set<DuotonePreset>) {
+        val active = getDuotonePreset()
+        prefs.edit()
+            .putStringSet(KEY_DUOTONE_SWAPPED_PRESETS, HashSet(presets.map { it.name }))
+            .putBoolean(KEY_DUOTONE_SWAPPED, active != null && active in presets)
+            .apply()
+    }
+
+    fun getCornerRadiusDp(): Float =
+        prefs.getFloat(KEY_CORNER_RADIUS_DP, DEFAULT_CORNER_RADIUS_DP)
+            .coerceIn(MIN_CORNER_RADIUS_DP, MAX_CORNER_RADIUS_DP)
+
+    fun setCornerRadiusDp(radiusDp: Float) {
+        val clamped = radiusDp.coerceIn(MIN_CORNER_RADIUS_DP, MAX_CORNER_RADIUS_DP)
+        prefs.edit().putFloat(KEY_CORNER_RADIUS_DP, clamped).apply()
+    }
+
+    fun hasRequestedNotificationPermission(): Boolean =
+        prefs.getBoolean(KEY_NOTIF_PERM_REQUESTED, false)
+
+    fun markNotificationPermissionRequested() {
+        prefs.edit().putBoolean(KEY_NOTIF_PERM_REQUESTED, true).apply()
+    }
+
+    fun getOutputSubfolder(): String =
+        sanitizeSubfolder(prefs.getString(KEY_OUTPUT_SUBFOLDER, null) ?: DEFAULT_OUTPUT_SUBFOLDER)
+
+    fun setOutputSubfolder(rawFolder: String): String {
+        val sanitized = sanitizeSubfolder(rawFolder)
+        prefs.edit().putString(KEY_OUTPUT_SUBFOLDER, sanitized).apply()
+        return sanitized
+    }
+
+    fun getTotalConvertedCount(): Long =
+        prefs.getLong(KEY_TOTAL_CONVERTED_COUNT, 0L).coerceAtLeast(0L)
+
+    fun getTotalSavedBytes(): Long =
+        prefs.getLong(KEY_TOTAL_SAVED_BYTES, 0L).coerceAtLeast(0L)
+
+    @Synchronized
+    fun recordCompletedConversion(sourceBytes: Long, outputBytes: Long) {
+        val prevCount = prefs.getLong(KEY_TOTAL_CONVERTED_COUNT, 0L).coerceAtLeast(0L)
+        val prevSaved = prefs.getLong(KEY_TOTAL_SAVED_BYTES, 0L).coerceAtLeast(0L)
+        val savedDelta = if (sourceBytes > 0L && outputBytes > 0L && sourceBytes > outputBytes) {
+            sourceBytes - outputBytes
+        } else {
+            0L
+        }
+        prefs.edit()
+            .putLong(KEY_TOTAL_CONVERTED_COUNT, prevCount + 1L)
+            .putLong(KEY_TOTAL_SAVED_BYTES, prevSaved + savedDelta)
+            .apply()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "omniformat_user_prefs"
+        private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
+        private const val KEY_LIQUID_GLASS_LEVEL = "liquid_glass_level"
+        private const val KEY_APP_LANGUAGE = "app_language"
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_ACCENT_PRESET = "accent_preset"
+        private const val KEY_COLOR_STYLE = "color_style"
+        private const val KEY_TILE_STYLE = "tile_style"
+        private const val KEY_SLIDER_STYLE = "slider_style"
+        private const val KEY_CUSTOM_ACCENT_ENABLED = "custom_accent_enabled"
+        private const val KEY_CUSTOM_ACCENT_ARGB = "custom_accent_argb"
+        private const val KEY_HAS_SAVED_CUSTOM_ACCENT = "has_saved_custom_accent"
+        private const val KEY_DUOTONE_PRESET = "duotone_preset"
+        private const val VALUE_DUOTONE_NONE = "NONE"
+        private const val KEY_LAST_DUOTONE_PRESET = "duotone_last_preset"
+        private const val KEY_DUOTONE_SWAPPED = "duotone_swapped"
+        private const val KEY_DUOTONE_SWAPPED_PRESETS = "duotone_swapped_presets"
+        private const val KEY_CORNER_RADIUS_DP = "corner_radius_dp"
+        private const val KEY_OUTPUT_SUBFOLDER = "output_subfolder"
+        private const val KEY_NOTIF_PERM_REQUESTED = "notification_permission_requested"
+        private const val KEY_TOTAL_CONVERTED_COUNT = "stats_total_converted_count"
+        private const val KEY_TOTAL_SAVED_BYTES = "stats_total_saved_bytes"
+
+        const val DEFAULT_CUSTOM_ACCENT_ARGB = 0xFF0A84FFL
+        val DEFAULT_DUOTONE_PRESET: DuotonePreset = DuotonePreset.EBONY_TEA_ROSE
+        const val DEFAULT_DUOTONE_SWAPPED: Boolean = true
+
+        const val MIN_CORNER_RADIUS_DP = 8f
+        const val MAX_CORNER_RADIUS_DP = 28f
+        const val DEFAULT_CORNER_RADIUS_DP = 28f
+        const val DEFAULT_OUTPUT_SUBFOLDER = "OmniFormat"
+
+        fun sanitizeSubfolder(raw: String): String {
+            val cleaned = raw.replace(Regex("[\\u0000-\\u001F\\u007F]"), "")
+                .trim()
+                .replace(Regex("[\\\\/:*?\"<>|.]"), "_")
+                .trim { it <= ' ' || it == '_' }
+                .take(48)
+                .trimEnd()
+            return cleaned.ifBlank { DEFAULT_OUTPUT_SUBFOLDER }
+        }
+    }
+}

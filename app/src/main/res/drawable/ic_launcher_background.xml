@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <!-- Full-bleed matte Ebony Olive matching the V8 emblem core (zero outer background margin) -->
+    <gradient
+        android:angle="315"
+        android:startColor="#FF52594B"
+        android:centerColor="#FF4D5346"
+        android:endColor="#FF464C3F"
+        android:type="linear" />
+</shape>
