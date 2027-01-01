@@ -1,0 +1,83 @@
+# OmniFormat ART Baseline Profile (Human-Readable Format)
+# Compiled natively by AGP into assets/dexopt/baseline.prof without extra Gradle plugins.
+
+# --- Application & Activity startup ---
+Lcom/omniformat/app/OmniFormatApp;
+HSPLcom/omniformat/app/OmniFormatApp;-><init>()V
+HSPLcom/omniformat/app/OmniFormatApp;->onCreate()V
+HSPLcom/omniformat/app/OmniFormatApp;->getWorkManagerConfiguration()Landroidx/work/Configuration;
+PLcom/omniformat/app/OmniFormatApp;->onTrimMemory(I)V
+
+Lcom/omniformat/app/MainActivity;
+HSPLcom/omniformat/app/MainActivity;-><init>()V
+HSPLcom/omniformat/app/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/omniformat/app/MainActivity;->onNewIntent(Landroid/content/Intent;)V
+HSPLcom/omniformat/app/MainActivity;->handleIncomingIntent(Landroid/content/Intent;)V
+HSPLcom/omniformat/app/MainActivity;->requestHighRefreshRate()V
+
+# --- Preferences & System AppWidget ---
+Lcom/omniformat/app/data/preferences/UserPreferencesRepository;
+HSPLcom/omniformat/app/data/preferences/UserPreferencesRepository;->getAppLanguage()Lcom/omniformat/app/domain/model/AppLanguage;
+HSPLcom/omniformat/app/data/preferences/UserPreferencesRepository;->getThemeMode()Lcom/omniformat/app/domain/model/ThemeMode;
+HSPLcom/omniformat/app/data/preferences/UserPreferencesRepository;->getLiquidGlassLevel()Lcom/omniformat/app/domain/model/LiquidGlassLevel;
+HSPLcom/omniformat/app/data/preferences/UserPreferencesRepository;->getCornerRadiusDp()F
+HSPLcom/omniformat/app/data/preferences/UserPreferencesRepository;->isWidgetHideFilename()Z
+
+Lcom/omniformat/app/system/OmniQuickWidgetProvider;
+Lcom/omniformat/app/system/OmniQuickWidgetProvider$Companion;
+SPLcom/omniformat/app/system/OmniQuickWidgetProvider;->onUpdate(Landroid/content/Context;Landroid/appwidget/AppWidgetManager;[I)V
+SPLcom/omniformat/app/system/OmniQuickWidgetProvider$Companion;->resolveDisplayStatus(Ljava/lang/String;ZLcom/omniformat/app/domain/model/AppLanguage;)Ljava/lang/String;
+Lcom/omniformat/app/system/OmniShortcutManager;
+
+# --- Home & Tools UI screens ---
+Lcom/omniformat/app/ui/home/HomeScreenKt;
+Lcom/omniformat/app/ui/home/HomeViewModel;
+Lcom/omniformat/app/ui/tools/ToolsScreenKt;
+Lcom/omniformat/app/ui/components/AdaptiveLayoutKt;
+Lcom/omniformat/app/ui/components/HeroImportCardKt;
+Lcom/omniformat/app/ui/components/TaskRecordCardKt;
+Lcom/omniformat/app/ui/components/FormatGridComponentsKt;
+Lcom/omniformat/app/ui/components/SquircleShapeKt;
+Lcom/omniformat/app/ui/components/OmniBrandIcons;
+Lcom/omniformat/app/ui/components/OmniUiIcons;
+
+# --- Liquid Glass & Theme hot rendering path ---
+Lcom/omniformat/app/ui/components/GlassSurfaceKt;
+Lcom/omniformat/app/ui/components/LiquidGlassShaderKt;
+Lcom/omniformat/app/ui/components/OmniLiquidGlassShader;
+Lcom/omniformat/app/ui/components/OpticalRenderEffectCache;
+HSPLcom/omniformat/app/ui/components/OpticalRenderEffectCache;-><init>()V
+HSPLcom/omniformat/app/ui/components/OpticalRenderEffectCache;->matches(IIFFFFFFFFZI)Z
+HSPLcom/omniformat/app/ui/components/OpticalRenderEffectCache;->store(IIFFFFFFFFZILjava/lang/Object;)Ljava/lang/Object;
+Lcom/omniformat/app/ui/theme/ThemeKt;
+Lcom/omniformat/app/ui/theme/ColorKt;
+Lcom/omniformat/app/ui/theme/TypeKt;
+
+# --- Domain models & Format routing ---
+Lcom/omniformat/app/domain/model/FileFormat;
+Lcom/omniformat/app/domain/model/AppLanguage;
+Lcom/omniformat/app/domain/routing/FormatRouter;
+HSPLcom/omniformat/app/domain/routing/FormatRouter;-><clinit>()V
+HSPLcom/omniformat/app/domain/routing/FormatRouter;->targetsFor(Lcom/omniformat/app/domain/model/FileFormat;Z)Ljava/util/List;
+HSPLcom/omniformat/app/domain/routing/FormatRouter;->directTargetsFor(Lcom/omniformat/app/domain/model/FileFormat;Z)Ljava/util/List;
+HSPLcom/omniformat/app/domain/routing/FormatRouter;->commonTargetsFor(Ljava/util/List;Z)Ljava/util/List;
+
+Lcom/omniformat/app/domain/routing/RoutePlanner;
+HSPLcom/omniformat/app/domain/routing/RoutePlanner;-><clinit>()V
+HSPLcom/omniformat/app/domain/routing/RoutePlanner;->findRoute(Lcom/omniformat/app/domain/model/FileFormat;Lcom/omniformat/app/domain/model/FileFormat;ZI)Ljava/util/List;
+HSPLcom/omniformat/app/domain/routing/RoutePlanner;->multiHopTargetsFor(Lcom/omniformat/app/domain/model/FileFormat;I)Ljava/util/List;
+
+# --- 5-Language localization bundle ---
+Lcom/omniformat/app/ui/theme/OmniStrings;
+Lcom/omniformat/app/ui/theme/OmniStringsKt;
+HSPLcom/omniformat/app/ui/theme/OmniStringsKt;->stringsForLanguage(Lcom/omniformat/app/domain/model/AppLanguage;)Lcom/omniformat/app/ui/theme/OmniStrings;
+Lcom/omniformat/app/ui/theme/OmniStringsZhCnKt;
+HSPLcom/omniformat/app/ui/theme/OmniStringsZhCnKt;->buildZhCnStrings()Lcom/omniformat/app/ui/theme/OmniStrings;
+Lcom/omniformat/app/ui/theme/OmniStringsZhTwKt;
+SPLcom/omniformat/app/ui/theme/OmniStringsZhTwKt;->buildZhTwStrings()Lcom/omniformat/app/ui/theme/OmniStrings;
+Lcom/omniformat/app/ui/theme/OmniStringsEnKt;
+SPLcom/omniformat/app/ui/theme/OmniStringsEnKt;->buildEnStrings()Lcom/omniformat/app/ui/theme/OmniStrings;
+Lcom/omniformat/app/ui/theme/OmniStringsKoKt;
+SPLcom/omniformat/app/ui/theme/OmniStringsKoKt;->buildKoStrings()Lcom/omniformat/app/ui/theme/OmniStrings;
+Lcom/omniformat/app/ui/theme/OmniStringsJaKt;
+SPLcom/omniformat/app/ui/theme/OmniStringsJaKt;->buildJaStrings()Lcom/omniformat/app/ui/theme/OmniStrings;

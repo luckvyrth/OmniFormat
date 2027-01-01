@@ -9,8 +9,12 @@ import android.os.ParcelFileDescriptor
 import androidx.compose.runtime.Immutable
 import androidx.exifinterface.media.ExifInterface
 import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.FFmpegSession
+import com.arthenica.ffmpegkit.FFmpegSessionCompleteCallback
 import com.arthenica.ffmpegkit.FFprobeKit
+import com.arthenica.ffmpegkit.LogCallback
 import com.arthenica.ffmpegkit.ReturnCode
+import com.arthenica.ffmpegkit.StatisticsCallback
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.ImageEditOptions
 import com.omniformat.app.domain.model.MediaCategory
@@ -18,7 +22,9 @@ import com.omniformat.app.domain.model.QualityPreset
 import com.omniformat.app.domain.model.RedactionBox
 import com.omniformat.app.domain.model.RedactionStroke
 import com.omniformat.app.domain.model.RedactionStyle
+import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDDocumentInformation
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -27,17 +33,29 @@ import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import org.w3c.dom.Document
+import org.w3c.dom.Element
+import org.w3c.dom.Node
+import org.xml.sax.InputSource
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -76,6 +94,28 @@ object PrivacyRedactionMath {
     private val STRIPPED_PNG_CHUNKS = setOf(
         "tEXt", "iTXt", "zTXt", "eXIf", "tIME", "pCAL", "sCAL", "sPLT"
     )
+
+    internal const val MAX_GIF_SCAN_BYTES: Long = 1L * 1024L * 1024L
+    private const val MAX_GIF_COMMENT_BYTES = 1024
+    internal const val MAX_OOXML_PROP_BYTES: Long = 2L * 1024L * 1024L
+    internal const val MAX_OOXML_ZIP_SCAN_ENTRIES = 5_000
+    internal const val MAX_OOXML_COPY_BYTES: Long = 512L * 1024L * 1024L
+    internal val CLEAN_OOXML_CORE_XML: ByteArray = (
+        """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
+            """<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" """ +
+            """xmlns:dc="http://purl.org/dc/elements/1.1/" """ +
+            """xmlns:dcterms="http://purl.org/dc/terms/" """ +
+            """xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"/>"""
+        ).toByteArray(Charsets.UTF_8)
+    internal val CLEAN_OOXML_APP_XML: ByteArray = (
+        """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
+            """<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"/>"""
+        ).toByteArray(Charsets.UTF_8)
+
+    private const val NS_DC = "http://purl.org/dc/elements/1.1/"
+    private const val NS_CP = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties"
+    private const val NS_DCTERMS = "http://purl.org/dc/terms/"
+    private const val NS_EP = "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"
 
     /**
      * Permanently destroys pixel information inside every [RedactionBox] and [RedactionStroke] in-place.
@@ -508,6 +548,447 @@ object PrivacyRedactionMath {
         return -1
     }
 
+    /**
+     * Bounded streaming GIF87a/GIF89a Comment Extension (`0x21 0xFE`) inspector.
+     * Reads at most [maxScanBytes] bytes (default 1 MB) so huge animated GIFs never stall I/O.
+     */
+    fun inspectGifCommentsStream(
+        input: InputStream,
+        maxScanBytes: Long = MAX_GIF_SCAN_BYTES
+    ): List<PrivacyFinding> {
+        val cap = maxScanBytes.coerceAtLeast(0L)
+        if (cap < 13L) return emptyList()
+        var consumed = 0L
+
+        fun readByteBounded(): Int {
+            if (consumed >= cap) return -1
+            val b = input.read()
+            if (b >= 0) consumed++
+            return b
+        }
+
+        fun readExactBounded(dst: ByteArray): Boolean {
+            var off = 0
+            while (off < dst.size) {
+                val rem = cap - consumed
+                if (rem <= 0L) return false
+                val want = min(dst.size - off, min(rem, Int.MAX_VALUE.toLong()).toInt())
+                val n = input.read(dst, off, want)
+                if (n < 0) return false
+                if (n == 0) continue
+                consumed += n
+                off += n
+            }
+            return true
+        }
+
+        fun skipSubBlocks(): Boolean {
+            val scratch = ByteArray(255)
+            while (true) {
+                val blockSize = readByteBounded()
+                if (blockSize < 0) return false
+                if (blockSize == 0) return true
+                var rem = blockSize
+                while (rem > 0) {
+                    val leftBudget = cap - consumed
+                    if (leftBudget <= 0L) return false
+                    val want = min(rem, min(leftBudget, Int.MAX_VALUE.toLong()).toInt())
+                    val n = input.read(scratch, 0, want)
+                    if (n < 0) return false
+                    if (n == 0) continue
+                    consumed += n
+                    rem -= n
+                }
+            }
+        }
+
+        fun skipBytesBounded(count: Int): Boolean {
+            var rem = count
+            val scratch = ByteArray(min(count, 256).coerceAtLeast(1))
+            while (rem > 0) {
+                val leftBudget = cap - consumed
+                if (leftBudget <= 0L) return false
+                val want = min(rem, min(scratch.size, min(leftBudget, Int.MAX_VALUE.toLong()).toInt()))
+                val n = input.read(scratch, 0, want)
+                if (n < 0) return false
+                if (n == 0) continue
+                consumed += n
+                rem -= n
+            }
+            return true
+        }
+
+        val header = ByteArray(6)
+        if (!readExactBounded(header)) return emptyList()
+        val sig = String(header, Charsets.US_ASCII)
+        if (sig != "GIF87a" && sig != "GIF89a") return emptyList()
+
+        val lsd = ByteArray(7)
+        if (!readExactBounded(lsd)) return emptyList()
+        val globalPacked = lsd[4].toInt() and 0xFF
+        if ((globalPacked and 0x80) != 0) {
+            val gctBytes = 3 * (1 shl ((globalPacked and 0x07) + 1))
+            if (!skipBytesBounded(gctBytes)) return emptyList()
+        }
+
+        val findings = ArrayList<PrivacyFinding>()
+        val subBuf = ByteArray(255)
+        while (consumed < cap && findings.size < 24) {
+            when (readByteBounded()) {
+                0x21 -> {
+                    val label = readByteBounded()
+                    if (label < 0) break
+                    if (label == 0xFE) {
+                        val commentOut = ByteArrayOutputStream()
+                        var totalCommentBytes = 0
+                        var terminatedCleanly = false
+                        var truncatedByCap = false
+                        while (true) {
+                            val blockSize = readByteBounded()
+                            if (blockSize < 0) {
+                                truncatedByCap = consumed >= cap
+                                break
+                            }
+                            if (blockSize == 0) {
+                                terminatedCleanly = true
+                                break
+                            }
+                            var rem = blockSize
+                            while (rem > 0) {
+                                val leftBudget = cap - consumed
+                                if (leftBudget <= 0L) {
+                                    truncatedByCap = true
+                                    break
+                                }
+                                val want = min(rem, min(leftBudget, Int.MAX_VALUE.toLong()).toInt())
+                                val n = input.read(subBuf, 0, want)
+                                if (n < 0) break
+                                if (n == 0) continue
+                                consumed += n
+                                rem -= n
+                                totalCommentBytes += n
+                                val room = MAX_GIF_COMMENT_BYTES - commentOut.size()
+                                if (room > 0) {
+                                    commentOut.write(subBuf, 0, min(n, room))
+                                }
+                            }
+                            if (truncatedByCap || rem > 0) break
+                        }
+                        if (totalCommentBytes > 0) {
+                            val rawText = String(commentOut.toByteArray(), Charsets.UTF_8)
+                            val clean = rawText
+                                .replace(Regex("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\r\\n\\t]+"), " ")
+                                .trim()
+                                .take(68)
+                            findings += PrivacyFinding(
+                                key = "GIF:Comment",
+                                valuePreview = clean.ifBlank { "$totalCommentBytes B" },
+                                isHighRisk = true
+                            )
+                        }
+                        if (!terminatedCleanly) break
+                    } else {
+                        if (!skipSubBlocks()) break
+                    }
+                }
+                0x2C -> {
+                    val imgDesc = ByteArray(9)
+                    if (!readExactBounded(imgDesc)) break
+                    val localPacked = imgDesc[8].toInt() and 0xFF
+                    if ((localPacked and 0x80) != 0) {
+                        val lctBytes = 3 * (1 shl ((localPacked and 0x07) + 1))
+                        if (!skipBytesBounded(lctBytes)) break
+                    }
+                    // LZW minimum code size byte
+                    if (readByteBounded() < 0) break
+                    if (!skipSubBlocks()) break
+                }
+                0x3B, -1 -> break
+                else -> break
+            }
+        }
+        return findings
+    }
+
+    /**
+     * Losslessly strips GIF87a/GIF89a Comment Extensions (`0x21 0xFE`) in a streaming O(1)-RAM pass.
+     * Verifies header + Logical Screen Descriptor + optional GCT, copies all image descriptors, LCTs,
+     * LZW sub-blocks, non-comment extensions (including NETSCAPE2.0 and Graphic Control Extensions),
+     * and the `0x3B` trailer verbatim so animated GIFs stay 100% animated.
+     */
+    fun stripGifCommentsStream(input: InputStream, output: OutputStream): Boolean {
+        val header = ByteArray(6)
+        if (!readExact(input, header)) return false
+        val sig = String(header, Charsets.US_ASCII)
+        if (sig != "GIF87a" && sig != "GIF89a") return false
+        output.write(header)
+
+        val lsd = ByteArray(7)
+        if (!readExact(input, lsd)) return false
+        output.write(lsd)
+
+        val buf = ByteArray(768)
+        val globalPacked = lsd[4].toInt() and 0xFF
+        if ((globalPacked and 0x80) != 0) {
+            val gctBytes = 3L * (1L shl ((globalPacked and 0x07) + 1))
+            if (!copyExact(input, output, gctBytes, buf)) return false
+        }
+
+        val imgDesc = ByteArray(9)
+        while (true) {
+            when (input.read()) {
+                0x21 -> {
+                    val label = input.read()
+                    if (label < 0) return false
+                    if (label == 0xFE) {
+                        if (!skipGifSubBlocks(input, buf)) return false
+                    } else {
+                        output.write(0x21)
+                        output.write(label)
+                        if (!copyGifSubBlocks(input, output, buf)) return false
+                    }
+                }
+                0x2C -> {
+                    output.write(0x2C)
+                    if (!readExact(input, imgDesc)) return false
+                    output.write(imgDesc)
+                    val localPacked = imgDesc[8].toInt() and 0xFF
+                    if ((localPacked and 0x80) != 0) {
+                        val lctBytes = 3L * (1L shl ((localPacked and 0x07) + 1))
+                        if (!copyExact(input, output, lctBytes, buf)) return false
+                    }
+                    val lzwMinCodeSize = input.read()
+                    if (lzwMinCodeSize < 0) return false
+                    output.write(lzwMinCodeSize)
+                    if (!copyGifSubBlocks(input, output, buf)) return false
+                }
+                0x3B -> {
+                    output.write(0x3B)
+                    output.flush()
+                    return true
+                }
+                else -> return false
+            }
+        }
+    }
+
+    private fun skipGifSubBlocks(input: InputStream, scratch: ByteArray): Boolean {
+        while (true) {
+            val blockSize = input.read()
+            if (blockSize < 0) return false
+            if (blockSize == 0) return true
+            if (!skipExact(input, blockSize.toLong(), scratch)) return false
+        }
+    }
+
+    private fun copyGifSubBlocks(input: InputStream, output: OutputStream, buf: ByteArray): Boolean {
+        while (true) {
+            val blockSize = input.read()
+            if (blockSize < 0) return false
+            output.write(blockSize)
+            if (blockSize == 0) return true
+            if (!copyExact(input, output, blockSize.toLong(), buf)) return false
+        }
+    }
+
+    /**
+     * Validates and normalizes an OOXML ZIP entry path against Zip-Slip attacks
+     * (rejects absolute paths, drive prefixes, NUL bytes, and any `..` segment).
+     */
+    internal fun normalizeAndValidateOoxmlEntryPath(rawName: String, isDirectory: Boolean): String {
+        require(rawName.isNotBlank() && rawName.indexOf('\u0000') < 0) {
+            "Unsafe ZIP entry path"
+        }
+        val slash = rawName.replace('\\', '/')
+        require(!slash.startsWith("/")) { "Absolute ZIP entry path blocked" }
+        require(!(slash.length >= 2 && slash[0].isLetter() && slash[1] == ':')) {
+            "Drive-prefixed ZIP entry path blocked"
+        }
+        val normalizedSegments = ArrayList<String>()
+        for (segment in slash.split('/')) {
+            when (segment) {
+                "", "." -> Unit
+                ".." -> throw IllegalArgumentException("Zip-Slip traversal entry blocked")
+                else -> normalizedSegments += segment
+            }
+        }
+        require(normalizedSegments.isNotEmpty()) { "Empty normalized ZIP entry path" }
+        val joined = normalizedSegments.joinToString("/")
+        return if (isDirectory) "$joined/" else joined
+    }
+
+    /**
+     * Parses OOXML `docProps/core.xml` bytes safely using [SafeXmlGuards] (rejecting `<!ENTITY>`
+     * and `<!DOCTYPE>`). Throws [IllegalArgumentException] on unsafe XML payloads.
+     */
+    internal fun inspectOoxmlCoreXmlBytes(xmlBytes: ByteArray): List<PrivacyFinding> {
+        SafeXmlGuards.rejectEntityDeclarations(xmlBytes)
+        val builder = SafeXmlGuards.newSafeDocumentBuilder(namespaceAware = true, disallowDoctype = true)
+        val doc = builder.parse(InputSource(ByteArrayInputStream(xmlBytes)))
+        return extractOoxmlCoreFindings(doc)
+    }
+
+    /**
+     * Parses OOXML `docProps/app.xml` bytes safely using [SafeXmlGuards] (rejecting `<!ENTITY>`
+     * and `<!DOCTYPE>`). Throws [IllegalArgumentException] on unsafe XML payloads.
+     */
+    internal fun inspectOoxmlAppXmlBytes(xmlBytes: ByteArray): List<PrivacyFinding> {
+        SafeXmlGuards.rejectEntityDeclarations(xmlBytes)
+        val builder = SafeXmlGuards.newSafeDocumentBuilder(namespaceAware = true, disallowDoctype = true)
+        val doc = builder.parse(InputSource(ByteArrayInputStream(xmlBytes)))
+        return extractOoxmlAppFindings(doc)
+    }
+
+    /**
+     * Scans an OOXML ZIP container (`DOCX`, `XLSX`, `PPTX`) for `docProps/core.xml` and
+     * `docProps/app.xml` metadata with bounded reads (2 MB per XML part) and DTD/entity blocking.
+     * Each part is isolated so a malicious XML payload in one part never crashes or leaks data,
+     * while emitting a high-risk `XML:Security` finding.
+     */
+    internal fun inspectOoxmlMetadata(sourceFile: File): List<PrivacyFinding> {
+        val findings = ArrayList<PrivacyFinding>()
+        ZipFile(sourceFile).use { zip ->
+            var coreEntry: java.util.zip.ZipEntry? = null
+            var appEntry: java.util.zip.ZipEntry? = null
+            var scanned = 0
+            val entries = zip.entries()
+            while (entries.hasMoreElements() && scanned < MAX_OOXML_ZIP_SCAN_ENTRIES) {
+                val entry = entries.nextElement()
+                scanned++
+                if (entry.isDirectory) continue
+                val norm = entry.name.replace('\\', '/').trimStart('/')
+                when {
+                    coreEntry == null && norm.equals("docProps/core.xml", ignoreCase = true) -> coreEntry = entry
+                    appEntry == null && norm.equals("docProps/app.xml", ignoreCase = true) -> appEntry = entry
+                }
+                if (coreEntry != null && appEntry != null) break
+            }
+
+            if (coreEntry != null) {
+                try {
+                    val bytes = zip.getInputStream(coreEntry).use { stream ->
+                        BoundedStreamReader.readBoundedBytes(stream, MAX_OOXML_PROP_BYTES, "docProps/core.xml")
+                    }
+                    findings += inspectOoxmlCoreXmlBytes(bytes)
+                } catch (_: IllegalArgumentException) {
+                    findings += PrivacyFinding(
+                        key = "XML:Security",
+                        valuePreview = "Blocked unsafe XML entity/DOCTYPE (core.xml)",
+                        isHighRisk = true
+                    )
+                } catch (sax: org.xml.sax.SAXParseException) {
+                    val preview = if (sax.message?.contains("DOCTYPE", ignoreCase = true) == true) {
+                        "Blocked unsafe XML entity/DOCTYPE (core.xml)"
+                    } else {
+                        "Blocked malformed core.xml"
+                    }
+                    findings += PrivacyFinding(
+                        key = "XML:Security",
+                        valuePreview = preview,
+                        isHighRisk = true
+                    )
+                } catch (_: Throwable) {
+                    findings += PrivacyFinding(
+                        key = "XML:Security",
+                        valuePreview = "Blocked malformed core.xml",
+                        isHighRisk = true
+                    )
+                }
+            }
+
+            if (appEntry != null) {
+                try {
+                    val bytes = zip.getInputStream(appEntry).use { stream ->
+                        BoundedStreamReader.readBoundedBytes(stream, MAX_OOXML_PROP_BYTES, "docProps/app.xml")
+                    }
+                    findings += inspectOoxmlAppXmlBytes(bytes)
+                } catch (_: IllegalArgumentException) {
+                    findings += PrivacyFinding(
+                        key = "XML:Security",
+                        valuePreview = "Blocked unsafe XML entity/DOCTYPE (app.xml)",
+                        isHighRisk = true
+                    )
+                } catch (sax: org.xml.sax.SAXParseException) {
+                    val preview = if (sax.message?.contains("DOCTYPE", ignoreCase = true) == true) {
+                        "Blocked unsafe XML entity/DOCTYPE (app.xml)"
+                    } else {
+                        "Blocked malformed app.xml"
+                    }
+                    findings += PrivacyFinding(
+                        key = "XML:Security",
+                        valuePreview = preview,
+                        isHighRisk = true
+                    )
+                } catch (_: Throwable) {
+                    findings += PrivacyFinding(
+                        key = "XML:Security",
+                        valuePreview = "Blocked malformed app.xml",
+                        isHighRisk = true
+                    )
+                }
+            }
+        }
+        return findings
+    }
+
+    private fun extractOoxmlCoreFindings(doc: Document): List<PrivacyFinding> {
+        val root = doc.documentElement ?: return emptyList()
+        val values = linkedMapOf<String, String>()
+        val children = root.childNodes
+        for (i in 0 until children.length) {
+            val node = children.item(i)
+            if (node.nodeType != Node.ELEMENT_NODE) continue
+            val el = node as Element
+            val local = el.localName ?: el.nodeName.substringAfter(':')
+            val ns = el.namespaceURI
+            val qName = el.nodeName
+            val text = el.textContent?.trim()?.replace(Regex("[\\r\\n\\t]+"), " ").orEmpty()
+            if (text.isBlank()) continue
+            val matchedKey = when {
+                local == "creator" && (ns == NS_DC || qName.startsWith("dc:")) -> "Author"
+                local == "lastModifiedBy" && (ns == NS_CP || qName.startsWith("cp:")) -> "LastModifiedBy"
+                local == "title" && (ns == NS_DC || qName.startsWith("dc:")) -> "Title"
+                local == "subject" && (ns == NS_DC || qName.startsWith("dc:")) -> "Subject"
+                local == "keywords" && (ns == NS_CP || qName.startsWith("cp:")) -> "Keywords"
+                local == "created" && (ns == NS_DCTERMS || qName.startsWith("dcterms:")) -> "Created"
+                local == "modified" && (ns == NS_DCTERMS || qName.startsWith("dcterms:")) -> "Modified"
+                else -> null
+            }
+            if (matchedKey != null && matchedKey !in values) {
+                values[matchedKey] = text.take(56)
+            }
+        }
+        val highRiskKeys = setOf("Author", "LastModifiedBy")
+        return values.map { (k, v) -> PrivacyFinding(key = k, valuePreview = v, isHighRisk = k in highRiskKeys) }
+    }
+
+    private fun extractOoxmlAppFindings(doc: Document): List<PrivacyFinding> {
+        val root = doc.documentElement ?: return emptyList()
+        val values = linkedMapOf<String, String>()
+        val children = root.childNodes
+        for (i in 0 until children.length) {
+            val node = children.item(i)
+            if (node.nodeType != Node.ELEMENT_NODE) continue
+            val el = node as Element
+            val local = el.localName ?: el.nodeName.substringAfter(':')
+            val ns = el.namespaceURI
+            if (ns != null && ns != NS_EP) continue
+            val text = el.textContent?.trim()?.replace(Regex("[\\r\\n\\t]+"), " ").orEmpty()
+            if (text.isBlank()) continue
+            val matchedKey = when (local) {
+                "Application" -> "Application"
+                "Company" -> "Company"
+                "Manager" -> "Manager"
+                else -> null
+            }
+            if (matchedKey != null && matchedKey !in values) {
+                values[matchedKey] = text.take(56)
+            }
+        }
+        val highRiskKeys = setOf("Company", "Manager")
+        return values.map { (k, v) -> PrivacyFinding(key = k, valuePreview = v, isHighRisk = k in highRiskKeys) }
+    }
+
     private fun readExact(input: InputStream, dst: ByteArray): Boolean {
         var off = 0
         while (off < dst.size) {
@@ -567,7 +1048,7 @@ class PrivacySecurityEngine @Inject constructor(
             return@withContext FilePrivacyReport(fileId, fileName, sourceFormat, emptyList())
         }
         val findings = ArrayList<PrivacyFinding>()
-        runCatching {
+        try {
             when {
                 sourceFormat == FileFormat.PNG -> {
                     BufferedInputStream(sourceFile.inputStream(), 32 * 1024).use { bis ->
@@ -575,7 +1056,16 @@ class PrivacySecurityEngine @Inject constructor(
                     }
                 }
 
-                sourceFormat == FileFormat.JPG || sourceFormat == FileFormat.HEIC || sourceFormat == FileFormat.WEBP -> {
+                sourceFormat == FileFormat.GIF -> {
+                    BufferedInputStream(sourceFile.inputStream(), 32 * 1024).use { bis ->
+                        findings += PrivacyRedactionMath.inspectGifCommentsStream(bis)
+                    }
+                }
+
+                sourceFormat == FileFormat.JPG ||
+                    sourceFormat == FileFormat.HEIC ||
+                    sourceFormat == FileFormat.WEBP ||
+                    sourceFormat == FileFormat.TIFF -> {
                     val exif = ExifInterface(sourceFile.absolutePath)
                     val latLong = exif.latLong
                     if (latLong != null) {
@@ -605,8 +1095,14 @@ class PrivacySecurityEngine @Inject constructor(
                     }
                 }
 
+                sourceFormat == FileFormat.DOCX ||
+                    sourceFormat == FileFormat.XLSX ||
+                    sourceFormat == FileFormat.PPTX -> {
+                    findings += PrivacyRedactionMath.inspectOoxmlMetadata(sourceFile)
+                }
+
                 sourceFormat == FileFormat.PDF -> {
-                    PDDocument.load(sourceFile).use { doc ->
+                    PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                         if (!doc.isEncrypted) {
                             val info = doc.documentInformation
                             fun addIf(label: String, v: String?, high: Boolean) {
@@ -650,6 +1146,10 @@ class PrivacySecurityEngine @Inject constructor(
                     info?.streams?.forEach { st -> harvestTags(st.tags) }
                 }
             }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Throwable) {
+            // Return partial findings safely on malformed or unreadable containers.
         }
         FilePrivacyReport(fileId, fileName, sourceFormat, findings)
     }
@@ -816,7 +1316,7 @@ class PrivacySecurityEngine @Inject constructor(
 
         // PDF -> PDF: Keep unredacted pages 100% lossless vector; flatten redacted pages permanently so
         // no hidden selectable text, annotations, or vector objects remain underneath!
-        PDDocument.load(sourceFile).use { srcDoc ->
+        PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly()).use { srcDoc ->
             require(!srcDoc.isEncrypted) { "暂不支持对已加密 PDF 直接涂抹脱敏，请先使用「PDF 加密与解密」解锁" }
             val totalPages = srcDoc.numberOfPages
             require(totalPages > 0) { "PDF 文件不包含有效页面" }
@@ -865,10 +1365,19 @@ class PrivacySecurityEngine @Inject constructor(
                         }
                     }
                 }
-                // F-BUG-2 fix: purge AcroForm + Info/XMP metadata completely on redacted output
+                // F-BUG-2 fix: purge AcroForm + Info/XMP/documentOutline/embeddedFiles on redacted output
                 outDoc.documentCatalog.acroForm = null
                 clearPdfMetadataCompletely(outDoc)
-                outDoc.save(outputFile)
+                try {
+                    currentCoroutineContext().ensureActive()
+                    outDoc.save(outputFile)
+                    currentCoroutineContext().ensureActive()
+                } catch (t: Throwable) {
+                    if (runCatching { outputFile.canonicalPath != sourceFile.canonicalPath }.getOrDefault(false)) {
+                        outputFile.delete()
+                    }
+                    throw t
+                }
             }
         }
         onProgress(0.95f)
@@ -952,6 +1461,35 @@ class PrivacySecurityEngine @Inject constructor(
                 onProgress(0.95f)
             }
 
+            sourceFormat == FileFormat.GIF && targetFormat == FileFormat.GIF -> {
+                val ok = runCatching {
+                    BufferedInputStream(sourceFile.inputStream(), 64 * 1024).use { bis ->
+                        BufferedOutputStream(outputFile.outputStream(), 64 * 1024).use { bos ->
+                            PrivacyRedactionMath.stripGifCommentsStream(bis, bos)
+                        }
+                    }
+                }.getOrDefault(false)
+                if (!ok) {
+                    outputFile.delete()
+                    imageConverter.convertSingleImage(
+                        sourceFile = sourceFile,
+                        sourceFormat = sourceFormat,
+                        targetFormat = targetFormat,
+                        quality = quality,
+                        outputFile = outputFile,
+                        editOptions = ImageEditOptions(stripExif = true),
+                        onProgress = onProgress
+                    )
+                }
+                onProgress(0.95f)
+            }
+
+            sourceFormat == FileFormat.DOCX ||
+                sourceFormat == FileFormat.XLSX ||
+                sourceFormat == FileFormat.PPTX -> {
+                stripOoxmlMetadataLossless(sourceFile, outputFile, onProgress)
+            }
+
             sourceFormat == FileFormat.PDF -> {
                 stripPdfMetadataLossless(sourceFile, outputFile, onProgress)
             }
@@ -976,59 +1514,210 @@ class PrivacySecurityEngine @Inject constructor(
         }
     }
 
-    private fun clearPdfMetadataCompletely(doc: PDDocument) {
-        val info = doc.documentInformation
-        info.metadataKeys.toList().forEach { key -> info.setCustomMetadataValue(key, null) }
-        doc.documentInformation = PDDocumentInformation()
-        doc.document.trailer.removeItem(COSName.INFO)
-        doc.documentCatalog.metadata = null
-    }
-
-    fun stripPdfMetadataLossless(
+    /**
+     * Lossless bomb-safe OOXML (`DOCX`/`XLSX`/`PPTX`) metadata scrubber.
+     * Copies every ZIP entry verbatim while enforcing Zip-Slip path validation, max 5,000 entries,
+     * and max 512 MB total copied bytes; replaces `docProps/core.xml` and `docProps/app.xml` with
+     * minimal empty property documents so all other parts remain byte-for-byte intact.
+     */
+    suspend fun stripOoxmlMetadataLossless(
         sourceFile: File,
         outputFile: File,
         onProgress: (Float) -> Unit
-    ) {
+    ) = withContext(Dispatchers.IO) {
+        require(sourceFile.exists()) { "Source file does not exist" }
+        val sameFile = runCatching {
+            sourceFile.canonicalPath == outputFile.canonicalPath
+        }.getOrDefault(false)
+        require(!sameFile) { "Output file must differ from source file" }
+        onProgress(0.15f)
+        val buf = ByteArray(64 * 1024)
+        var completed = false
+        try {
+            ZipFile(sourceFile).use { zip ->
+                val totalHint = zip.size().coerceAtLeast(1)
+                val seenNormalized = HashSet<String>()
+                var entryCount = 0
+                var totalCopiedBytes = 0L
+
+                ZipOutputStream(BufferedOutputStream(outputFile.outputStream(), 64 * 1024)).use { zos ->
+                    val entries = zip.entries()
+                    while (entries.hasMoreElements()) {
+                        currentCoroutineContext().ensureActive()
+                        entryCount++
+                        require(entryCount <= PrivacyRedactionMath.MAX_OOXML_ZIP_SCAN_ENTRIES) {
+                            "OOXML archive exceeds maximum safe entry count (${PrivacyRedactionMath.MAX_OOXML_ZIP_SCAN_ENTRIES})"
+                        }
+                        val entry = entries.nextElement()
+                        val normPath = PrivacyRedactionMath.normalizeAndValidateOoxmlEntryPath(
+                            rawName = entry.name,
+                            isDirectory = entry.isDirectory
+                        )
+                        require(seenNormalized.add(normPath)) {
+                            "Duplicate normalized ZIP entry blocked: $normPath"
+                        }
+
+                        val outEntry = ZipEntry(normPath).apply { time = 0L }
+                        zos.putNextEntry(outEntry)
+                        if (!entry.isDirectory) {
+                            val replacement = when {
+                                normPath.equals("docProps/core.xml", ignoreCase = true) ->
+                                    PrivacyRedactionMath.CLEAN_OOXML_CORE_XML
+                                normPath.equals("docProps/app.xml", ignoreCase = true) ->
+                                    PrivacyRedactionMath.CLEAN_OOXML_APP_XML
+                                else -> null
+                            }
+                            if (replacement != null) {
+                                totalCopiedBytes += replacement.size.toLong()
+                                require(totalCopiedBytes <= PrivacyRedactionMath.MAX_OOXML_COPY_BYTES) {
+                                    "OOXML archive exceeds maximum safe copied size (${PrivacyRedactionMath.MAX_OOXML_COPY_BYTES} bytes)"
+                                }
+                                zos.write(replacement)
+                            } else {
+                                zip.getInputStream(entry).use { ins ->
+                                    while (true) {
+                                        currentCoroutineContext().ensureActive()
+                                        val read = ins.read(buf)
+                                        if (read < 0) break
+                                        if (read == 0) continue
+                                        totalCopiedBytes += read.toLong()
+                                        require(totalCopiedBytes <= PrivacyRedactionMath.MAX_OOXML_COPY_BYTES) {
+                                            "OOXML archive exceeds maximum safe copied size (${PrivacyRedactionMath.MAX_OOXML_COPY_BYTES} bytes)"
+                                        }
+                                        zos.write(buf, 0, read)
+                                    }
+                                }
+                            }
+                        }
+                        zos.closeEntry()
+                        onProgress((0.15f + 0.77f * (entryCount.toFloat() / totalHint.toFloat())).coerceIn(0.15f, 0.92f))
+                    }
+                    zos.finish()
+                }
+            }
+            completed = true
+            onProgress(0.95f)
+        } finally {
+            if (!completed && !sameFile) {
+                outputFile.delete()
+            }
+        }
+    }
+
+    suspend fun stripPdfMetadataLossless(
+        sourceFile: File,
+        outputFile: File,
+        onProgress: (Float) -> Unit
+    ) = withContext(Dispatchers.IO) {
         onProgress(0.25f)
-        PDDocument.load(sourceFile).use { doc ->
+        PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
             require(!doc.isEncrypted) { "该 PDF 已加密，请先解锁后再清除元数据" }
+            currentCoroutineContext().ensureActive()
             clearPdfMetadataCompletely(doc)
             onProgress(0.75f)
-            doc.save(outputFile)
-        }
-        onProgress(0.95f)
-    }
-
-    private fun stripMediaMetadataLossless(
-        sourceFile: File,
-        sourceFormat: FileFormat,
-        outputFile: File,
-        onProgress: (Float) -> Unit
-    ) {
-        onProgress(0.25f)
-        val inPath = quoteFfmpegArg(sourceFile.absolutePath)
-        val outPath = quoteFfmpegArg(outputFile.absolutePath)
-        val extraFlags = when (sourceFormat) {
-            FileFormat.MP4, FileFormat.MOV, FileFormat.M4A -> "-movflags +faststart"
-            FileFormat.MP3 -> "-write_id3v1 0 -id3v2_version 0"
-            else -> ""
-        }
-        // F-BUG-4 fix: purge BOTH container metadata AND per-stream metadata (creation_time/location/handler) + ID3v1/v2
-        val primaryCmd = "-y -i $inPath -map 0:v? -map 0:a? -map_metadata -1 -map_metadata:s -1 -map_chapters -1 " +
-            "-fflags +bitexact -flags:v +bitexact -flags:a +bitexact -c copy $extraFlags $outPath"
-        val session = FFmpegKit.execute(primaryCmd)
-        if (!ReturnCode.isSuccess(session.returnCode) || !outputFile.exists() || outputFile.length() <= 0L) {
-            outputFile.delete()
-            // Fallback for audio containers that embed cover art as attached_pic video stream
-            val fallbackCmd = "-y -i $inPath -vn -map 0:a -map_metadata -1 -map_metadata:s -1 -fflags +bitexact -c copy $extraFlags $outPath"
-            val retry = FFmpegKit.execute(fallbackCmd)
-            if (!ReturnCode.isSuccess(retry.returnCode) || !outputFile.exists() || outputFile.length() <= 0L) {
-                throw IllegalStateException("FFmpeg 无损清除媒体元数据失败，请检查文件封装格式是否完整")
+            try {
+                currentCoroutineContext().ensureActive()
+                doc.save(outputFile)
+                currentCoroutineContext().ensureActive()
+            } catch (t: Throwable) {
+                if (runCatching { outputFile.canonicalPath != sourceFile.canonicalPath }.getOrDefault(false)) {
+                    outputFile.delete()
+                }
+                throw t
             }
         }
         onProgress(0.95f)
     }
 
-    private fun quoteFfmpegArg(path: String): String =
-        "\"" + path.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+    private suspend fun stripMediaMetadataLossless(
+        sourceFile: File,
+        sourceFormat: FileFormat,
+        outputFile: File,
+        onProgress: (Float) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        onProgress(0.25f)
+        val extraFlags = when (sourceFormat) {
+            FileFormat.MP4, FileFormat.MOV, FileFormat.M4A -> listOf("-movflags", "+faststart")
+            FileFormat.MP3 -> listOf("-write_id3v1", "0", "-id3v2_version", "0")
+            else -> emptyList()
+        }
+        // F-BUG-4 fix: purge BOTH container metadata AND per-stream metadata (creation_time/location/handler) + ID3v1/v2
+        val primaryArgs = listOf(
+            "-hide_banner", "-y",
+            "-i", sourceFile.absolutePath,
+            "-map", "0:v?",
+            "-map", "0:a?",
+            "-map_metadata", "-1",
+            "-map_metadata:s", "-1",
+            "-map_chapters", "-1",
+            "-fflags", "+bitexact",
+            "-flags:v", "+bitexact",
+            "-flags:a", "+bitexact",
+            "-c", "copy"
+        ) + extraFlags + outputFile.absolutePath
+
+        try {
+            val primaryRc = executeFfmpegArgsCancellable(primaryArgs)
+            if (ReturnCode.isCancel(primaryRc)) {
+                outputFile.delete()
+                throw CancellationException("清除元数据已取消")
+            }
+            if (!ReturnCode.isSuccess(primaryRc) || !outputFile.exists() || outputFile.length() <= 0L) {
+                outputFile.delete()
+                ensureActive()
+                // Fallback for audio containers that embed cover art as attached_pic video stream
+                val fallbackArgs = listOf(
+                    "-hide_banner", "-y",
+                    "-i", sourceFile.absolutePath,
+                    "-vn",
+                    "-map", "0:a",
+                    "-map_metadata", "-1",
+                    "-map_metadata:s", "-1",
+                    "-fflags", "+bitexact",
+                    "-c", "copy"
+                ) + extraFlags + outputFile.absolutePath
+                val retryRc = executeFfmpegArgsCancellable(fallbackArgs)
+                if (ReturnCode.isCancel(retryRc)) {
+                    outputFile.delete()
+                    throw CancellationException("清除元数据已取消")
+                }
+                if (!ReturnCode.isSuccess(retryRc) || !outputFile.exists() || outputFile.length() <= 0L) {
+                    outputFile.delete()
+                    throw IllegalStateException("FFmpeg 无损清除媒体元数据失败，请检查文件封装格式是否完整")
+                }
+            }
+            onProgress(0.95f)
+        } catch (cancel: CancellationException) {
+            outputFile.delete()
+            throw cancel
+        }
+    }
+
+    private suspend fun executeFfmpegArgsCancellable(args: List<String>): ReturnCode? =
+        suspendCancellableCoroutine { cont ->
+            val session: FFmpegSession = FFmpegKit.executeWithArgumentsAsync(
+                args.toTypedArray(),
+                FFmpegSessionCompleteCallback { finished ->
+                    if (cont.isActive) cont.resume(finished.returnCode)
+                },
+                LogCallback { },
+                StatisticsCallback { }
+            )
+            cont.invokeOnCancellation { FFmpegKit.cancel(session.sessionId) }
+        }
+
+    companion object {
+        internal fun clearPdfMetadataCompletely(doc: PDDocument) {
+            val info = doc.documentInformation
+            info.metadataKeys.toList().forEach { key -> info.setCustomMetadataValue(key, null) }
+            doc.documentInformation = PDDocumentInformation()
+            doc.document.trailer.removeItem(COSName.INFO)
+            val catalog = doc.documentCatalog
+            catalog.metadata = null
+            catalog.documentOutline = null
+            if (catalog.cosObject.getDictionaryObject(COSName.NAMES) is COSDictionary) {
+                catalog.names?.embeddedFiles = null
+            }
+        }
+    }
 }

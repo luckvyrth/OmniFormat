@@ -1,5 +1,8 @@
 package com.omniformat.app.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,8 +13,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -19,16 +26,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.omniformat.app.ui.theme.LocalOmniColors
 import com.omniformat.app.ui.theme.LocalOmniStrings
@@ -50,9 +61,17 @@ fun OfflineBackupExportSheet(
     val fieldShape = remember(omniColors.cardCornerRadiusDp) {
         squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.62f, minDp = 8f, maxDp = 18f))
     }
+    val hintShape = remember(omniColors.cardCornerRadiusDp) {
+        squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.55f, minDp = 8f, maxDp = 16f))
+    }
 
     var passwordDraft by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
     var includeSignatures by remember { mutableStateOf(true) }
+
+    DisposableEffect(Unit) {
+        onDispose { passwordDraft = "" }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -92,7 +111,33 @@ fun OfflineBackupExportSheet(
                 value = passwordDraft,
                 onValueChange = { passwordDraft = it.take(64) },
                 singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
+                visualTransformation = if (passwordVisible) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                trailingIcon = {
+                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                        Icon(
+                            imageVector = if (passwordVisible) {
+                                OmniUiIcons.VisibilityOff
+                            } else {
+                                OmniUiIcons.Visibility
+                            },
+                            contentDescription = strings.v120.backupPasswordLabel,
+                            tint = if (passwordVisible) {
+                                if (omniColors.isDuotoneTheme) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                }
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                },
                 label = { Text(strings.v120.backupPasswordLabel) },
                 placeholder = { Text(strings.v120.backupPasswordHint) },
                 shape = fieldShape,
@@ -114,6 +159,31 @@ fun OfflineBackupExportSheet(
                     checked = includeSignatures,
                     onCheckedChange = { includeSignatures = it }
                 )
+            }
+
+            AnimatedVisibility(visible = includeSignatures && passwordDraft.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(hintShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.07f))
+                        .border(0.5.dp, omniColors.hairlineDivider, hintShape)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = OmniUiIcons.LockOpen,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "${strings.v120.backupIncludeSigsLabel} · ${strings.v120.backupPasswordHint}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -155,6 +225,11 @@ fun OfflineBackupPasswordDialog(
         squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.62f, minDp = 8f, maxDp = 18f))
     }
     var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose { password = "" }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -174,7 +249,33 @@ fun OfflineBackupPasswordDialog(
                     value = password,
                     onValueChange = { password = it.take(64) },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (passwordVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            Icon(
+                                imageVector = if (passwordVisible) {
+                                    OmniUiIcons.VisibilityOff
+                                } else {
+                                    OmniUiIcons.Visibility
+                                },
+                                contentDescription = strings.v120.backupPasswordLabel,
+                                tint = if (passwordVisible) {
+                                    if (omniColors.isDuotoneTheme) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    },
                     isError = !errorMessage.isNullOrBlank(),
                     label = { Text(strings.v120.backupPasswordLabel) },
                     supportingText = if (!errorMessage.isNullOrBlank()) {

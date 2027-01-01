@@ -156,19 +156,7 @@ class TaskRepository @Inject constructor(
         timestamp: String,
         candidateIds: Set<String>? = null
     ) = mutate { list ->
-        list.map { task ->
-            val inSnapshot = candidateIds == null || task.id in candidateIds
-            if (inSnapshot && task.status.isActive && task.jobId !in aliveJobIds) {
-                task.copy(
-                    status = TaskStatus.FAILED,
-                    errorMessage = reason,
-                    timestampText = timestamp,
-                    archivePassword = ""
-                )
-            } else {
-                task
-            }
-        }
+        applyFailOrphans(list, aliveJobIds, reason, timestamp, candidateIds)
     }
 
     private suspend fun mutate(block: (List<ConversionTask>) -> List<ConversionTask>) {
@@ -177,7 +165,7 @@ class TaskRepository @Inject constructor(
             writeLock.withLock {
                 var removedPaths: List<String> = emptyList()
                 _tasks.update { current ->
-                    val next = trim(block(current))
+                    val next = trim(block(current).map(::scrubInactiveTaskPasswords))
                     val keptPaths = next.mapNotNull { it.beforePreviewPath }.toHashSet()
                     removedPaths = current.mapNotNull { it.beforePreviewPath }.filter { it !in keptPaths }
                     next
@@ -566,5 +554,37 @@ class TaskRepository @Inject constructor(
 
     companion object {
         private const val MAX_FINISHED_ITEMS = 60
+
+        /** Defense-in-depth invariant: inactive tasks must never retain plaintext passwords. */
+        internal fun scrubInactiveTaskPasswords(task: ConversionTask): ConversionTask =
+            if (!task.status.isActive &&
+                (task.archivePassword.isNotEmpty() || task.pdfProtectPassword.isNotEmpty())
+            ) {
+                task.copy(archivePassword = "", pdfProtectPassword = "")
+            } else {
+                task
+            }
+
+        /** Pure orphan-sweep state transition clearing both archive and PDF plaintext passwords. */
+        internal fun applyFailOrphans(
+            list: List<ConversionTask>,
+            aliveJobIds: Set<String>,
+            reason: String,
+            timestamp: String,
+            candidateIds: Set<String>? = null
+        ): List<ConversionTask> = list.map { task ->
+            val inSnapshot = candidateIds == null || task.id in candidateIds
+            if (inSnapshot && task.status.isActive && task.jobId !in aliveJobIds) {
+                task.copy(
+                    status = TaskStatus.FAILED,
+                    errorMessage = reason,
+                    timestampText = timestamp,
+                    archivePassword = "",
+                    pdfProtectPassword = ""
+                )
+            } else {
+                scrubInactiveTaskPasswords(task)
+            }
+        }
     }
 }

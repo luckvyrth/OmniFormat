@@ -1,0 +1,5 @@
+- Structured 5-language errors (no raw leaks), preserving flow step numbers
+- Offline File Inspector; lossless DOCX/XLSX/PPTX & GIF/TIFF metadata scan/scrub
+- 50 handcrafted OmniUiIcons (dropped material-icons-extended), stripped datatransport & 0 INTERNET
+- Widget privacy toggle (atomic backup), OCR outlines/headings, dual-sheet A4 preview & baseline profile
+- AES-256 PDF lock, 4-store backup rollback, XXE/Zip-Slip guards & 64-bit slimming

@@ -2,6 +2,30 @@
 
 All notable changes to OmniFormat will be documented in this file.
 
+## [Unreleased]
+
+## [1.3.0] - 2027-01-01
+
+### Added
+- **Pure-Offline File Inspection & OOXML/GIF/TIFF Privacy Scrubbing**: added `MediaFileInspector` and `FileInspectionDialog` with localized inspection details (plus copy support), and expanded metadata scanning and lossless scrubbing to OOXML (`DOCX`, `XLSX`, `PPTX` with enriched `core.xml`) as well as streaming `GIF` and `TIFF` inspection and scrubbing alongside the existing 12 formats.
+- **Handcrafted `OmniUiIcons` Vector System**: replaced `material-icons-extended` completely with 50 rounded frameless vectors in `OmniUiIcons`, including filled/outlined navigation icon parity for Home and Settings plus Info and Copy glyphs.
+- **Widget Filename Privacy Toggle**: added a home-screen widget filename privacy toggle that masks recent filenames, refreshes the widget automatically on toggle/restore changes, and is backed up and restored atomically with app preferences.
+- **Multi-Source OCR Outlines & Headings**: added multi-source OCR PDF outline bookmarks and DOCX/Markdown H1 headings with UUID stage-prefix cleanup.
+- **Dual-Sheet A4 Portrait PDF Page-Number Preview**: added a dual-sheet A4 portrait preview for configuring PDF page-number placement and styling.
+- **Compose UI Instrumented Tests**: added `V130ComposeUiFlowInstrumentedTest` for end-to-end verification of key v1.3.0 Compose UI flows.
+
+### Changed & Performance
+- **Structured 5-Language Error Reporting**: introduced typed `ConversionError` and `ConversionErrorFormatter` across all 5 built-in languages (`ZH-CN`, `ZH-TW`, `EN`, `KO`, `JA`), eliminating raw Chinese error leakage in non-Simplified-Chinese locales while preserving pipeline step numbers and closing engine error gaps (including hardened `SIGN_PDF` validation).
+- **`HomeViewModel` Decomposition & Process-Death Recovery**: decomposed `HomeViewModel` into focused controllers and added non-sensitive `SavedStateHandle` state recovery across process death.
+- **ART Baseline Profile & Manifest Hygiene**: added `baseline-prof.txt` for faster startup and smoother runtime performance, stripped unused `datatransport` manifest services and receivers while keeping zero `INTERNET` permission, and removed `material-icons-extended` and unused `hilt-navigation-compose`.
+- **64-bit ABI Packaging & CI Gate**: removed the `armeabi-v7a` split APK (which lacked 64-bit FFmpeg native codecs) and excluded `lib/x86/**` & `lib/armeabi-v7a/**` (shrinking `app-universal-release.apk` from 127.8 MB to ~110.3 MB), and added `:app:lintVitalRelease`, `:app:assembleDebug`, and ABI `.so` verification to CI.
+- **Zero-Allocation AGSL Cache & I/O Resilience**: stripped dead `uDispersionPx` branches from `LiquidGlassShader` and added primitive-field `OpticalRenderEffectCache` (zero per-frame key/lambda allocation), switched batch ZIP share cleanup to a 30-minute TTL, added non-crashing `StatFs` storage preflight in `UriCacheRepository`, and added password visibility toggles + unencrypted signature hints in `OfflineBackupSheet`.
+
+### Security & Reliability
+- **Task Password & Transactional Backup Hardening**: `TaskRepository.failOrphans()` and all inactive task mutations now scrub `pdfProtectPassword` alongside `archivePassword`; `OfflineBackupEngine` captures an atomic 4-store snapshot across preferences (`SharedPreferences.commit()`), custom recipes, custom pipelines, and saved signatures and rolls back in reverse order under `NonCancellable` on any failure.
+- **PDF Memory, AES-256 & Cancellable Media**: unified `MemoryUsageSetting.setupTempFileOnly()` across all `PrivacySecurityEngine` PDF loads, upgraded `PdfToolbox.encryptPdf` to standard AES-256 (`unlockPdf` remains compatible with AES-128 & AES-256) with partial-save cleanup, cleared PDF outlines/embedded files during redaction/scrubbing, and migrated media metadata stripping & video frame-extraction fallback to cancellable async `FFmpegKit`.
+- **Bounded Streams & Chunked XML/Zip-Slip Guards**: added `SafeParsingGuards` with 64 KB chunked/overlapping-window XML entity-expansion preflight, disabled DTDs on OOXML, enforced Zip-Slip path guards, replaced `ZipEntry.size`-trusted reads with bounded stream readers across Office/eBook/container engines, added early loop exit in archive preview/listing, and guarded TAR base-256 size parsing against `Long` overflow.
+
 ## [1.2.0] - 2027-01-01
 
 ### Added
@@ -14,25 +38,8 @@ All notable changes to OmniFormat will be documented in this file.
 - **Bold Rounded Frameless Action Icon System**: added unified frameless rounded vector action icons in `OmniBrandIcons` (`NavBackArrow`, `ActionChevronRight`, `ActionChevronLeft`, `ActionChevronDown`, `ActionChevronUp`, `ActionArrowForward`, `ActionArrowUp`, `ActionArrowDown`, `ActionClose`, `ActionPlus`) across 13 core UI and workspace files with static guardrail tests.
 - **Quick-Share & History Handoff to Flows**: external Quick-Share overlay and History "Continue processing" sheet now route directly into compatible multi-step Flows, `PipelineRunnerScreen` / `PipelineEditorScreen` center within `760.dp` on tablets/foldables, and custom presets use long-press delete confirmation to prevent accidental taps.
 - **Built-In Flow Ordering & Image Grid Support**: ordered `200KB & ZIP Flow` to apply watermarking before KB compression and archive packing, switched `Scan & OCR Pack` to pass lossless PNG between scan enhancement and OCR, and integrated 9-grid image splitting into pipeline steps.
-
-## [1.1.0] - 2027-01-01 (Included in 1.2.0)
-
-### Added
-- **Image compression by target size (KB)**: dual-mode quality / KB budget switcher for `JPG`, `WebP`, and `HEIC` with bounded binary quality search and smart progressive downscaling (`100 KB / 200 KB / 500 KB / 1 MB` + custom KB input).
-- **Smart A4 pagination for tall screenshots**: memory-safe `BitmapRegionDecoder` streaming pagination when exporting long images to PDF, scanning horizontal luminance gradient energy to snap page breaks onto clean whitespace gaps without slicing text lines.
-- **Video frame correction & voice denoise**: 90° CW/CCW/180° rotation and centered even-aligned aspect cropping (`16:9 / 9:16 / 4:3 / 1:1`) plus meeting voice noise reduction (`highpass + lowpass + afftdn` ahead of loudness leveling, safely skipped on silent videos).
-- **Quick-Convert overlay for external shares**: compact bottom sheet on incoming `ACTION_SEND` / `ACTION_SEND_MULTIPLE` shares with ranked 1-tap target formats, matching 1-tap recipes, and instant expansion to full options.
-
-## [1.0.1] - 2027-01-01 (Included in 1.2.0)
-
-### Added
-- External "Check for updates" row in the About screen that opens GitHub Releases in the system browser while keeping **zero `INTERNET` permission** inside the app.
-- Standard Fastlane Android metadata (`en-US` and `zh-CN`) and Obtainium update instructions for clean open-source distribution (IzzyOnDroid / Obtainium).
-- Architecture guardrail assertions verifying APK `dependenciesInfo` stripping and external release link configuration.
-
-### Changed
-- Disabled `dependenciesInfo` (`includeInApk = false`, `includeInBundle = false`) in `app/build.gradle.kts` to remove the encrypted Google Play dependency metadata block from release APKs.
-- Refined error feedback when no external browser app is installed to handle About links.
+- **High-Frequency Tools & Quick-Share Overlay (from staged 1.1.0)**: added target-KB image compression (`JPG`/`WebP`/`HEIC`, `100 KB–1 MB` + custom), whitespace-snapping `BitmapRegionDecoder` A4 pagination for tall screenshots, video rotation/even-aligned aspect cropping & voice denoise (`highpass + lowpass + afftdn`), and a compact Quick-Share overlay for incoming `ACTION_SEND` shares.
+- **Open-Source Distribution Hygiene (from staged 1.0.1)**: added 0-permission external "Check for updates" link in About, disabled APK `dependenciesInfo` (`includeInApk = false`, `includeInBundle = false`), and added Fastlane metadata (`en-US` and `zh-CN`) with Obtainium update instructions.
 
 ## [1.0.0] - 2026-12-21
 

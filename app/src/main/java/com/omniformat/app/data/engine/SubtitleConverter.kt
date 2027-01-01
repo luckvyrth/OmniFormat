@@ -10,7 +10,6 @@ import java.io.File
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
-import javax.xml.parsers.DocumentBuilderFactory
 
 data class SubtitleCue(
     val startMs: Long,
@@ -226,16 +225,11 @@ class SubtitleConverter @Inject constructor() {
             Regex("""^(<\?xml\b[^>]*?\bencoding\s*=\s*)(["'])[^"']+\2""", RegexOption.IGNORE_CASE),
             "$1$2UTF-8$2"
         )
-        val factory = DocumentBuilderFactory.newInstance().apply {
-            isNamespaceAware = true
-            isExpandEntityReferences = false
-            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
-            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
-            runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
-        }
-        val builder = factory.newDocumentBuilder().apply {
-            setEntityResolver { _, _ -> org.xml.sax.InputSource(java.io.StringReader("")) }
-        }
+        SafeXmlGuards.rejectEntityDeclarations(cleaned)
+        val builder = SafeXmlGuards.newSafeDocumentBuilder(
+            namespaceAware = true,
+            disallowDoctype = false
+        )
         val doc = builder.parse(org.xml.sax.InputSource(java.io.StringReader(cleaned)))
         val rootEl = doc.documentElement
         val frameRate = rootEl?.getAttribute("ttp:frameRate")?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 30.0

@@ -3,6 +3,7 @@ package com.omniformat.app.data.io
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.core.content.IntentCompat
@@ -15,6 +16,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
@@ -22,8 +24,14 @@ import javax.inject.Singleton
 
 data class ImportBatchResult(
     val imported: List<ImportedFileItem>,
-    val unsupportedNames: List<String>
+    val unsupportedNames: List<String>,
+    val storageErrorMessage: String? = null
 )
+
+internal class InsufficientStorageException(
+    val shortNotice: String,
+    val detailMessage: String
+) : IOException(detailMessage)
 
 @Singleton
 class UriCacheRepository @Inject constructor(
@@ -42,27 +50,28 @@ class UriCacheRepository @Inject constructor(
         val imported = mutableListOf<ImportedFileItem>()
         val unsupported = mutableListOf<String>()
 
-        for (uri in uris) {
-            ensureActive()
-            val (displayName, reportedSize) = queryUriMetadata(uri)
-            val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
-            val staged = stageSingleDocument(
-                uri = uri,
-                displayName = displayName,
-                reportedSize = reportedSize,
-                mimeType = mimeType,
-                relativePath = null,
-                allowUnknownOrEmpty = false,
-                maxBytes = Long.MAX_VALUE
-            )
-            if (staged != null) {
-                imported += staged
-            } else {
-                unsupported += displayName
+        runWithStorageGuard(onCleanup = { cleanupStagedItems(imported) }) {
+            for (uri in uris) {
+                ensureActive()
+                val (displayName, reportedSize) = queryUriMetadata(uri)
+                val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                val staged = stageSingleDocument(
+                    uri = uri,
+                    displayName = displayName,
+                    reportedSize = reportedSize,
+                    mimeType = mimeType,
+                    relativePath = null,
+                    allowUnknownOrEmpty = false,
+                    maxBytes = Long.MAX_VALUE
+                )
+                if (staged != null) {
+                    imported += staged
+                } else {
+                    unsupported += displayName
+                }
             }
+            ImportBatchResult(imported = imported, unsupportedNames = unsupported)
         }
-
-        ImportBatchResult(imported = imported, unsupportedNames = unsupported)
     }
 
     suspend fun stageFolderTree(treeUri: Uri): ImportBatchResult = withContext(Dispatchers.IO) {
@@ -143,8 +152,10 @@ class UriCacheRepository @Inject constructor(
             }
         }
 
-        traverse(rootDocId, rootName, 0)
-        ImportBatchResult(imported = imported, unsupportedNames = unsupported)
+        runWithStorageGuard(onCleanup = { cleanupStagedItems(imported) }) {
+            traverse(rootDocId, rootName, 0)
+            ImportBatchResult(imported = imported, unsupportedNames = unsupported)
+        }
     }
 
     private suspend fun stageSingleDocument(
@@ -156,6 +167,8 @@ class UriCacheRepository @Inject constructor(
         allowUnknownOrEmpty: Boolean,
         maxBytes: Long
     ): ImportedFileItem? {
+        ensureSufficientStorageSpace(reportedSize)
+
         val safeName = sanitizeFileName(displayName.substringAfterLast('/'))
         val targetFile = File(stagingDir, "${UUID.randomUUID()}_$safeName")
 
@@ -322,6 +335,18 @@ class UriCacheRepository @Inject constructor(
         }
     }
 
+    private fun ensureSufficientStorageSpace(fileSize: Long) {
+        if (fileSize <= 0L) return
+        val availableBytes = runCatching { StatFs(stagingDir.path).availableBytes }.getOrNull() ?: return
+        checkSufficientStorageSpace(availableBytes, fileSize, MIN_FREE_STORAGE_MARGIN_BYTES)
+    }
+
+    private fun cleanupStagedItems(items: List<ImportedFileItem>) {
+        items.forEach { item ->
+            item.cachedPath?.let { path -> runCatching { File(path).delete() } }
+        }
+    }
+
     private fun sanitizeFileName(raw: String): String {
         return raw.replace(Regex("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]"), "_")
             .take(80)
@@ -339,6 +364,51 @@ class UriCacheRepository @Inject constructor(
         private const val MAX_FOLDER_FILES = 1500
         private const val MAX_FOLDER_BYTES = 512L * 1024 * 1024
         private const val ORPHAN_STALE_MS = 5L * 60L * 1000L
+        internal const val MIN_FREE_STORAGE_MARGIN_BYTES = 32L * 1024L * 1024L
+
+        internal fun checkSufficientStorageSpace(
+            availableBytes: Long,
+            fileSize: Long,
+            marginBytes: Long = MIN_FREE_STORAGE_MARGIN_BYTES
+        ) {
+            if (fileSize <= 0L) return
+            if (!hasSufficientFreeSpace(availableBytes, fileSize, marginBytes)) {
+                val safeMargin = marginBytes.coerceAtLeast(0L)
+                val shortNotice = "存储空间不足（可用 ${formatBytes(availableBytes)}）"
+                val detail = "存储空间不足，无法导入文件（需要 ${formatBytes(fileSize)} + ${formatBytes(safeMargin)} 安全余量，当前可用 ${formatBytes(availableBytes)}）"
+                throw InsufficientStorageException(shortNotice = shortNotice, detailMessage = detail)
+            }
+        }
+
+        internal inline fun runWithStorageGuard(
+            onCleanup: () -> Unit,
+            block: () -> ImportBatchResult
+        ): ImportBatchResult {
+            return try {
+                block()
+            } catch (e: InsufficientStorageException) {
+                onCleanup()
+                ImportBatchResult(
+                    imported = emptyList(),
+                    unsupportedNames = listOf(e.shortNotice),
+                    storageErrorMessage = e.detailMessage
+                )
+            } catch (t: Throwable) {
+                onCleanup()
+                throw t
+            }
+        }
+
+        internal fun hasSufficientFreeSpace(
+            availableBytes: Long,
+            fileSize: Long,
+            marginBytes: Long = MIN_FREE_STORAGE_MARGIN_BYTES
+        ): Boolean {
+            if (fileSize <= 0L) return true
+            val safeMargin = marginBytes.coerceAtLeast(0L)
+            if (availableBytes < safeMargin) return false
+            return availableBytes - safeMargin >= fileSize
+        }
 
         fun formatBytes(bytes: Long): String {
             if (bytes <= 0L) return "0 B"

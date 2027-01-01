@@ -14,6 +14,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RenderEffect as ComposeRenderEffect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.scale
@@ -21,6 +22,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
@@ -32,11 +34,10 @@ import com.omniformat.app.domain.model.LiquidGlassLevel
  * Original Android 13+ (API 33+) AGSL [RuntimeShader] optical liquid glass engine for OmniFormat.
  *
  * Unlike heavy milky blur masks, true optical liquid glass combines:
- * - Light crystalline blur (3.5–5.5 dp) so scrolling content remains recognizably refracted
+ * - Light crystalline blur so scrolling content remains recognizably refracted
  * - Rounded-rectangle SDF bevel edge refraction (bending light rays inward along the curved rim)
- * - Subtle RGB prism chromatic dispersion along the bevel (Ultra mode, disabled in Duotone mode)
- * - Optical vibrancy boost (1.26x–1.38x saturation) so colors passing beneath glow cleanly
- * - Dual-peak 45° diagonal specular catchlight + subtle depth shadow along the glass edge
+ * - Optical vibrancy boost so colors passing beneath glow cleanly without chromatic fringe
+ * - Corner-weighted hairline Fresnel specular catchlight + subtle dark-mode lower-edge depth anchor
  */
 internal object OmniLiquidGlassShader {
 
@@ -46,7 +47,6 @@ uniform float2 uSize;
 uniform float uCornerRadius;
 uniform float uBevelWidth;
 uniform float uRefractionPx;
-uniform float uDispersionPx;
 uniform float uSaturation;
 uniform float uRimIntensity;
 uniform float uMagnify;
@@ -89,19 +89,8 @@ half4 main(float2 fragCoord) {
     float2 minUv = float2(1.0);
     float2 maxUv = safeSize - float2(1.0);
 
-    float2 uvG = clamp(magCoord + refractShift, minUv, maxUv);
-    half4 sampleG = uContent.eval(uvG);
-    float3 rgb;
-    if (uDispersionPx > 0.05) {
-        // Chromatic prism fringe strictly concentrated on the outer curved bevel so center text stays razor sharp
-        float dispWeight = edgeCurve * edgeCurve;
-        float disp = uDispersionPx * dispWeight;
-        float2 uvR = clamp(uvG + n * disp, minUv, maxUv);
-        float2 uvB = clamp(uvG - n * disp, minUv, maxUv);
-        rgb = float3(uContent.eval(uvR).r, sampleG.g, uContent.eval(uvB).b);
-    } else {
-        rgb = float3(sampleG.rgb);
-    }
+    float2 uv = clamp(magCoord + refractShift, minUv, maxUv);
+    float3 rgb = float3(uContent.eval(uv).rgb);
 
     // Optical vibrancy enhancement so colors passing beneath glow cleanly through the glass
     float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
@@ -140,7 +129,6 @@ half4 main(float2 fragCoord) {
         cornerRadiusPx: Float,
         bevelWidthPx: Float,
         refractionPx: Float,
-        dispersionPx: Float,
         saturation: Float,
         rimIntensity: Float,
         magnify: Float,
@@ -153,7 +141,6 @@ half4 main(float2 fragCoord) {
         shader.setFloatUniform("uCornerRadius", cornerRadiusPx.coerceAtLeast(1f))
         shader.setFloatUniform("uBevelWidth", bevelWidthPx.coerceAtLeast(2f))
         shader.setFloatUniform("uRefractionPx", refractionPx.coerceAtLeast(0f))
-        shader.setFloatUniform("uDispersionPx", dispersionPx.coerceAtLeast(0f))
         shader.setFloatUniform("uSaturation", saturation.coerceIn(0.8f, 1.6f))
         shader.setFloatUniform("uRimIntensity", rimIntensity.coerceIn(0f, 1f))
         shader.setFloatUniform("uMagnify", magnify.coerceIn(1f, 1.15f))
@@ -172,10 +159,102 @@ half4 main(float2 fragCoord) {
 }
 
 /**
+ * Zero-allocation primitive-field cache for [OpticalLiquidGlassBackdrop].
+ * Avoids allocating cache-key wrappers or factory lambdas on 120Hz `graphicsLayer` passes.
+ */
+internal class OpticalRenderEffectCache<T : Any> {
+    var widthInt: Int = 0
+        private set
+    var heightInt: Int = 0
+        private set
+    var cornerPx: Float = 0f
+        private set
+    var bevelPx: Float = 0f
+        private set
+    var blurPx: Float = 0f
+        private set
+    var refractPx: Float = 0f
+        private set
+    var rimIntensity: Float = 0f
+        private set
+    var magnify: Float = 0f
+        private set
+    var saturation: Float = 0f
+        private set
+    var fresnelPx: Float = 0f
+        private set
+    var isDark: Boolean = false
+        private set
+    var tintArgb: Int = 0
+        private set
+    var cachedEffect: T? = null
+        private set
+
+    fun matches(
+        widthInt: Int,
+        heightInt: Int,
+        cornerPx: Float,
+        bevelPx: Float,
+        blurPx: Float,
+        refractPx: Float,
+        rimIntensity: Float,
+        magnify: Float,
+        saturation: Float,
+        fresnelPx: Float,
+        isDark: Boolean,
+        tintArgb: Int
+    ): Boolean {
+        return cachedEffect != null &&
+            this.widthInt == widthInt &&
+            this.heightInt == heightInt &&
+            this.cornerPx == cornerPx &&
+            this.bevelPx == bevelPx &&
+            this.blurPx == blurPx &&
+            this.refractPx == refractPx &&
+            this.rimIntensity == rimIntensity &&
+            this.magnify == magnify &&
+            this.saturation == saturation &&
+            this.fresnelPx == fresnelPx &&
+            this.isDark == isDark &&
+            this.tintArgb == tintArgb
+    }
+
+    fun store(
+        widthInt: Int,
+        heightInt: Int,
+        cornerPx: Float,
+        bevelPx: Float,
+        blurPx: Float,
+        refractPx: Float,
+        rimIntensity: Float,
+        magnify: Float,
+        saturation: Float,
+        fresnelPx: Float,
+        isDark: Boolean,
+        tintArgb: Int,
+        effect: T
+    ): T {
+        this.widthInt = widthInt
+        this.heightInt = heightInt
+        this.cornerPx = cornerPx
+        this.bevelPx = bevelPx
+        this.blurPx = blurPx
+        this.refractPx = refractPx
+        this.rimIntensity = rimIntensity
+        this.magnify = magnify
+        this.saturation = saturation
+        this.fresnelPx = fresnelPx
+        this.isDark = isDark
+        this.tintArgb = tintArgb
+        this.cachedEffect = effect
+        return effect
+    }
+}
+
+/**
  * Real-time optical liquid glass backdrop sampled from [backdropLayer]:
  * - Android 13+ (API 33+): Full-resolution AGSL [RuntimeShader] convex magnification + bevel refraction +
- *   outer-bevel chromatic prism dispersion (Ultra, non-Duotone/non-Monochrome) + light crystalline blur +
- *   crisp 45° Fresnel specular rim lighting.
+ *   light crystalline blur + crisp 45° Fresnel specular rim lighting (cached across unchanged frames).
  * - Android 12 (API 31–32): High-efficiency 4x downsampled hardware Gaussian blur fallback.
  */
 @Composable
@@ -224,8 +303,6 @@ internal fun OpticalLiquidGlassBackdrop(
                     else -> (refraction * 0.22f).toPx()
                 }
             }
-            // Zero rainbow chromatic dispersion for timeless architectural restraint
-            val dispPx = 0f
             val saturation = when {
                 isDuotoneTheme -> 1.02f
                 isMonochromeStyle -> 1.0f
@@ -243,28 +320,66 @@ internal fun OpticalLiquidGlassBackdrop(
                 else -> 1f + (magnification - 1f) * 0.35f
             }
             val fresnelPx = with(density) { (if (isUltra) 0.95.dp else 0.80.dp).toPx() }
+            val tintArgb = tintColor.toArgb()
+            val renderEffectCache = remember(runtimeShader) {
+                OpticalRenderEffectCache<ComposeRenderEffect>()
+            }
 
             Box(
                 modifier = modifier
                     .graphicsLayer {
                         if (size.width >= 2f && size.height >= 2f) {
+                            val wInt = size.width.toInt()
+                            val hInt = size.height.toInt()
                             val effectiveCorner = cornerPx.coerceAtMost(minOf(size.width, size.height) * 0.5f)
-                            renderEffect = OmniLiquidGlassShader.createOpticalRenderEffect(
-                                shader = runtimeShader,
-                                widthPx = size.width,
-                                heightPx = size.height,
-                                cornerRadiusPx = effectiveCorner,
-                                bevelWidthPx = bevelPx,
-                                refractionPx = refractPx,
-                                dispersionPx = dispPx,
-                                saturation = saturation,
-                                rimIntensity = rimIntensity,
-                                magnify = effectiveMagnify,
-                                fresnelWidthPx = fresnelPx,
-                                isDark = isDark,
-                                tint = tintColor,
-                                blurRadiusPx = blurPx
-                            ).asComposeRenderEffect()
+                            renderEffect = if (renderEffectCache.matches(
+                                    widthInt = wInt,
+                                    heightInt = hInt,
+                                    cornerPx = effectiveCorner,
+                                    bevelPx = bevelPx,
+                                    blurPx = blurPx,
+                                    refractPx = refractPx,
+                                    rimIntensity = rimIntensity,
+                                    magnify = effectiveMagnify,
+                                    saturation = saturation,
+                                    fresnelPx = fresnelPx,
+                                    isDark = isDark,
+                                    tintArgb = tintArgb
+                                )
+                            ) {
+                                renderEffectCache.cachedEffect
+                            } else {
+                                val created = OmniLiquidGlassShader.createOpticalRenderEffect(
+                                    shader = runtimeShader,
+                                    widthPx = wInt.toFloat(),
+                                    heightPx = hInt.toFloat(),
+                                    cornerRadiusPx = effectiveCorner,
+                                    bevelWidthPx = bevelPx,
+                                    refractionPx = refractPx,
+                                    saturation = saturation,
+                                    rimIntensity = rimIntensity,
+                                    magnify = effectiveMagnify,
+                                    fresnelWidthPx = fresnelPx,
+                                    isDark = isDark,
+                                    tint = tintColor,
+                                    blurRadiusPx = blurPx
+                                ).asComposeRenderEffect()
+                                renderEffectCache.store(
+                                    widthInt = wInt,
+                                    heightInt = hInt,
+                                    cornerPx = effectiveCorner,
+                                    bevelPx = bevelPx,
+                                    blurPx = blurPx,
+                                    refractPx = refractPx,
+                                    rimIntensity = rimIntensity,
+                                    magnify = effectiveMagnify,
+                                    saturation = saturation,
+                                    fresnelPx = fresnelPx,
+                                    isDark = isDark,
+                                    tintArgb = tintArgb,
+                                    effect = created
+                                )
+                            }
                         }
                     }
                     .drawWithContent {

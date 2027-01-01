@@ -26,9 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -269,9 +266,9 @@ fun FloatingGlassNavRail(
                             OmniTab.SETTINGS -> strings.tabSettings
                         }
                         val iconVec = when (tab) {
-                            OmniTab.HOME -> Icons.Rounded.Home
+                            OmniTab.HOME -> if (isSelected) OmniUiIcons.HomeFilled else OmniUiIcons.Home
                             OmniTab.TOOLS -> if (isSelected) OmniBrandIcons.NavToolsGridFilled else OmniBrandIcons.NavToolsGridOutlined
-                            OmniTab.SETTINGS -> Icons.Rounded.Settings
+                            OmniTab.SETTINGS -> if (isSelected) OmniUiIcons.SettingsFilled else OmniUiIcons.Settings
                         }
                         Column(
                             modifier = Modifier

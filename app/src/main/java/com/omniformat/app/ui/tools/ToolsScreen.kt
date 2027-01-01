@@ -32,8 +32,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -77,6 +75,7 @@ import com.omniformat.app.ui.components.AsymmetricSquircleShape
 import com.omniformat.app.ui.components.CompactSpecFormatGrid
 import com.omniformat.app.ui.components.LiquidGlassCapsuleSelector
 import com.omniformat.app.ui.components.OmniBrandIcons
+import com.omniformat.app.ui.components.OmniUiIcons
 import com.omniformat.app.ui.components.OmniCard
 import com.omniformat.app.ui.components.OmniSelectableTile
 import com.omniformat.app.ui.components.OmniSheetDragHandle
@@ -471,7 +470,7 @@ fun ToolsTabContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Search,
+                        imageVector = OmniUiIcons.Search,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)

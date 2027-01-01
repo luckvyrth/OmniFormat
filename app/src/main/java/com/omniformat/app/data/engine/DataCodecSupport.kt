@@ -7,7 +7,6 @@ import java.io.ByteArrayOutputStream
 import java.io.StringReader
 import java.io.StringWriter
 import java.util.Properties
-import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * Pure-Kotlin parsers and serializers for structured data, config, tabular, and PIM formats.
@@ -684,16 +683,11 @@ internal object DataCodecSupport {
             Regex("""^(<\?xml\b[^>]*?\bencoding\s*=\s*)(["'])[^"']+\2""", RegexOption.IGNORE_CASE),
             "$1$2UTF-8$2"
         )
-        val factory = DocumentBuilderFactory.newInstance().apply {
-            isNamespaceAware = false
-            isExpandEntityReferences = false
-            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
-            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
-            runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
-        }
-        val builder = factory.newDocumentBuilder().apply {
-            setEntityResolver { _, _ -> org.xml.sax.InputSource(java.io.StringReader("")) }
-        }
+        SafeXmlGuards.rejectEntityDeclarations(text)
+        val builder = SafeXmlGuards.newSafeDocumentBuilder(
+            namespaceAware = false,
+            disallowDoctype = false
+        )
         val doc = builder.parse(org.xml.sax.InputSource(java.io.StringReader(text)))
         val root = doc.documentElement ?: return emptyMap<String, Any?>()
         return mapOf(root.tagName to xmlElementToValue(root))

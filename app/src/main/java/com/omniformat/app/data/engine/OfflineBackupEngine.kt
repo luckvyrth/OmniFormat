@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import com.omniformat.app.data.history.PipelineRepository
 import com.omniformat.app.data.history.RecipeRepository
+import com.omniformat.app.data.history.SavedSignatureItem
 import com.omniformat.app.data.history.SavedSignatureRepository
+import com.omniformat.app.data.preferences.AppearanceBackupSnapshot
 import com.omniformat.app.data.preferences.UserPreferencesRepository
 import com.omniformat.app.domain.model.AccentPreset
 import com.omniformat.app.domain.model.AppLanguage
@@ -16,8 +18,12 @@ import com.omniformat.app.domain.model.LiquidGlassLevel
 import com.omniformat.app.domain.model.SliderStyle
 import com.omniformat.app.domain.model.ThemeMode
 import com.omniformat.app.domain.model.TileStyle
+import com.omniformat.app.system.OmniQuickWidgetProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.lingala.zip4j.ZipFile
 import net.lingala.zip4j.exception.ZipException
@@ -29,6 +35,7 @@ import net.lingala.zip4j.model.enums.EncryptionMethod
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -66,6 +73,7 @@ class OfflineBackupEngine @Inject constructor(
     private val pipelineRepository: PipelineRepository,
     private val savedSignatureRepository: SavedSignatureRepository
 ) {
+    private val restoreMutex = Mutex()
 
     suspend fun isBackupEncrypted(backupZip: File): Boolean = withContext(Dispatchers.IO) {
         if (!backupZip.exists() || backupZip.length() <= 0L) return@withContext false
@@ -205,6 +213,7 @@ class OfflineBackupEngine @Inject constructor(
         // Phase 1B: Stream-extract strictly bounded whitelisted entries into isolated staging dir
         // (prevents forged-header ZIP bombs that lie about uncompressedSize in central directory)
         val isolateDir = File(context.cacheDir, "backup_restore_${UUID.randomUUID()}").apply { mkdirs() }
+        var rollbackDir: File? = null
         val isolateCanon = isolateDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
         try {
             val zipReader = if (zipProbe.isEncrypted) {
@@ -308,24 +317,52 @@ class OfflineBackupEngine @Inject constructor(
                 }
             }
 
-            // Phase 2: All checks passed 100% -> Atomically apply to live app storage
-            applyPreferencesJson(prefsJson)
-            recipeRepository.replaceCustomRecipes(parsedRecipes)
-            pipelineRepository.replaceCustomPipelines(parsedPipelines)
-            val restoredSigCount = if (includeSignatures) {
-                savedSignatureRepository.replaceAllFromFiles(validatedSignatures)
-            } else {
-                0
+            // Phase 2: Snapshot all 4 live stores before committing; reverse-rollback on any error.
+            val liveStores = object : RestoreTransactionStores {
+                override suspend fun capturePrefs(): AppearanceBackupSnapshot =
+                    preferencesRepository.captureBackupSnapshot()
+
+                override suspend fun applyPrefs(snapshot: AppearanceBackupSnapshot): Boolean =
+                    preferencesRepository.restoreBackupSnapshot(snapshot)
+
+                override suspend fun captureRecipes(): List<ConversionRecipe> =
+                    recipeRepository.customRecipesSnapshot()
+
+                override suspend fun replaceRecipes(recipes: List<ConversionRecipe>) =
+                    recipeRepository.replaceCustomRecipes(recipes)
+
+                override suspend fun capturePipelines(): List<ConversionPipeline> =
+                    pipelineRepository.customPipelinesSnapshot()
+
+                override suspend fun replacePipelines(pipelines: List<ConversionPipeline>) =
+                    pipelineRepository.replaceCustomPipelines(pipelines)
+
+                override suspend fun captureSignatures(): List<SavedSignatureItem> =
+                    savedSignatureRepository.signaturesSnapshot()
+
+                override suspend fun replaceSignatures(signatures: List<Pair<String, File>>): Int =
+                    savedSignatureRepository.replaceAllFromFiles(signatures)
             }
 
-            BackupRestoreSummary(
-                restoredRecipes = parsedRecipes.size,
-                restoredPipelines = parsedPipelines.size,
-                restoredSignatures = restoredSigCount,
-                includedSignatures = includeSignatures
-            )
+            val summary = restoreMutex.withLock {
+                if (includeSignatures) {
+                    rollbackDir = File(context.cacheDir, "backup_rollback_${UUID.randomUUID()}").apply { mkdirs() }
+                }
+                commitRestoreWithRollback(
+                    stores = liveStores,
+                    buildTargetPrefs = { oldPrefs -> mergePreferencesJsonIntoSnapshot(oldPrefs, prefsJson) },
+                    parsedRecipes = parsedRecipes,
+                    parsedPipelines = parsedPipelines,
+                    includeSignatures = includeSignatures,
+                    validatedSignatures = validatedSignatures,
+                    rollbackDir = rollbackDir
+                )
+            }
+            runCatching { OmniQuickWidgetProvider.requestRefresh(context) }
+            summary
         } finally {
             runCatching { isolateDir.deleteRecursively() }
+            runCatching { rollbackDir?.deleteRecursively() }
         }
     }
 
@@ -346,55 +383,106 @@ class OfflineBackupEngine @Inject constructor(
         put("tileStyle", preferencesRepository.getTileStyle().name)
         put("sliderStyle", preferencesRepository.getSliderStyle().name)
         put("outputSubfolder", preferencesRepository.getOutputSubfolder())
+        put("widgetHideFilename", preferencesRepository.isWidgetHideFilename())
     }
 
-    private fun applyPreferencesJson(obj: JSONObject) {
-        AppLanguage.entries.firstOrNull { it.name == obj.optString("appLanguage") }
-            ?.let { preferencesRepository.setAppLanguage(it) }
-        ThemeMode.entries.firstOrNull { it.name == obj.optString("themeMode") }
-            ?.let { preferencesRepository.setThemeMode(it) }
-        if (obj.has("dynamicColorEnabled")) {
-            preferencesRepository.setDynamicColorEnabled(obj.optBoolean("dynamicColorEnabled", false))
+    private fun mergePreferencesJsonIntoSnapshot(
+        base: AppearanceBackupSnapshot,
+        obj: JSONObject
+    ): AppearanceBackupSnapshot {
+        val updateCustomAccent = obj.optBoolean("hasSavedCustomAccent", false) && obj.has("customAccentArgb")
+        val swappedArr = obj.optJSONArray("duotoneSwappedPresets")
+        val swappedPresetNames = swappedArr?.let { arr ->
+            List(arr.length()) { i -> arr.optString(i) }
         }
-        AccentPreset.entries.firstOrNull { it.name == obj.optString("accentPreset") }
-            ?.let { preferencesRepository.setAccentPreset(it) }
-        ColorStyle.entries.firstOrNull { it.name == obj.optString("colorStyle") }
-            ?.let { preferencesRepository.setColorStyle(it) }
-        if (obj.has("customAccentEnabled")) {
-            preferencesRepository.setCustomAccentEnabled(obj.optBoolean("customAccentEnabled", false))
-        }
-        if (obj.optBoolean("hasSavedCustomAccent", false) && obj.has("customAccentArgb")) {
-            preferencesRepository.setCustomAccentArgb(obj.optLong("customAccentArgb"))
-        }
-        val rawDuotone = obj.optString("duotonePreset")
-        if (rawDuotone == "NONE") {
-            preferencesRepository.setDuotonePreset(null)
-        } else {
-            DuotonePreset.entries.firstOrNull { it.name == rawDuotone }
-                ?.let { preferencesRepository.setDuotonePreset(it) }
-        }
-        obj.optJSONArray("duotoneSwappedPresets")?.let { arr ->
-            val set = buildSet {
-                for (i in 0 until arr.length()) {
-                    DuotonePreset.entries.firstOrNull { it.name == arr.optString(i) }?.let { add(it) }
-                }
-            }
-            preferencesRepository.setDuotoneSwappedPresets(set)
-        }
-        LiquidGlassLevel.entries.firstOrNull { it.name == obj.optString("liquidGlassLevel") }
-            ?.let { preferencesRepository.setLiquidGlassLevel(it) }
-        if (obj.has("cornerRadiusDp")) {
+        val mergedDuotone = mergeDuotonePreferences(
+            base = base,
+            rawDuotone = obj.optString("duotonePreset"),
+            rawLastDuotone = obj.optString("lastDuotonePreset"),
+            swappedPresetNames = swappedPresetNames
+        )
+
+        val resolvedRadius = if (obj.has("cornerRadiusDp")) {
             val r = obj.optDouble("cornerRadiusDp", UserPreferencesRepository.DEFAULT_CORNER_RADIUS_DP.toDouble()).toFloat()
-            if (r.isFinite()) preferencesRepository.setCornerRadiusDp(r)
+            if (r.isFinite()) {
+                r.coerceIn(
+                    UserPreferencesRepository.MIN_CORNER_RADIUS_DP,
+                    UserPreferencesRepository.MAX_CORNER_RADIUS_DP
+                )
+            } else {
+                base.cornerRadiusDp
+            }
+        } else {
+            base.cornerRadiusDp
         }
-        TileStyle.entries.firstOrNull { it.name == obj.optString("tileStyle") }
-            ?.let { preferencesRepository.setTileStyle(it) }
-        SliderStyle.entries.firstOrNull { it.name == obj.optString("sliderStyle") }
-            ?.let { preferencesRepository.setSliderStyle(it) }
+
         val subfolder = obj.optString("outputSubfolder")
-        if (subfolder.isNotBlank()) {
-            preferencesRepository.setOutputSubfolder(subfolder)
+        val rawWidgetHide = if (obj.has("widgetHideFilename") && !obj.isNull("widgetHideFilename")) {
+            obj.opt("widgetHideFilename")
+        } else {
+            null
         }
+        val parsedWidgetHideFilename: Boolean? = when (rawWidgetHide) {
+            is Boolean -> rawWidgetHide
+            is String -> when {
+                rawWidgetHide.equals("true", ignoreCase = true) -> true
+                rawWidgetHide.equals("false", ignoreCase = true) -> false
+                else -> null
+            }
+            else -> null
+        }
+
+        val mergedBase = mergedDuotone.copy(
+            appLanguage = AppLanguage.entries.firstOrNull { it.name == obj.optString("appLanguage") }
+                ?: base.appLanguage,
+            themeMode = ThemeMode.entries.firstOrNull { it.name == obj.optString("themeMode") }
+                ?: base.themeMode,
+            dynamicColorEnabled = if (obj.has("dynamicColorEnabled")) {
+                obj.optBoolean("dynamicColorEnabled", false)
+            } else {
+                base.dynamicColorEnabled
+            },
+            accentPreset = AccentPreset.entries.firstOrNull { it.name == obj.optString("accentPreset") }
+                ?: base.accentPreset,
+            colorStyle = ColorStyle.entries.firstOrNull { it.name == obj.optString("colorStyle") }
+                ?: base.colorStyle,
+            customAccentEnabled = if (obj.has("customAccentEnabled")) {
+                obj.optBoolean("customAccentEnabled", false)
+            } else {
+                base.customAccentEnabled
+            },
+            customAccentArgb = if (updateCustomAccent) {
+                0xFF000000L or (obj.optLong("customAccentArgb") and 0xFFFFFFL)
+            } else {
+                base.customAccentArgb
+            },
+            hasSavedCustomAccent = if (updateCustomAccent) true else base.hasSavedCustomAccent,
+            liquidGlassLevel = LiquidGlassLevel.entries.firstOrNull { it.name == obj.optString("liquidGlassLevel") }
+                ?: base.liquidGlassLevel,
+            cornerRadiusDp = resolvedRadius,
+            tileStyle = TileStyle.entries.firstOrNull { it.name == obj.optString("tileStyle") }
+                ?: base.tileStyle,
+            sliderStyle = SliderStyle.entries.firstOrNull { it.name == obj.optString("sliderStyle") }
+                ?: base.sliderStyle,
+            outputSubfolder = if (subfolder.isNotBlank()) {
+                UserPreferencesRepository.sanitizeSubfolder(subfolder)
+            } else {
+                base.outputSubfolder
+            },
+            hasExplicitCustomAccentArgb = updateCustomAccent || base.hasExplicitCustomAccentArgb
+        )
+        return mergeWidgetHideFilenamePreference(mergedBase, parsedWidgetHideFilename)
+    }
+
+    internal interface RestoreTransactionStores {
+        suspend fun capturePrefs(): AppearanceBackupSnapshot
+        suspend fun applyPrefs(snapshot: AppearanceBackupSnapshot): Boolean
+        suspend fun captureRecipes(): List<ConversionRecipe>
+        suspend fun replaceRecipes(recipes: List<ConversionRecipe>)
+        suspend fun capturePipelines(): List<ConversionPipeline>
+        suspend fun replacePipelines(pipelines: List<ConversionPipeline>)
+        suspend fun captureSignatures(): List<SavedSignatureItem>
+        suspend fun replaceSignatures(signatures: List<Pair<String, File>>): Int
     }
 
     companion object {
@@ -412,6 +500,63 @@ class OfflineBackupEngine @Inject constructor(
             0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
         )
 
+        /** Pure duotone preference merge keeping `duotoneSwapped` in lockstep with the active preset. */
+        internal fun mergeDuotonePreferences(
+            base: AppearanceBackupSnapshot,
+            rawDuotone: String,
+            rawLastDuotone: String,
+            swappedPresetNames: List<String>?
+        ): AppearanceBackupSnapshot {
+            val hasValidDuotone = rawDuotone == "NONE" || DuotonePreset.entries.any { it.name == rawDuotone }
+            val resolvedDuotone = when {
+                rawDuotone == "NONE" -> null
+                hasValidDuotone -> DuotonePreset.entries.first { it.name == rawDuotone }
+                else -> base.duotonePreset
+            }
+            val parsedLastDuotone = DuotonePreset.entries.firstOrNull { it.name == rawLastDuotone }
+            val resolvedLastDuotone = resolvedDuotone ?: parsedLastDuotone ?: base.lastDuotonePreset
+
+            val hasSwappedPresets = swappedPresetNames != null
+            val resolvedSwappedPresets = if (swappedPresetNames != null) {
+                buildSet {
+                    for (name in swappedPresetNames) {
+                        DuotonePreset.entries.firstOrNull { it.name == name }?.let { add(it) }
+                    }
+                }
+            } else {
+                base.duotoneSwappedPresets
+            }
+            val shouldRecomputeSwapped = hasValidDuotone || hasSwappedPresets
+            val resolvedSwapped = if (shouldRecomputeSwapped) {
+                resolvedDuotone != null && resolvedDuotone in resolvedSwappedPresets
+            } else {
+                base.duotoneSwapped
+            }
+
+            return base.copy(
+                duotonePreset = resolvedDuotone,
+                lastDuotonePreset = resolvedLastDuotone,
+                duotoneSwapped = resolvedSwapped,
+                duotoneSwappedPresets = resolvedSwappedPresets,
+                hasExplicitDuotonePreset = hasValidDuotone || base.hasExplicitDuotonePreset,
+                hasExplicitLastDuotonePreset = resolvedDuotone != null || parsedLastDuotone != null || base.hasExplicitLastDuotonePreset,
+                hasExplicitDuotoneSwapped = shouldRecomputeSwapped || base.hasExplicitDuotoneSwapped,
+                hasExplicitDuotoneSwappedPresets = hasSwappedPresets || base.hasExplicitDuotoneSwappedPresets
+            )
+        }
+
+        /** Pure widget-privacy preference merge preserving existing state when absent or invalid. */
+        internal fun mergeWidgetHideFilenamePreference(
+            base: AppearanceBackupSnapshot,
+            parsedWidgetHideFilename: Boolean?
+        ): AppearanceBackupSnapshot {
+            if (parsedWidgetHideFilename == null) return base
+            return base.copy(
+                widgetHideFilename = parsedWidgetHideFilename,
+                hasExplicitWidgetHideFilename = true
+            )
+        }
+
         /** Pure security whitelist validator: blocks Zip-Slip (`..`), backslashes, and arbitrary paths. */
         fun isValidBackupEntryPath(entryName: String): Boolean {
             if (entryName.isBlank()) return false
@@ -427,6 +572,113 @@ class OfflineBackupEngine @Inject constructor(
                 if (bytes[i] != PNG_MAGIC[i]) return false
             }
             return true
+        }
+
+        private fun copyFileVerified(src: File, dst: File) {
+            val expectedLength = src.length()
+            src.inputStream().use { inp ->
+                dst.outputStream().buffered().use { out ->
+                    inp.copyTo(out, 32 * 1024)
+                    out.flush()
+                }
+            }
+            if (dst.length() != expectedLength) {
+                throw IOException("备份回滚快照写入不完整：${dst.name}")
+            }
+            runCatching { dst.setLastModified(src.lastModified()) }
+        }
+
+        /**
+         * Snapshot-and-rollback transaction across all 4 live stores.
+         * Captures pre-restore state first, commits sequentially, and rolls back mutated stores
+         * in reverse order under [NonCancellable] if any step throws or fails.
+         */
+        internal suspend fun commitRestoreWithRollback(
+            stores: RestoreTransactionStores,
+            buildTargetPrefs: (AppearanceBackupSnapshot) -> AppearanceBackupSnapshot,
+            parsedRecipes: List<ConversionRecipe>,
+            parsedPipelines: List<ConversionPipeline>,
+            includeSignatures: Boolean,
+            validatedSignatures: List<Pair<String, File>>,
+            rollbackDir: File?
+        ): BackupRestoreSummary {
+            val oldPrefs = stores.capturePrefs()
+            val targetPrefs = buildTargetPrefs(oldPrefs)
+            val oldRecipes = stores.captureRecipes()
+            val oldPipelines = stores.capturePipelines()
+            val oldSignaturesBackup = if (includeSignatures) {
+                val backupRoot = requireNotNull(rollbackDir) { "缺少签名回滚临时目录" }
+                if (!backupRoot.exists()) backupRoot.mkdirs()
+                val backupCanon = backupRoot.canonicalPath.trimEnd(File.separatorChar) + File.separator
+                stores.captureSignatures().mapNotNull { item ->
+                    val entryCheck = "signatures/${item.id}.png"
+                    val src = File(item.path)
+                    if (!isValidBackupEntryPath(entryCheck) || !src.isFile || src.length() <= 0L) {
+                        null
+                    } else {
+                        val dst = File(backupRoot, "${item.id}.png")
+                        require(dst.canonicalPath.startsWith(backupCanon)) { "签名回滚路径非法" }
+                        copyFileVerified(src, dst)
+                        item.id to dst
+                    }
+                }
+            } else {
+                emptyList()
+            }
+
+            var prefsAttempted = false
+            var recipesAttempted = false
+            var pipelinesAttempted = false
+            var signaturesAttempted = false
+            try {
+                prefsAttempted = true
+                if (!stores.applyPrefs(targetPrefs)) {
+                    throw IOException("恢复外观偏好配置失败")
+                }
+
+                recipesAttempted = true
+                stores.replaceRecipes(parsedRecipes)
+
+                pipelinesAttempted = true
+                stores.replacePipelines(parsedPipelines)
+
+                val restoredSigCount = if (includeSignatures) {
+                    signaturesAttempted = true
+                    stores.replaceSignatures(validatedSignatures)
+                } else {
+                    0
+                }
+
+                return BackupRestoreSummary(
+                    restoredRecipes = parsedRecipes.size,
+                    restoredPipelines = parsedPipelines.size,
+                    restoredSignatures = restoredSigCount,
+                    includedSignatures = includeSignatures
+                )
+            } catch (err: Throwable) {
+                withContext(NonCancellable) {
+                    if (signaturesAttempted) {
+                        runCatching { stores.replaceSignatures(oldSignaturesBackup) }
+                            .onFailure { err.addSuppressed(it) }
+                    }
+                    if (pipelinesAttempted) {
+                        runCatching { stores.replacePipelines(oldPipelines) }
+                            .onFailure { err.addSuppressed(it) }
+                    }
+                    if (recipesAttempted) {
+                        runCatching { stores.replaceRecipes(oldRecipes) }
+                            .onFailure { err.addSuppressed(it) }
+                    }
+                    if (prefsAttempted) {
+                        runCatching {
+                            if (!stores.applyPrefs(oldPrefs)) {
+                                err.addSuppressed(IOException("回滚外观偏好配置失败"))
+                            }
+                        }.onFailure { err.addSuppressed(it) }
+                    }
+                }
+                throw err
+            }
         }
     }
 }

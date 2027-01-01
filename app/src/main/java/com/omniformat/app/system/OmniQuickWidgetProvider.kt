@@ -10,6 +10,7 @@ import android.widget.RemoteViews
 import com.omniformat.app.MainActivity
 import com.omniformat.app.R
 import com.omniformat.app.data.preferences.UserPreferencesRepository
+import com.omniformat.app.domain.model.AppLanguage
 import com.omniformat.app.domain.model.ToolWorkspaceId
 import com.omniformat.app.ui.theme.stringsForLanguage
 
@@ -72,16 +73,47 @@ class OmniQuickWidgetProvider : AppWidgetProvider() {
             }
         }
 
+        fun resolveDisplayStatus(
+            rawStatus: String,
+            hideFilename: Boolean,
+            language: AppLanguage
+        ): String {
+            val trimmed = rawStatus.trim()
+            if (trimmed.isEmpty()) {
+                return stringsForLanguage(language).uiCraft.heroTrustBadge
+            }
+            if (!hideFilename) return trimmed
+            return when (language) {
+                AppLanguage.ZH_CN -> "已完成最近一次离线转换（已隐藏文件名）"
+                AppLanguage.ZH_TW -> "已完成最近一次離線轉換（已隱藏檔名）"
+                AppLanguage.EN -> "Latest offline conversion complete (filename hidden)"
+                AppLanguage.KO -> "최근 오프라인 변환 완료 (파일 이름 숨김)"
+                AppLanguage.JA -> "最新のオフライン変換が完了しました（ファイル名非表示）"
+            }
+        }
+
         private fun readLatestStatus(context: Context): String {
-            val saved = context.applicationContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_LATEST_STATUS, null)
-                ?.takeIf { it.isNotBlank() }
-            if (saved != null) return saved
-            val strings = runCatching {
-                stringsForLanguage(UserPreferencesRepository(context.applicationContext).getAppLanguage())
-            }.getOrNull()
-            return strings?.uiCraft?.heroTrustBadge ?: context.getString(R.string.widget_idle_status)
+            val appCtx = context.applicationContext
+            val saved = runCatching {
+                appCtx
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString(KEY_LATEST_STATUS, null)
+            }.getOrNull().orEmpty()
+            val prefsRepo = runCatching { UserPreferencesRepository(appCtx) }.getOrNull()
+            val languageOpt = runCatching { prefsRepo?.getAppLanguage() }.getOrNull()
+            val hideFilename = if (prefsRepo != null) {
+                runCatching { prefsRepo.isWidgetHideFilename() }.getOrElse { true }
+            } else {
+                saved.isNotBlank()
+            }
+            if (saved.isBlank() && languageOpt == null) {
+                return appCtx.getString(R.string.widget_idle_status)
+            }
+            return resolveDisplayStatus(
+                rawStatus = saved,
+                hideFilename = hideFilename,
+                language = languageOpt ?: AppLanguage.ZH_CN
+            )
         }
 
         private fun updateSingleWidget(

@@ -9,13 +9,41 @@ import com.omniformat.app.domain.model.LiquidGlassLevel
 import com.omniformat.app.domain.model.SliderStyle
 import com.omniformat.app.domain.model.ThemeMode
 import com.omniformat.app.domain.model.TileStyle
+import com.omniformat.app.system.OmniQuickWidgetProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
+data class AppearanceBackupSnapshot(
+    val appLanguage: AppLanguage,
+    val themeMode: ThemeMode,
+    val dynamicColorEnabled: Boolean,
+    val accentPreset: AccentPreset,
+    val colorStyle: ColorStyle,
+    val customAccentEnabled: Boolean,
+    val customAccentArgb: Long,
+    val hasSavedCustomAccent: Boolean,
+    val duotonePreset: DuotonePreset?,
+    val lastDuotonePreset: DuotonePreset,
+    val duotoneSwapped: Boolean,
+    val duotoneSwappedPresets: Set<DuotonePreset>,
+    val liquidGlassLevel: LiquidGlassLevel,
+    val cornerRadiusDp: Float,
+    val tileStyle: TileStyle,
+    val sliderStyle: SliderStyle,
+    val outputSubfolder: String,
+    val hasExplicitCustomAccentArgb: Boolean = true,
+    val hasExplicitDuotonePreset: Boolean = true,
+    val hasExplicitLastDuotonePreset: Boolean = true,
+    val hasExplicitDuotoneSwapped: Boolean = true,
+    val hasExplicitDuotoneSwappedPresets: Boolean = true,
+    val widgetHideFilename: Boolean = false,
+    val hasExplicitWidgetHideFilename: Boolean = true
+)
+
 @Singleton
 class UserPreferencesRepository @Inject constructor(
-    @ApplicationContext context: Context
+    @param:ApplicationContext private val context: Context
 ) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -195,6 +223,14 @@ class UserPreferencesRepository @Inject constructor(
         return sanitized
     }
 
+    fun isWidgetHideFilename(): Boolean =
+        prefs.getBoolean(KEY_WIDGET_HIDE_FILENAME, false)
+
+    fun setWidgetHideFilename(hide: Boolean) {
+        prefs.edit().putBoolean(KEY_WIDGET_HIDE_FILENAME, hide).apply()
+        OmniQuickWidgetProvider.requestRefresh(context)
+    }
+
     fun getTotalConvertedCount(): Long =
         prefs.getLong(KEY_TOTAL_CONVERTED_COUNT, 0L).coerceAtLeast(0L)
 
@@ -214,6 +250,111 @@ class UserPreferencesRepository @Inject constructor(
             .putLong(KEY_TOTAL_CONVERTED_COUNT, prevCount + 1L)
             .putLong(KEY_TOTAL_SAVED_BYTES, prevSaved + savedDelta)
             .apply()
+    }
+
+    /** Captures a consistent snapshot of all backup-managed preference keys for atomic rollback. */
+    @Synchronized
+    fun captureBackupSnapshot(): AppearanceBackupSnapshot {
+        val hasExplicitCustomAccentArgb = prefs.contains(KEY_CUSTOM_ACCENT_ARGB)
+        val hasExplicitDuotonePreset = prefs.contains(KEY_DUOTONE_PRESET)
+        val hasExplicitLastDuotonePreset = prefs.contains(KEY_LAST_DUOTONE_PRESET)
+        val hasExplicitDuotoneSwapped = prefs.contains(KEY_DUOTONE_SWAPPED)
+        val hasExplicitDuotoneSwappedPresets = prefs.contains(KEY_DUOTONE_SWAPPED_PRESETS)
+        val hasExplicitWidgetHideFilename = prefs.contains(KEY_WIDGET_HIDE_FILENAME)
+        return AppearanceBackupSnapshot(
+            appLanguage = getAppLanguage(),
+            themeMode = getThemeMode(),
+            dynamicColorEnabled = isDynamicColorEnabled(),
+            accentPreset = getAccentPreset(),
+            colorStyle = getColorStyle(),
+            customAccentEnabled = isCustomAccentEnabled(),
+            customAccentArgb = getCustomAccentArgb(),
+            hasSavedCustomAccent = hasSavedCustomAccent(),
+            duotonePreset = getDuotonePreset(),
+            lastDuotonePreset = getLastDuotonePreset(),
+            duotoneSwapped = isDuotoneSwapped(),
+            duotoneSwappedPresets = getDuotoneSwappedPresets(),
+            liquidGlassLevel = getLiquidGlassLevel(),
+            cornerRadiusDp = getCornerRadiusDp(),
+            tileStyle = getTileStyle(),
+            sliderStyle = getSliderStyle(),
+            outputSubfolder = getOutputSubfolder(),
+            hasExplicitCustomAccentArgb = hasExplicitCustomAccentArgb,
+            hasExplicitDuotonePreset = hasExplicitDuotonePreset,
+            hasExplicitLastDuotonePreset = hasExplicitLastDuotonePreset,
+            hasExplicitDuotoneSwapped = hasExplicitDuotoneSwapped,
+            hasExplicitDuotoneSwappedPresets = hasExplicitDuotoneSwappedPresets,
+            widgetHideFilename = isWidgetHideFilename(),
+            hasExplicitWidgetHideFilename = hasExplicitWidgetHideFilename
+        )
+    }
+
+    /** Atomically commits all backup-managed preference keys in a single synchronous edit().commit(). */
+    @Synchronized
+    fun restoreBackupSnapshot(snapshot: AppearanceBackupSnapshot): Boolean {
+        val opaqueCustomAccent = 0xFF000000L or (snapshot.customAccentArgb and 0xFFFFFFL)
+        val safeRadius = if (snapshot.cornerRadiusDp.isFinite()) {
+            snapshot.cornerRadiusDp.coerceIn(MIN_CORNER_RADIUS_DP, MAX_CORNER_RADIUS_DP)
+        } else {
+            DEFAULT_CORNER_RADIUS_DP
+        }
+        val safeSubfolder = sanitizeSubfolder(snapshot.outputSubfolder)
+        val editor = prefs.edit()
+            .putString(KEY_APP_LANGUAGE, snapshot.appLanguage.name)
+            .putString(KEY_THEME_MODE, snapshot.themeMode.name)
+            .putBoolean(KEY_DYNAMIC_COLOR, snapshot.dynamicColorEnabled)
+            .putString(KEY_ACCENT_PRESET, snapshot.accentPreset.name)
+            .putString(KEY_COLOR_STYLE, snapshot.colorStyle.name)
+            .putBoolean(KEY_CUSTOM_ACCENT_ENABLED, snapshot.customAccentEnabled)
+            .putBoolean(KEY_HAS_SAVED_CUSTOM_ACCENT, snapshot.hasSavedCustomAccent)
+            .putString(KEY_LIQUID_GLASS_LEVEL, snapshot.liquidGlassLevel.name)
+            .putFloat(KEY_CORNER_RADIUS_DP, safeRadius)
+            .putString(KEY_TILE_STYLE, snapshot.tileStyle.name)
+            .putString(KEY_SLIDER_STYLE, snapshot.sliderStyle.name)
+            .putString(KEY_OUTPUT_SUBFOLDER, safeSubfolder)
+
+        if (snapshot.hasExplicitCustomAccentArgb) {
+            editor.putLong(KEY_CUSTOM_ACCENT_ARGB, opaqueCustomAccent)
+        } else {
+            editor.remove(KEY_CUSTOM_ACCENT_ARGB)
+        }
+
+        if (!snapshot.hasExplicitDuotonePreset) {
+            editor.remove(KEY_DUOTONE_PRESET)
+        } else if (snapshot.duotonePreset == null) {
+            editor.putString(KEY_DUOTONE_PRESET, VALUE_DUOTONE_NONE)
+        } else {
+            editor.putString(KEY_DUOTONE_PRESET, snapshot.duotonePreset.name)
+        }
+
+        if (snapshot.hasExplicitLastDuotonePreset) {
+            editor.putString(KEY_LAST_DUOTONE_PRESET, snapshot.lastDuotonePreset.name)
+        } else {
+            editor.remove(KEY_LAST_DUOTONE_PRESET)
+        }
+
+        if (snapshot.hasExplicitDuotoneSwapped) {
+            editor.putBoolean(KEY_DUOTONE_SWAPPED, snapshot.duotoneSwapped)
+        } else {
+            editor.remove(KEY_DUOTONE_SWAPPED)
+        }
+
+        if (snapshot.hasExplicitDuotoneSwappedPresets) {
+            editor.putStringSet(
+                KEY_DUOTONE_SWAPPED_PRESETS,
+                HashSet(snapshot.duotoneSwappedPresets.map { it.name })
+            )
+        } else {
+            editor.remove(KEY_DUOTONE_SWAPPED_PRESETS)
+        }
+
+        if (snapshot.hasExplicitWidgetHideFilename) {
+            editor.putBoolean(KEY_WIDGET_HIDE_FILENAME, snapshot.widgetHideFilename)
+        } else {
+            editor.remove(KEY_WIDGET_HIDE_FILENAME)
+        }
+
+        return editor.commit()
     }
 
     companion object {
@@ -236,6 +377,7 @@ class UserPreferencesRepository @Inject constructor(
         private const val KEY_DUOTONE_SWAPPED_PRESETS = "duotone_swapped_presets"
         private const val KEY_CORNER_RADIUS_DP = "corner_radius_dp"
         private const val KEY_OUTPUT_SUBFOLDER = "output_subfolder"
+        const val KEY_WIDGET_HIDE_FILENAME = "widget_hide_filename"
         private const val KEY_NOTIF_PERM_REQUESTED = "notification_permission_requested"
         private const val KEY_TOTAL_CONVERTED_COUNT = "stats_total_converted_count"
         private const val KEY_TOTAL_SAVED_BYTES = "stats_total_saved_bytes"

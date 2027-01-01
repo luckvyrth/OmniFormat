@@ -1,0 +1,5 @@
+- 新增 5 语言结构化错误提示，消除跨语言原文泄漏并保留流程步骤号
+- 新增纯离线文件体检器，支持 DOCX/XLSX/PPTX 无损及 GIF/TIFF 流式元数据扫描清理
+- 50 枚手绘 OmniUiIcons 彻底移除 material-icons-extended，清理无用 datatransport 组件并保持 0 联网权限
+- 新增小组件文件名隐私开关（原子备份恢复）、多源 OCR 大纲/标题与 UUID 清理、双页 A4 页码预览与 Baseline Profile
+- 整合 AES-256 PDF 加密、4 存储事务备份回滚、64 KB 分块 XXE/Zip-Slip 防护与 64 位精简打包

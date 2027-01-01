@@ -1,3 +1,0 @@
-- External "Check for updates" link in About screen (zero INTERNET permission)
-- Disabled APK dependenciesInfo metadata for clean open-source distribution
-- Added Fastlane metadata and Obtainium update instructions

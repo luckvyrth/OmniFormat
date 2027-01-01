@@ -23,15 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.RotateLeft
-import androidx.compose.material.icons.automirrored.rounded.RotateRight
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Autorenew
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Crop
-import androidx.compose.material.icons.rounded.Flip
-import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -593,7 +584,7 @@ fun ConversionConfigSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
+                    imageVector = OmniUiIcons.AutoAwesome,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
@@ -849,7 +840,7 @@ fun ImageEditOptionsPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             PrecisionOptionTile(
-                icon = Icons.AutoMirrored.Rounded.RotateLeft,
+                icon = OmniUiIcons.RotateLeft,
                 label = strings.imgOptRotateLeft,
                 selected = options.rotation == ImageRotationOption.ROTATE_90_LEFT,
                 onClick = {
@@ -861,7 +852,7 @@ fun ImageEditOptionsPanel(
                 modifier = Modifier.weight(1f)
             )
             PrecisionOptionTile(
-                icon = Icons.AutoMirrored.Rounded.RotateRight,
+                icon = OmniUiIcons.RotateRight,
                 label = strings.imgOptRotateRight,
                 selected = options.rotation == ImageRotationOption.ROTATE_90_RIGHT,
                 onClick = {
@@ -873,7 +864,7 @@ fun ImageEditOptionsPanel(
                 modifier = Modifier.weight(1f)
             )
             PrecisionOptionTile(
-                icon = Icons.Rounded.Autorenew,
+                icon = OmniUiIcons.Autorenew,
                 label = strings.imgOptRotate180,
                 selected = options.rotation == ImageRotationOption.ROTATE_180,
                 onClick = {
@@ -892,21 +883,21 @@ fun ImageEditOptionsPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             PrecisionOptionTile(
-                icon = Icons.Rounded.Flip,
+                icon = OmniUiIcons.Flip,
                 label = strings.imgOptFlipH,
                 selected = options.flipHorizontal,
                 onClick = { onUpdate { it.copy(flipHorizontal = !it.flipHorizontal) } },
                 modifier = Modifier.weight(1f)
             )
             PrecisionOptionTile(
-                icon = Icons.Rounded.SwapVert,
+                icon = OmniUiIcons.SwapVert,
                 label = strings.imgOptFlipV,
                 selected = options.flipVertical,
                 onClick = { onUpdate { it.copy(flipVertical = !it.flipVertical) } },
                 modifier = Modifier.weight(1f)
             )
             PrecisionOptionTile(
-                icon = Icons.Rounded.Crop,
+                icon = OmniUiIcons.Crop,
                 label = strings.imgOptTrimAlpha,
                 selected = options.trimTransparent,
                 onClick = { onUpdate { it.copy(trimTransparent = !it.trimTransparent) } },

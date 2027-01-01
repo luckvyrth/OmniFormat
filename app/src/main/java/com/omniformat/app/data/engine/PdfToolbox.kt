@@ -137,7 +137,7 @@ class PdfToolbox @Inject constructor(
     }
 
     /**
-     * Encrypts an unencrypted PDF with AES-128 standard password protection.
+     * Encrypts an unencrypted PDF with AES-256 standard password protection.
      */
     suspend fun encryptPdf(
         sourceFile: File,
@@ -162,13 +162,20 @@ class PdfToolbox @Inject constructor(
             onProgress(0.42f)
             val ap = AccessPermission()
             val policy = StandardProtectionPolicy(cleanPwd, cleanPwd, ap).apply {
-                encryptionKeyLength = 128
+                encryptionKeyLength = 256
                 isPreferAES = true
             }
             pd.protect(policy)
             ensureActive()
             onProgress(0.74f)
-            pd.save(outputFile)
+            try {
+                pd.save(outputFile)
+            } catch (t: Throwable) {
+                if (runCatching { outputFile.canonicalPath != sourceFile.canonicalPath }.getOrDefault(false)) {
+                    outputFile.delete()
+                }
+                throw t
+            }
         }
         onProgress(0.96f)
     }
@@ -204,7 +211,14 @@ class PdfToolbox @Inject constructor(
             pd.isAllSecurityToBeRemoved = true
             ensureActive()
             onProgress(0.78f)
-            pd.save(outputFile)
+            try {
+                pd.save(outputFile)
+            } catch (t: Throwable) {
+                if (runCatching { outputFile.canonicalPath != sourceFile.canonicalPath }.getOrDefault(false)) {
+                    outputFile.delete()
+                }
+                throw t
+            }
         }
         onProgress(0.96f)
     }

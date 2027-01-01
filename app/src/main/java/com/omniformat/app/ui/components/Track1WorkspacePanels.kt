@@ -24,12 +24,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.RotateRight
-import androidx.compose.material.icons.rounded.PictureAsPdf
-import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -171,7 +165,7 @@ fun PdfPageOrganizerPanel(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Restore,
+                        imageVector = OmniUiIcons.Restore,
                         contentDescription = null,
                         tint = accent,
                         modifier = Modifier.size(15.dp)
@@ -306,7 +300,7 @@ private fun PdfPageThumbCard(
                 )
             } else {
                 Icon(
-                    imageVector = Icons.Rounded.PictureAsPdf,
+                    imageVector = OmniUiIcons.PictureAsPdf,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                     modifier = Modifier.size(28.dp)
@@ -352,7 +346,7 @@ private fun PdfPageThumbCard(
                 onClick = onMovePrev
             )
             PageMiniActionIcon(
-                icon = Icons.AutoMirrored.Rounded.RotateRight,
+                icon = OmniUiIcons.RotateRight,
                 contentDescription = strings.track1.pdfOrganizeRotateDesc,
                 enabled = true,
                 tint = accent,
@@ -462,7 +456,7 @@ fun PdfProtectOptionsPanel(
             trailingIcon = {
                 IconButton(onClick = { showPassword = !showPassword }) {
                     Icon(
-                        imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        imageVector = if (showPassword) OmniUiIcons.VisibilityOff else OmniUiIcons.Visibility,
                         contentDescription = null,
                         modifier = Modifier.size(20.dp)
                     )
@@ -1309,8 +1303,145 @@ fun MediaSpeedVolumePanel(
 }
 
 /**
- * 3A PDF Batch Page Numbering configurator with live mini-page preview, 3 styles, 3 positions,
- * cover-page skip toggle, and magnetic font size & margin sliders.
+ * Resolves the simulated P1/P2 page-number preview labels matching `PdfToolbox.addPageNumbers`:
+ * when [skipFirstPage] is enabled, P1 is an unnumbered cover (`null`) and P2 starts at `1 / (N - 1)`.
+ */
+internal fun resolvePdfPageNumberPreviewLabels(
+    format: com.omniformat.app.domain.model.PdfPageNumberFormat,
+    skipFirstPage: Boolean,
+    sampleTotalPages: Int = 12
+): Pair<String?, String> {
+    return if (skipFirstPage) {
+        null to com.omniformat.app.data.engine.PdfToolbox.formatPageNumberLabel(
+            1,
+            (sampleTotalPages - 1).coerceAtLeast(1),
+            format
+        )
+    } else {
+        com.omniformat.app.data.engine.PdfToolbox.formatPageNumberLabel(1, sampleTotalPages, format) to
+            com.omniformat.app.data.engine.PdfToolbox.formatPageNumberLabel(2, sampleTotalPages, format)
+    }
+}
+
+@Composable
+private fun PdfPageNumberMiniSheet(
+    pageTag: String,
+    label: String?,
+    isCover: Boolean,
+    alignment: Alignment,
+    labelFontSizeSp: Float,
+    marginHorizontalDp: androidx.compose.ui.unit.Dp,
+    marginVerticalDp: androidx.compose.ui.unit.Dp,
+    sheetShape: androidx.compose.ui.graphics.Shape,
+    sheetBg: Color,
+    accent: Color,
+    mockLineColor: Color,
+    hairlineColor: Color
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(88.dp)
+                .height(124.dp)
+                .clip(sheetShape)
+                .background(sheetBg)
+                .border(0.7.dp, hairlineColor, sheetShape)
+        ) {
+            if (isCover) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.56f)
+                            .height(5.dp)
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.28f))
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.84f)
+                            .height(4.5.dp)
+                            .clip(CircleShape)
+                            .background(mockLineColor)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.62f)
+                            .height(3.5.dp)
+                            .clip(CircleShape)
+                            .background(mockLineColor)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.36f)
+                            .height(2.5.dp)
+                            .clip(CircleShape)
+                            .background(mockLineColor)
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 22.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.5.dp)
+                ) {
+                    listOf(0.84f, 0.94f, 0.76f, 0.90f, 0.62f).forEach { frac ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(frac)
+                                .height(3.5.dp)
+                                .clip(CircleShape)
+                                .background(mockLineColor)
+                        )
+                    }
+                }
+            }
+            if (label != null) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = labelFontSizeSp.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .align(alignment)
+                        .padding(horizontal = marginHorizontalDp, vertical = marginVerticalDp)
+                )
+            }
+        }
+        Text(
+            text = pageTag,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                fontFeatureSettings = "tnum"
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+/**
+ * 3A PDF Batch Page Numbering configurator with live dual-sheet A4 portrait preview, 3 styles,
+ * 3 positions, cover-page skip toggle, and magnetic font size & margin sliders.
  */
 @Composable
 fun PdfPageNumberOptionsPanel(
@@ -1343,22 +1474,27 @@ fun PdfPageNumberOptionsPanel(
         val c = marginPt.coerceIn(12f, 48f)
         if (abs(marginDraft - c) > 0.8f) marginDraft = c
     }
-    val previewLabel = remember(format) {
-        com.omniformat.app.data.engine.PdfToolbox.formatPageNumberLabel(1, 12, format)
+    val (sheet1Label, sheet2Label) = remember(format, skipFirstPage) {
+        resolvePdfPageNumberPreviewLabels(format = format, skipFirstPage = skipFirstPage)
     }
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Live simulated A4 page preview showing exact position, margin, and font scale
-        val previewBg = when {
-            omniColors.isDuotoneTheme -> omniColors.secondaryCardBackground
-            omniColors.isDark -> omniColors.secondaryCardBackground
-            else -> Color(0xFFFAFBFD)
+        // Live dual-sheet portrait A4 preview showing cover skipping, position, margin, and font scale
+        val sheetShape = remember(omniColors.cardCornerRadiusDp) {
+            squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.36f, minDp = 6f, maxDp = 10f))
         }
-        val mockLineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = if (omniColors.isDark) 0.08f else 0.07f)
-        val previewMarginDp = (marginDraft * 0.34f).coerceIn(5f, 18f).dp
+        val sheetBg = when {
+            omniColors.isDuotoneTheme -> omniColors.cardBackground
+            omniColors.isDark -> omniColors.cardBackground
+            else -> Color.White
+        }
+        val mockLineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = if (omniColors.isDark) 0.11f else 0.085f)
+        val labelFontSizeSp = (fontDraft * 0.65f).coerceIn(6f, 12.5f)
+        val previewMarginH = (marginDraft * 0.25f).coerceIn(4f, 12f).dp
+        val previewMarginV = (marginDraft * 0.22f).coerceIn(3.5f, 11f).dp
         val alignment = when (position) {
             com.omniformat.app.domain.model.PdfPageNumberPosition.BOTTOM_CENTER -> Alignment.BottomCenter
             com.omniformat.app.domain.model.PdfPageNumberPosition.BOTTOM_RIGHT -> Alignment.BottomEnd
@@ -1367,40 +1503,45 @@ fun PdfPageNumberOptionsPanel(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(112.dp)
                 .clip(tileShape)
-                .background(previewBg)
+                .background(omniColors.insetBackground)
                 .border(0.67.dp, omniColors.hairlineDivider, tileShape)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                listOf(0.84f, 0.94f, 0.72f, 0.88f).forEach { frac ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(frac)
-                            .height(5.dp)
-                            .clip(CircleShape)
-                            .background(mockLineColor)
-                    )
-                }
+                PdfPageNumberMiniSheet(
+                    pageTag = "P1",
+                    label = sheet1Label,
+                    isCover = skipFirstPage,
+                    alignment = alignment,
+                    labelFontSizeSp = labelFontSizeSp,
+                    marginHorizontalDp = previewMarginH,
+                    marginVerticalDp = previewMarginV,
+                    sheetShape = sheetShape,
+                    sheetBg = sheetBg,
+                    accent = accent,
+                    mockLineColor = mockLineColor,
+                    hairlineColor = omniColors.hairlineDivider
+                )
+                PdfPageNumberMiniSheet(
+                    pageTag = "P2",
+                    label = sheet2Label,
+                    isCover = false,
+                    alignment = alignment,
+                    labelFontSizeSp = labelFontSizeSp,
+                    marginHorizontalDp = previewMarginH,
+                    marginVerticalDp = previewMarginV,
+                    sheetShape = sheetShape,
+                    sheetBg = sheetBg,
+                    accent = accent,
+                    mockLineColor = mockLineColor,
+                    hairlineColor = omniColors.hairlineDivider
+                )
             }
-            Text(
-                text = previewLabel,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = (fontDraft * 0.92f).coerceIn(8.5f, 17.5f).sp,
-                    fontFeatureSettings = "tnum"
-                ),
-                fontWeight = FontWeight.SemiBold,
-                color = accent,
-                modifier = Modifier
-                    .align(alignment)
-                    .padding(horizontal = previewMarginDp, vertical = (previewMarginDp * 0.75f).coerceAtLeast(5.dp))
-            )
         }
 
         Text(

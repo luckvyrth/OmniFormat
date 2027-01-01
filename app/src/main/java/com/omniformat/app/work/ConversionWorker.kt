@@ -19,6 +19,7 @@ import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.MediaCategory
 import com.omniformat.app.domain.model.TaskStatus
 import com.omniformat.app.system.OmniQuickWidgetProvider
+import com.omniformat.app.ui.theme.ConversionErrorFormatter
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
@@ -76,6 +77,9 @@ class ConversionWorker @AssistedInject constructor(
         var succeeded = 0
         var failed = 0
         var lastName = pending.first().sourceName
+        var lastSuccessName: String? = null
+        var lastFailureName: String? = null
+        var lastFailureMessage: String? = null
 
         try {
             pending.forEachIndexed { index, initialTask ->
@@ -176,6 +180,7 @@ class ConversionWorker @AssistedInject constructor(
                         )
                         if (committedSuccess) {
                             succeeded++
+                            lastSuccessName = task.sourceName
                             userPreferencesRepository.recordCompletedConversion(
                                 sourceBytes = resolvedSourceBytes,
                                 outputBytes = result.outputSizeBytes.coerceAtLeast(0L)
@@ -193,25 +198,47 @@ class ConversionWorker @AssistedInject constructor(
                     } catch (cancel: CancellationException) {
                         withContext(NonCancellable) {
                             val latest = taskRepository.find(task.id)
+                            val cancelledMessage = ConversionErrorFormatter.localizeException(
+                                cancel,
+                                userPreferencesRepository.getAppLanguage()
+                            )
+                            Log.i(TAG, "Conversion cancelled: ${task.sourceName} ($cancelledMessage)")
                             // Only requeue for WorkManager retry if still owned by this job and not cancelled by the user.
                             if (latest != null && latest.status.isActive && (jobId.isBlank() || latest.jobId == jobId)) {
                                 taskRepository.update(task.id) {
                                     if (it.status.isActive && (jobId.isBlank() || it.jobId == jobId)) {
-                                        it.copy(status = TaskStatus.QUEUED, progress = 0f)
+                                        it.copy(
+                                            status = TaskStatus.QUEUED,
+                                            progress = 0f,
+                                            statusDetail = null
+                                        )
                                     } else {
                                         it
                                     }
                                 }
                             } else {
+                                if (latest != null && latest.status == TaskStatus.FAILED && latest.errorMessage.isNullOrBlank()) {
+                                    taskRepository.update(task.id) {
+                                        if (it.status == TaskStatus.FAILED && it.errorMessage.isNullOrBlank()) {
+                                            it.copy(errorMessage = cancelledMessage, statusDetail = null)
+                                        } else {
+                                            it
+                                        }
+                                    }
+                                }
                                 deleteUnreferencedStaged(
-                            task.id,
-                            task.sourcePaths + listOfNotNull(task.pdfSignImagePath.takeIf { it.isNotBlank() })
-                        )
+                                    task.id,
+                                    task.sourcePaths + listOfNotNull(task.pdfSignImagePath.takeIf { it.isNotBlank() })
+                                )
                             }
                         }
                         throw cancel
                     } catch (t: Throwable) {
                         Log.w(TAG, "Conversion failed: ${task.sourceName}", t)
+                        val localizedError = ConversionErrorFormatter.localizeException(
+                            t,
+                            userPreferencesRepository.getAppLanguage()
+                        )
                         var committedFail = false
                         taskRepository.update(task.id) {
                             if (!it.status.isActive || (jobId.isNotBlank() && it.jobId != jobId)) {
@@ -220,7 +247,7 @@ class ConversionWorker @AssistedInject constructor(
                                 committedFail = true
                                 it.copy(
                                     status = TaskStatus.FAILED,
-                                    errorMessage = t.message?.takeIf { msg -> msg.isNotBlank() } ?: "Conversion failed",
+                                    errorMessage = localizedError,
                                     timestampText = now(),
                                     archivePassword = "",
                                     pdfProtectPassword = "",
@@ -243,7 +270,11 @@ class ConversionWorker @AssistedInject constructor(
                                 task.sourcePaths + listOfNotNull(task.pdfSignImagePath.takeIf { it.isNotBlank() })
                             )
                         }
-                        if (committedFail) failed++
+                        if (committedFail) {
+                            failed++
+                            lastFailureName = task.sourceName
+                            lastFailureMessage = localizedError
+                        }
                     }
                 }
             }
@@ -254,7 +285,26 @@ class ConversionWorker @AssistedInject constructor(
         }
 
         if (succeeded + failed > 0) {
-            notifier.postSummary(notificationId + 1, succeeded, failed, lastName)
+            val summaryName = when {
+                succeeded == 0 && failed == 1 -> {
+                    val base = lastFailureName ?: lastName
+                    val shortReason = lastFailureMessage
+                        ?.trim()
+                        ?.trimEnd('.', '。')
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { reason ->
+                            if (reason.length <= MAX_NOTIFICATION_REASON_LENGTH) {
+                                reason
+                            } else {
+                                reason.take(MAX_NOTIFICATION_REASON_LENGTH - 1).trimEnd() + "…"
+                            }
+                        }
+                    if (shortReason != null) "$base ($shortReason)" else base
+                }
+                succeeded == 1 && failed == 0 -> lastSuccessName ?: lastName
+                else -> lastName
+            }
+            notifier.postSummary(notificationId + 1, succeeded, failed, summaryName)
         }
         return Result.success()
     }
@@ -369,5 +419,6 @@ class ConversionWorker @AssistedInject constructor(
         private const val NOTIFICATION_BASE = 4000
         private const val NOTIFICATION_THROTTLE_MS = 500L
         private const val MAX_RETRY_STAGED_BYTES = 250L * 1024L * 1024L
+        private const val MAX_NOTIFICATION_REASON_LENGTH = 96
     }
 }

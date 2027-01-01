@@ -15,8 +15,9 @@ android {
         applicationId = "com.omniformat.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.2.0"
+        // SemVer encoded: MAJOR * 10000 + MINOR * 100 + PATCH (e.g. 1.3.0 -> 10300)
+        versionCode = 10300
+        versionName = "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -32,7 +33,7 @@ android {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            include("arm64-v8a", "x86_64")
             isUniversalApk = true
         }
     }
@@ -96,6 +97,12 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // Exclude 32-bit ABIs missing FFmpegKit native libraries to prevent
+            // runtime crashes on 32-bit installs and shrink universal APKs.
+            excludes += "lib/x86/**"
+            excludes += "lib/armeabi-v7a/**"
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             // Strip 3.95 MB compressed (7.79 MB raw) unused BouncyCastle post-quantum
@@ -118,14 +125,12 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material.icons.extended)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.androidx.hilt.work)
     ksp(libs.androidx.hilt.compiler)
-    implementation(libs.androidx.hilt.navigation.compose)
 
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.exifinterface)
@@ -147,4 +152,7 @@ dependencies {
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }

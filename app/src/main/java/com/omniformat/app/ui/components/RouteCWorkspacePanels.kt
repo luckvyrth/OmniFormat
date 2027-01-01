@@ -40,22 +40,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.rounded.Brush
-import androidx.compose.material.icons.rounded.CheckBox
-import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
-import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.CropFree
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -328,8 +312,8 @@ fun PrivacyRedactOptionsPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             listOf(
-                Triple(RedactionToolMode.RECTANGLE, rc.redactToolRect, Icons.Rounded.CropFree),
-                Triple(RedactionToolMode.BRUSH, rc.redactToolBrush, Icons.Rounded.Brush)
+                Triple(RedactionToolMode.RECTANGLE, rc.redactToolRect, OmniUiIcons.CropFree),
+                Triple(RedactionToolMode.BRUSH, rc.redactToolBrush, OmniUiIcons.Brush)
             ).forEach { (mode, label, icon) ->
                 val selected = toolMode == mode
                 OmniSelectableTile(
@@ -480,7 +464,7 @@ fun PrivacyRedactOptionsPanel(
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.RestartAlt,
+                                imageVector = OmniUiIcons.RestartAlt,
                                 contentDescription = rc.redactZoomReset,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(14.dp)
@@ -502,7 +486,7 @@ fun PrivacyRedactOptionsPanel(
                         modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Undo,
+                            imageVector = OmniUiIcons.Undo,
                             contentDescription = rc.redactUndo,
                             modifier = Modifier.size(18.dp)
                         )
@@ -516,7 +500,7 @@ fun PrivacyRedactOptionsPanel(
                         modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
+                            imageVector = OmniUiIcons.DeleteOutline,
                             contentDescription = rc.redactClearPage,
                             modifier = Modifier.size(18.dp)
                         )
@@ -827,7 +811,7 @@ fun MetadataScrubScopeCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Shield,
+                    imageVector = OmniUiIcons.Shield,
                     contentDescription = null,
                     tint = accent,
                     modifier = Modifier.size(18.dp)
@@ -906,7 +890,7 @@ fun MetadataScrubScopeCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = if (report.hasFindings) Icons.Rounded.WarningAmber else Icons.Rounded.CheckCircleOutline,
+                                imageVector = if (report.hasFindings) OmniUiIcons.WarningAmber else OmniUiIcons.CheckCircleOutline,
                                 contentDescription = null,
                                 tint = when {
                                     omniColors.isDuotoneTheme -> accent
@@ -1086,7 +1070,7 @@ fun ArchiveEntryBrowserPanel(
                 modifier = Modifier.size(34.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Refresh,
+                    imageVector = OmniUiIcons.Refresh,
                     contentDescription = rc.archiveBrowserRefresh,
                     tint = accent,
                     modifier = Modifier.size(18.dp)
@@ -1123,7 +1107,7 @@ fun ArchiveEntryBrowserPanel(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Lock,
+                        imageVector = OmniUiIcons.Lock,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(16.dp)
@@ -1184,7 +1168,7 @@ fun ArchiveEntryBrowserPanel(
                         },
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Rounded.Search,
+                                imageVector = OmniUiIcons.Search,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp)
                             )
@@ -1229,7 +1213,7 @@ fun ArchiveEntryBrowserPanel(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = if (checked) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                                imageVector = if (checked) OmniUiIcons.CheckBox else OmniUiIcons.CheckBoxOutlineBlank,
                                 contentDescription = null,
                                 tint = if (checked) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp)
@@ -1260,7 +1244,7 @@ fun ArchiveEntryBrowserPanel(
                                     modifier = Modifier.size(30.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Visibility,
+                                        imageVector = OmniUiIcons.Visibility,
                                         contentDescription = rc.archivePreviewDesc,
                                         tint = accent,
                                         modifier = Modifier.size(17.dp)
@@ -1466,7 +1450,7 @@ private fun ArchiveEntryPreviewDialog(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
+                                    imageVector = OmniUiIcons.ContentCopy,
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp)
                                 )

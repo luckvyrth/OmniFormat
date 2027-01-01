@@ -177,4 +177,45 @@ class ArchitectureGuardrailTest {
         assertFalse(OmniAboutConfig.isSafeExternalHttpsUrl("https://github.com/a b"))
         assertTrue("OmniBrandIcons.ReleaseUpdate must be non-empty", OmniBrandIcons.ReleaseUpdate.root.size > 0)
     }
+
+    @Test
+    fun guardrail6_versionCodeFollowsSemVerEncodingAndMatchesFastlaneChangelogs() {
+        val gradle = resolveProjectFile("build.gradle.kts").readText(Charsets.UTF_8)
+        val versionNameMatch = Regex("""\bversionName\s*=\s*"(\d+)\.(\d+)\.(\d+)"""")
+            .find(gradle)
+            ?: error("versionName must follow SemVer MAJOR.MINOR.PATCH in app/build.gradle.kts")
+        val versionCodeMatch = Regex("""\bversionCode\s*=\s*(\d+)\b""")
+            .find(gradle)
+            ?: error("versionCode must be declared in app/build.gradle.kts")
+
+        val major = versionNameMatch.groupValues[1].toInt()
+        val minor = versionNameMatch.groupValues[2].toInt()
+        val patch = versionNameMatch.groupValues[3].toInt()
+        val versionName = "$major.$minor.$patch"
+        val versionCode = versionCodeMatch.groupValues[1].toInt()
+
+        assertTrue("major version must be >= 1", major >= 1)
+        assertTrue("minor version must be in 0..99", minor in 0..99)
+        assertTrue("patch version must be in 0..99", patch in 0..99)
+        assertEquals(
+            "versionCode must equal MAJOR * 10000 + MINOR * 100 + PATCH",
+            major * 10_000 + minor * 100 + patch,
+            versionCode
+        )
+
+        for (locale in listOf("en-US", "zh-CN")) {
+            val changelogFile = resolveProjectFile("../fastlane/metadata/android/$locale/changelogs/$versionCode.txt")
+            assertTrue("Missing fastlane changelog for $locale/$versionCode.txt", changelogFile.isFile)
+            val content = changelogFile.readText(Charsets.UTF_8).trim()
+            assertTrue("Fastlane changelog $locale/$versionCode.txt must be non-blank", content.isNotBlank())
+            assertTrue(
+                "Fastlane changelog $locale/$versionCode.txt exceeds 500 chars (${content.length})",
+                content.length <= 500
+            )
+        }
+
+        val rootChangelog = resolveProjectFile("../CHANGELOG.md").readText(Charsets.UTF_8)
+        assertTrue("CHANGELOG.md must keep ## [Unreleased] section", rootChangelog.contains("## [Unreleased]"))
+        assertTrue("CHANGELOG.md must document current version ## [$versionName]", rootChangelog.contains("## [$versionName]"))
+    }
 }

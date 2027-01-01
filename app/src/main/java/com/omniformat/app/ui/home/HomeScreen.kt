@@ -49,16 +49,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Checklist
-import androidx.compose.material.icons.rounded.CleaningServices
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.FolderZip
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -130,6 +120,7 @@ import com.omniformat.app.ui.components.FloatingLiquidGlassTopBar
 import com.omniformat.app.ui.components.GlassIconButton
 import com.omniformat.app.ui.components.HeroImportCard
 import com.omniformat.app.ui.components.OmniCard
+import com.omniformat.app.ui.components.OmniUiIcons
 import com.omniformat.app.ui.components.OmniWindowLayout
 import com.omniformat.app.ui.components.SettingsCardsColumn
 import com.omniformat.app.ui.components.TabletWorkspaceEmptyPane
@@ -166,6 +157,7 @@ fun HomeScreen(
     onSelectTileStyle: (com.omniformat.app.domain.model.TileStyle) -> Unit = {},
     onSelectSliderStyle: (com.omniformat.app.domain.model.SliderStyle) -> Unit = {},
     onSaveOutputSubfolder: (String) -> Unit,
+    onToggleWidgetHideFilename: (Boolean) -> Unit = {},
     onClearCache: () -> Unit,
     onClearHistory: () -> Unit,
     onSelectTargetFormat: (FileFormat) -> Unit,
@@ -193,6 +185,8 @@ fun HomeScreen(
     onContinueTaskGeneral: (ConversionTask) -> Unit = {},
     onContinueTaskWorkspace: (ConversionTask, ToolWorkspaceId) -> Unit = { _, _ -> },
     onContinueTaskPipeline: (ConversionTask, com.omniformat.app.domain.model.ConversionPipeline) -> Unit = { _, _ -> },
+    onInspectTaskFile: (ConversionTask) -> Unit = {},
+    onDismissFileInspection: () -> Unit = {},
     onBannerShown: () -> Unit,
     onOpenToolWorkspace: (ToolWorkspaceId) -> Unit,
     onOpenRecipe: (com.omniformat.app.domain.model.ConversionRecipe) -> Unit = {},
@@ -889,6 +883,7 @@ fun HomeScreen(
                                         onCompareImages = { compareImageTask.value = it },
                                         onRetryTask = onRetryTask,
                                         onContinueTask = { continueTargetTask.value = it },
+                                        onInspectFile = onInspectTaskFile,
                                         showHeroCardInList = false,
                                         horizontalPadding = 0.dp,
                                         hasBottomNav = false
@@ -927,7 +922,8 @@ fun HomeScreen(
                                         onPreviewOcrText = openOcrPreviewDialog,
                                         onCompareImages = { compareImageTask.value = it },
                                         onRetryTask = onRetryTask,
-                                        onContinueTask = { continueTargetTask.value = it }
+                                        onContinueTask = { continueTargetTask.value = it },
+                                        onInspectFile = onInspectTaskFile
                                     )
                                 }
                             }
@@ -1226,6 +1222,8 @@ fun HomeScreen(
                                     onOpenBackupExport = onOpenBackupExport,
                                     onPickBackupImport = onPickBackupImport,
                                     onOpenAbout = { showAboutPage = true },
+                                    widgetHideFilename = uiState.widgetHideFilename,
+                                    onToggleWidgetHideFilename = onToggleWidgetHideFilename,
                                     topContentPadding = topContentPadding,
                                     listState = settingsListState
                                 )
@@ -1266,7 +1264,7 @@ fun HomeScreen(
             trailingContent = if (!isToolVisible && !isAboutVisible && uiState.selectedTab == OmniTab.HOME) {
                 {
                     GlassIconButton(
-                        icon = Icons.Rounded.CleaningServices,
+                        icon = OmniUiIcons.CleaningServices,
                         contentDescription = strings.navClearCacheDesc,
                         backdropLayer = if (enableRealBackdropBlur) backdropLayer else null,
                         onClick = {
@@ -1379,7 +1377,7 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Check,
+                        imageVector = OmniUiIcons.Check,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp)
@@ -1462,6 +1460,12 @@ fun HomeScreen(
         BeforeAfterCompareDialog(
             task = activeCompareTask,
             onDismiss = { compareImageTask.value = null }
+        )
+    }
+    uiState.activeInspectionReport?.let { inspectionReport ->
+        com.omniformat.app.ui.components.FileInspectionDialog(
+            report = inspectionReport,
+            onDismiss = onDismissFileInspection
         )
     }
     if (pendingRenameTask != null) {
@@ -1669,6 +1673,7 @@ private fun HomeTabListContent(
     onCompareImages: (ConversionTask) -> Unit = {},
     onRetryTask: (ConversionTask) -> Unit = {},
     onContinueTask: (ConversionTask) -> Unit = {},
+    onInspectFile: ((ConversionTask) -> Unit)? = null,
     showHeroCardInList: Boolean = true,
     horizontalPadding: androidx.compose.ui.unit.Dp = 20.dp,
     hasBottomNav: Boolean = true
@@ -1778,6 +1783,7 @@ private fun HomeTabListContent(
                     onCompareImages = onCompareImages,
                     onRetry = onRetryTask,
                     onContinue = onContinueTask,
+                    onInspectFile = onInspectFile,
                     modifier = Modifier.animateItem(
                         fadeInSpec = spring(stiffness = Spring.StiffnessLow),
                         placementSpec = spring(
@@ -1925,6 +1931,7 @@ private fun HomeTabListContent(
                     onCompareImages = onCompareImages,
                     onRetry = onRetryTask,
                     onContinue = onContinueTask,
+                    onInspectFile = onInspectFile,
                     selectionMode = historySelectionMode,
                     selected = task.id in selectedTaskIds,
                     onToggleSelect = { id ->
@@ -2111,7 +2118,7 @@ private fun EmptyRecentStateCard() {
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.SwapHoriz,
+                        imageVector = OmniUiIcons.SwapHoriz,
                         contentDescription = null,
                         tint = if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.onPrimaryContainer else primary,
                         modifier = Modifier.size(20.dp)
@@ -2253,7 +2260,7 @@ private fun SectionHeader(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (selectionMode) Icons.Rounded.Close else Icons.Rounded.Checklist,
+                        imageVector = if (selectionMode) OmniUiIcons.Close else OmniUiIcons.Checklist,
                         contentDescription = strings.mediaExtras.historySelectToggleDesc,
                         tint = selectFg,
                         modifier = Modifier.size(15.dp)
@@ -2292,7 +2299,7 @@ private fun SectionHeader(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (filterExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                        imageVector = if (filterExpanded) OmniUiIcons.Close else OmniUiIcons.Search,
                         contentDescription = strings.workflowExtras.historyFilterToggleDesc,
                         tint = filterFg,
                         modifier = Modifier.size(15.dp)
@@ -2325,7 +2332,7 @@ private fun SectionHeader(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
+                    imageVector = OmniUiIcons.DeleteOutline,
                     contentDescription = actionLabel,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(14.dp)
@@ -2532,7 +2539,7 @@ private fun HomeHistoryFilterPanel(
                 },
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Rounded.Search,
+                        imageVector = OmniUiIcons.Search,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
@@ -2541,7 +2548,7 @@ private fun HomeHistoryFilterPanel(
                     {
                         androidx.compose.material3.IconButton(onClick = { onQueryChange("") }) {
                             Icon(
-                                imageVector = Icons.Rounded.Close,
+                                imageVector = OmniUiIcons.Close,
                                 contentDescription = strings.workflowExtras.historyFilterResetAction,
                                 modifier = Modifier.size(16.dp)
                             )
@@ -2663,7 +2670,7 @@ private fun HomeHistoryBatchActionBar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 BatchBarActionTile(
-                    icon = Icons.Rounded.Share,
+                    icon = OmniUiIcons.Share,
                     label = strings.mediaExtras.historyBatchShare,
                     enabled = canShare,
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -2673,7 +2680,7 @@ private fun HomeHistoryBatchActionBar(
                     modifier = Modifier.weight(1f)
                 )
                 BatchBarActionTile(
-                    icon = Icons.Rounded.FolderZip,
+                    icon = OmniUiIcons.FolderZip,
                     label = strings.mediaExtras.historyBatchZipShare,
                     enabled = canShare,
                     loading = isZipping,
@@ -2684,7 +2691,7 @@ private fun HomeHistoryBatchActionBar(
                     modifier = Modifier.weight(1f)
                 )
                 BatchBarActionTile(
-                    icon = Icons.Rounded.DeleteOutline,
+                    icon = OmniUiIcons.DeleteOutline,
                     label = strings.mediaExtras.historyBatchDelete,
                     enabled = canDelete,
                     containerColor = if (omniColors.isDuotoneTheme) {

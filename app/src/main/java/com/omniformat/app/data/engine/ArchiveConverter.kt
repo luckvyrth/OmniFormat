@@ -242,6 +242,7 @@ class ArchiveConverter @Inject constructor() {
                     }
                     for (fh in z.fileHeaders) {
                         ensureActive()
+                        if (entries.size >= MAX_ARCHIVE_ENTRIES) break
                         if (fh.isDirectory || fh.fileName.isBlank()) continue
                         addEntry(fh.fileName, fh.uncompressedSize, fh.isEncrypted)
                     }
@@ -255,6 +256,7 @@ class ArchiveConverter @Inject constructor() {
                     builder.get().use { sz ->
                         for (entry in sz.entries) {
                             ensureActive()
+                            if (entries.size >= MAX_ARCHIVE_ENTRIES) break
                             if (entry.isDirectory || entry.name.isNullOrBlank()) continue
                             addEntry(entry.name, entry.size, password.isNotEmpty())
                         }
@@ -272,6 +274,7 @@ class ArchiveConverter @Inject constructor() {
                         }
                         for (fh in rar.fileHeaders) {
                             ensureActive()
+                            if (entries.size >= MAX_ARCHIVE_ENTRIES) break
                             if (fh.isDirectory || fh.fileName.isBlank()) continue
                             addEntry(fh.fileName, fh.fullUnpackSize, fh.isEncrypted)
                         }
@@ -282,7 +285,13 @@ class ArchiveConverter @Inject constructor() {
             }
 
             else -> {
-                forEachArchiveEntry(sourceFile, sourceFormat, sourceDisplayName, password) { name, knownSize, _ ->
+                forEachArchiveEntry(
+                    sourceFile = sourceFile,
+                    sourceFormat = sourceFormat,
+                    displayName = sourceDisplayName,
+                    password = password,
+                    shouldStop = { entries.size >= MAX_ARCHIVE_ENTRIES }
+                ) { name, knownSize, _ ->
                     ensureActive()
                     addEntry(name, knownSize, false)
                 }
@@ -321,7 +330,8 @@ class ArchiveConverter @Inject constructor() {
                 entryFilter = { rawName ->
                     val clean = deduplicateEntryPath(sanitizeEntryPath(rawName), seenNames)
                     found == null && clean == wanted
-                }
+                },
+                shouldStop = { found != null }
             ) { _, knownSize, stream ->
                 ensureActive()
                 if (isImg && knownSize > capBytes) {
@@ -442,11 +452,12 @@ class ArchiveConverter @Inject constructor() {
         displayName: String,
         password: String = "",
         entryFilter: ((String) -> Boolean)? = null,
+        shouldStop: (() -> Boolean)? = null,
         onEntry: (name: String, knownSize: Long, input: InputStream) -> Unit
     ) {
         when (sourceFormat) {
             FileFormat.ZIP -> {
-                if (password.isNotBlank() || entryFilter != null) {
+                if (password.isNotBlank() || entryFilter != null || shouldStop != null) {
                     // Probe UTF-8 flag on a separate handle FIRST so zip4j.charset is set BEFORE parsing fileHeaders.
                     val needsGbk = runCatching {
                         net.lingala.zip4j.ZipFile(sourceFile).use { probe ->
@@ -462,8 +473,10 @@ class ArchiveConverter @Inject constructor() {
                         if (needsGbk) {
                             runCatching { z.charset = Charset.forName("GB18030") }
                         }
-                        z.fileHeaders.filter { !it.isDirectory && it.fileName.isNotBlank() }.forEach { fh ->
-                            if (entryFilter != null && !entryFilter(fh.fileName)) return@forEach
+                        for (fh in z.fileHeaders) {
+                            if (shouldStop?.invoke() == true) break
+                            if (fh.isDirectory || fh.fileName.isBlank()) continue
+                            if (entryFilter != null && !entryFilter(fh.fileName)) continue
                             if (fh.isEncrypted && password.isBlank()) {
                                 throw IllegalArgumentException("该 ZIP 条目已加密，请先输入解压密码")
                             }
@@ -480,7 +493,7 @@ class ArchiveConverter @Inject constructor() {
                         }
                     }
                 } else {
-                    readZipWithCharsetFallback(sourceFile, onEntry)
+                    readZipWithCharsetFallback(sourceFile, shouldStop, onEntry)
                 }
             }
 
@@ -492,6 +505,7 @@ class ArchiveConverter @Inject constructor() {
                 try {
                     builder.get().use { sz ->
                         while (true) {
+                            if (shouldStop?.invoke() == true) break
                             val entry = sz.nextEntry ?: break
                             if (!entry.isDirectory && entry.name.isNotBlank()) {
                                 if (entryFilter != null && !entryFilter(entry.name)) continue
@@ -512,9 +526,11 @@ class ArchiveConverter @Inject constructor() {
                         if (rar.isEncrypted) {
                             throw IllegalArgumentException("暂不支持加密 RAR 解压，请改用 7Z 或加密 ZIP")
                         }
-                        rar.fileHeaders.filter { !it.isDirectory }.forEach { fh ->
-                            val name = fh.fileName.ifBlank { return@forEach }
-                            if (entryFilter != null && !entryFilter(name)) return@forEach
+                        for (fh in rar.fileHeaders) {
+                            if (shouldStop?.invoke() == true) break
+                            if (fh.isDirectory) continue
+                            val name = fh.fileName.ifBlank { continue }
+                            if (entryFilter != null && !entryFilter(name)) continue
                             rar.getInputStream(fh).use { input ->
                                 onEntry(name, fh.fullUnpackSize, input)
                             }
@@ -527,25 +543,25 @@ class ArchiveConverter @Inject constructor() {
 
             FileFormat.TAR -> {
                 BufferedInputStream(sourceFile.inputStream(), BUFFER_SIZE).use { bis ->
-                    readTarStream(bis, onEntry)
+                    readTarStream(bis, shouldStop, onEntry)
                 }
             }
 
             FileFormat.TGZ -> {
                 GZIPInputStream(BufferedInputStream(sourceFile.inputStream(), BUFFER_SIZE), BUFFER_SIZE).use { gz ->
-                    readTarStream(gz, onEntry)
+                    readTarStream(gz, shouldStop, onEntry)
                 }
             }
 
             FileFormat.TBZ2 -> {
                 BZip2CompressorInputStream(BufferedInputStream(sourceFile.inputStream(), BUFFER_SIZE)).use { bz2 ->
-                    readTarStream(bz2, onEntry)
+                    readTarStream(bz2, shouldStop, onEntry)
                 }
             }
 
             FileFormat.TXZ -> {
                 XZCompressorInputStream(BufferedInputStream(sourceFile.inputStream(), BUFFER_SIZE)).use { xz ->
-                    readTarStream(xz, onEntry)
+                    readTarStream(xz, shouldStop, onEntry)
                 }
             }
 
@@ -576,6 +592,7 @@ class ArchiveConverter @Inject constructor() {
 
     private fun readZipWithCharsetFallback(
         sourceFile: File,
+        shouldStop: (() -> Boolean)? = null,
         onEntry: (name: String, knownSize: Long, input: InputStream) -> Unit
     ) {
         // Inspect header charset via zip4j first so Windows/QQ/WeChat GBK-encoded ZIPs
@@ -608,6 +625,7 @@ class ArchiveConverter @Inject constructor() {
             try {
                 ZipInputStream(BufferedInputStream(sourceFile.inputStream(), BUFFER_SIZE), charset).use { zis ->
                     while (true) {
+                        if (shouldStop?.invoke() == true) break
                         val entry = zis.nextEntry ?: break
                         if (!entry.isDirectory && entry.name.isNotBlank()) {
                             emittedAny = true
@@ -642,6 +660,7 @@ class ArchiveConverter @Inject constructor() {
 
     private fun readTarStream(
         input: InputStream,
+        shouldStop: (() -> Boolean)? = null,
         onEntry: (name: String, knownSize: Long, stream: InputStream) -> Unit
     ) {
         val header = ByteArray(512)
@@ -650,6 +669,7 @@ class ArchiveConverter @Inject constructor() {
         var pendingGnuLongName: String? = null
 
         while (true) {
+            if (shouldStop?.invoke() == true) break
             val read = readFullyOrZero(input, header)
             if (read == 0 || isAllZero(header)) break
             if (read < 512) throw EOFException("TAR 文件头不完整")
@@ -697,9 +717,11 @@ class ArchiveConverter @Inject constructor() {
                     if (resolvedName.isNotBlank()) {
                         onEntry(resolvedName, size, entryStream)
                     }
-                    // Consume any remaining bytes + 512B block padding before next TAR header.
+                    // Consume any remaining bytes + 512B block padding before next TAR header (avoid Long overflow).
                     val remainingPayload = size - entryStream.consumed
-                    skipFully(input, remainingPayload + padBytes)
+                    if (shouldStop?.invoke() == true) break
+                    if (remainingPayload > 0L) skipFully(input, remainingPayload)
+                    if (padBytes > 0L) skipFully(input, padBytes)
                 }
                 else -> {
                     pendingPaxPath = null
@@ -931,7 +953,7 @@ class ArchiveConverter @Inject constructor() {
                 val kv = line.substring(spaceIdx + 1)
                 when {
                     kv.startsWith("path=") -> path = kv.removePrefix("path=")
-                    kv.startsWith("size=") -> size = kv.removePrefix("size=").trim().toLongOrNull()
+                    kv.startsWith("size=") -> size = kv.removePrefix("size=").trim().toLongOrNull()?.takeIf { it >= 0L }
                 }
             }
         }
@@ -945,18 +967,44 @@ class ArchiveConverter @Inject constructor() {
         return String(buf, offset, end - offset, Charsets.UTF_8)
     }
 
-    private fun parseTarSize(buf: ByteArray, offset: Int, len: Int): Long {
-        if (offset < buf.size && (buf[offset].toInt() and 0x80) != 0) {
-            // GNU / POSIX base-256 big-endian binary size encoding (for files >= 8 GiB)
-            var result = (buf[offset].toInt() and 0x7F).toLong()
-            for (i in 1 until len) {
-                result = (result shl 8) or (buf[offset + i].toInt() and 0xFF).toLong()
-            }
-            return result.coerceAtLeast(0L)
+    internal fun parseTarSize(buf: ByteArray, offset: Int, len: Int): Long {
+        if (len <= 0 || offset < 0 || offset > buf.size) {
+            throw IllegalArgumentException("TAR 长度字段偏移越界")
         }
-        val raw = readTarString(buf, offset, len).trim()
+        val end = min(buf.size, offset + len)
+        val actualLen = end - offset
+        if (actualLen != len) {
+            throw IllegalArgumentException("TAR 长度字段字节宽度不足（期望 $len，实际 $actualLen）")
+        }
+        if ((buf[offset].toInt() and 0x80) != 0) {
+            // GNU / POSIX base-256 big-endian binary size encoding.
+            // Bit 7 (0x80) marks base-256; bit 6 (0x40) indicates a negative two's-complement value.
+            val first = buf[offset].toInt() and 0x7F
+            if ((first and 0x40) != 0) {
+                throw IllegalArgumentException("TAR base-256 条目长度为负数，已安全拒绝")
+            }
+            var result = 0L
+            for (i in 0 until actualLen) {
+                val byteVal = if (i == 0) first else (buf[offset + i].toInt() and 0xFF)
+                if (result > (Long.MAX_VALUE ushr 8)) {
+                    throw IllegalArgumentException("TAR base-256 条目长度超出 Long 安全上限，已安全拒绝")
+                }
+                val next = (result shl 8) or byteVal.toLong()
+                if (next < 0L) {
+                    throw IllegalArgumentException("TAR base-256 条目长度溢出，已安全拒绝")
+                }
+                result = next
+            }
+            return result
+        }
+        val raw = readTarString(buf, offset, actualLen).trim()
         if (raw.isEmpty()) return 0L
-        return raw.toLongOrNull(8) ?: 0L
+        val parsed = raw.toLongOrNull(8)
+            ?: throw IllegalArgumentException("TAR 八进制条目长度非法或溢出: $raw")
+        if (parsed < 0L) {
+            throw IllegalArgumentException("TAR 八进制条目长度为负数: $raw")
+        }
+        return parsed
     }
 
     private fun isAllZero(buf: ByteArray): Boolean = buf.all { it == 0.toByte() }

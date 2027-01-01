@@ -33,10 +33,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.BookmarkAdd
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -111,6 +107,7 @@ import com.omniformat.app.ui.components.resolveQualityUiMode
 import com.omniformat.app.ui.components.resolveSpecGridColumns
 import com.omniformat.app.ui.components.splitSupportedInputSpecs
 import com.omniformat.app.ui.components.OmniBrandIcons
+import com.omniformat.app.ui.components.OmniUiIcons
 import com.omniformat.app.ui.theme.LocalOmniColors
 import com.omniformat.app.ui.theme.LocalOmniStrings
 import kotlinx.coroutines.Dispatchers
@@ -534,7 +531,7 @@ fun ToolWorkspaceContent(
                                             .liquidPressScale(folderInteraction, pressedScaleX = 0.96f, pressedScaleY = 0.94f)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.FolderOpen,
+                                            imageVector = OmniUiIcons.FolderOpen,
                                             contentDescription = null,
                                             tint = folderAccent,
                                             modifier = Modifier.size(18.dp)
@@ -623,7 +620,7 @@ fun ToolWorkspaceContent(
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.FolderOpen,
+                                            imageVector = OmniUiIcons.FolderOpen,
                                             contentDescription = null,
                                             tint = primary,
                                             modifier = Modifier.size(14.dp)
@@ -878,7 +875,7 @@ fun ToolWorkspaceContent(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.BookmarkAdd,
+                                        imageVector = OmniUiIcons.BookmarkAdd,
                                         contentDescription = null,
                                         tint = accentColor,
                                         modifier = Modifier.size(14.dp)
@@ -1683,7 +1680,7 @@ fun ToolWorkspaceContent(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
+                        imageVector = OmniUiIcons.AutoAwesome,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )

@@ -131,7 +131,7 @@ data class ToolWorkspaceSpec(
             if (allImages) {
                 val firstImg = stagedFiles.first().format
                 val imgTargets = listOf(FileFormat.JPG, FileFormat.PNG, FileFormat.WEBP, FileFormat.HEIC)
-                return (listOfNotNull(firstImg.takeIf { it in imgTargets }) + imgTargets).distinct()
+                return (listOfNotNull(firstImg.takeIf { it in imgTargets || it == FileFormat.TIFF || it == FileFormat.GIF }) + imgTargets).distinct()
             }
             return listOf(stagedFiles.first().format)
         }
@@ -564,15 +564,30 @@ fun ToolWorkspaceId.spec(): ToolWorkspaceSpec = when (this) {
         id = this,
         titleProvider = { it.routeC.toolWsScrubTitle },
         descriptionProvider = { it.routeC.toolWsScrubDesc },
-        mimeTypes = arrayOf("image/*", "application/pdf", "video/*", "audio/*", "*/*"),
-        supportedInputs = listOf("JPG", "PNG", "WebP", "HEIC", "PDF", "MP4", "MKV", "MOV", "MP3", "M4A", "FLAC", "WAV"),
+        mimeTypes = arrayOf(
+            "image/*",
+            "application/pdf",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "video/*",
+            "audio/*",
+            "*/*"
+        ),
+        supportedInputs = listOf(
+            "JPG", "PNG", "WebP", "HEIC", "TIFF", "GIF",
+            "PDF", "DOCX", "XLSX", "PPTX",
+            "MP4", "MKV", "MOV", "MP3", "M4A", "FLAC", "WAV"
+        ),
         previewTargets = listOf(FileFormat.JPG, FileFormat.PNG, FileFormat.PDF, FileFormat.MP4, FileFormat.MP3),
         fixedTargets = null,
         defaultTarget = FileFormat.JPG,
         isMetadataScrubWorkspace = true,
         acceptedFormats = setOf(
             FileFormat.JPG, FileFormat.PNG, FileFormat.WEBP, FileFormat.HEIC,
+            FileFormat.TIFF, FileFormat.GIF,
             FileFormat.PDF,
+            FileFormat.DOCX, FileFormat.XLSX, FileFormat.PPTX,
             FileFormat.MP4, FileFormat.MKV, FileFormat.MOV,
             FileFormat.MP3, FileFormat.M4A, FileFormat.FLAC, FileFormat.WAV
         )

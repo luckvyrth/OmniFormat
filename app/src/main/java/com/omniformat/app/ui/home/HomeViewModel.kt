@@ -3,42 +3,89 @@ package com.omniformat.app.ui.home
 import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.Immutable
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.omniformat.app.data.engine.ArchiveConverter
+import com.omniformat.app.data.engine.ArchiveEntryInfo
+import com.omniformat.app.data.engine.ArchiveEntryPreview
+import com.omniformat.app.data.engine.DocumentSuiteEngine
+import com.omniformat.app.data.engine.FileInspectionReport
+import com.omniformat.app.data.engine.FilePrivacyReport
+import com.omniformat.app.data.engine.MediaFileInspector
+import com.omniformat.app.data.engine.OfflineBackupEngine
+import com.omniformat.app.data.engine.PdfToolbox
+import com.omniformat.app.data.engine.PrivacySecurityEngine
+import com.omniformat.app.data.engine.VideoToolbox
+import com.omniformat.app.data.history.PipelineRepository
 import com.omniformat.app.data.history.RecipeRepository
 import com.omniformat.app.data.history.SavedSignatureItem
 import com.omniformat.app.data.history.SavedSignatureRepository
 import com.omniformat.app.data.history.TaskRepository
+import com.omniformat.app.data.io.ImportBatchResult
 import com.omniformat.app.data.io.MediaStoreOutputWriter
 import com.omniformat.app.data.io.UriCacheRepository
 import com.omniformat.app.data.preferences.UserPreferencesRepository
+import com.omniformat.app.domain.model.A4LayoutMode
+import com.omniformat.app.domain.model.A4MarginPreset
 import com.omniformat.app.domain.model.AccentPreset
 import com.omniformat.app.domain.model.AppLanguage
+import com.omniformat.app.domain.model.ColorStyle
+import com.omniformat.app.domain.model.ConversionPipeline
 import com.omniformat.app.domain.model.ConversionRecipe
 import com.omniformat.app.domain.model.ConversionTask
-import com.omniformat.app.system.OmniShortcutManager
-import dagger.hilt.android.qualifiers.ApplicationContext
 import com.omniformat.app.domain.model.DuotonePreset
 import com.omniformat.app.domain.model.FileFormat
+import com.omniformat.app.domain.model.ImageEditOptions
+import com.omniformat.app.domain.model.ImageGridMode
 import com.omniformat.app.domain.model.ImportedFileItem
 import com.omniformat.app.domain.model.LiquidGlassLevel
 import com.omniformat.app.domain.model.MediaCategory
+import com.omniformat.app.domain.model.OcrScript
 import com.omniformat.app.domain.model.OmniTab
+import com.omniformat.app.domain.model.OutputNameTemplate
+import com.omniformat.app.domain.model.PdfPageNumberFormat
+import com.omniformat.app.domain.model.PdfPageNumberPosition
+import com.omniformat.app.domain.model.PdfPagePlanItem
+import com.omniformat.app.domain.model.PdfSignDateFormat
+import com.omniformat.app.domain.model.PdfSignPageScope
+import com.omniformat.app.domain.model.PdfTaskAction
+import com.omniformat.app.domain.model.PdfWatermarkOptions
+import com.omniformat.app.domain.model.PerspectiveQuad
 import com.omniformat.app.domain.model.QualityPreset
+import com.omniformat.app.domain.model.RedactionBox
+import com.omniformat.app.domain.model.RedactionOp
+import com.omniformat.app.domain.model.RedactionStroke
+import com.omniformat.app.domain.model.RedactionStyle
+import com.omniformat.app.domain.model.RedactionToolMode
+import com.omniformat.app.domain.model.ScanEnhanceMode
+import com.omniformat.app.domain.model.SliderStyle
+import com.omniformat.app.domain.model.StitchOrientation
 import com.omniformat.app.domain.model.TaskStatus
 import com.omniformat.app.domain.model.ThemeMode
+import com.omniformat.app.domain.model.TileStyle
 import com.omniformat.app.domain.model.ToolWorkspaceId
+import com.omniformat.app.domain.model.ToolWorkspaceSpec
+import com.omniformat.app.domain.model.VideoCropAspect
+import com.omniformat.app.domain.model.VideoRotationOption
+import com.omniformat.app.domain.model.VideoTaskAction
 import com.omniformat.app.domain.model.spec
 import com.omniformat.app.domain.routing.FormatRouter
+import com.omniformat.app.system.OmniQuickWidgetProvider
+import com.omniformat.app.system.OmniShortcutManager
+import com.omniformat.app.ui.components.PDF_OCR_ELIGIBLE_TARGETS
+import com.omniformat.app.ui.components.RouteBPreviewCache
+import com.omniformat.app.ui.components.RouteCPreviewCache
+import com.omniformat.app.ui.components.resolveQuickShareTargets
 import com.omniformat.app.ui.theme.OmniStrings
 import com.omniformat.app.ui.theme.OmniThemeState
 import com.omniformat.app.ui.theme.stringsForLanguage
 import com.omniformat.app.ui.tools.WorkspaceThumbnailCache
 import com.omniformat.app.work.ConversionWorkScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -49,7 +96,10 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -73,20 +123,18 @@ data class HomeUiState(
     val selectedTargetFormat: FileFormat? = null,
     val extractArchiveSelected: Boolean = false,
     val customOutputName: String = "",
-    val homeImageEditOptions: com.omniformat.app.domain.model.ImageEditOptions =
-        com.omniformat.app.domain.model.ImageEditOptions(),
+    val homeImageEditOptions: ImageEditOptions = ImageEditOptions(),
     val homeEnableScannedPdfOcr: Boolean = false,
-    val homeOcrScript: com.omniformat.app.domain.model.OcrScript = com.omniformat.app.domain.model.OcrScript.CHINESE,
+    val homeOcrScript: OcrScript = OcrScript.CHINESE,
     val selectedQuality: QualityPreset = QualityPreset.RECOMMENDED,
     val isImporting: Boolean = false,
     val showConfigSheet: Boolean = false,
     val showQuickShareSheet: Boolean = false,
-    val pipelines: List<com.omniformat.app.domain.model.ConversionPipeline> =
-        com.omniformat.app.domain.model.ConversionPipeline.BUILT_IN_PIPELINES,
-    val activePipelineForRun: com.omniformat.app.domain.model.ConversionPipeline? = null,
+    val pipelines: List<ConversionPipeline> = ConversionPipeline.BUILT_IN_PIPELINES,
+    val activePipelineForRun: ConversionPipeline? = null,
     val pipelineStagedFiles: List<ImportedFileItem> = emptyList(),
     val showPipelineBuilder: Boolean = false,
-    val editingPipeline: com.omniformat.app.domain.model.ConversionPipeline? = null,
+    val editingPipeline: ConversionPipeline? = null,
     val isForkingPipeline: Boolean = false,
     val showBackupExportSheet: Boolean = false,
     val pendingBackupRestorePath: String? = null,
@@ -96,7 +144,7 @@ data class HomeUiState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val dynamicColorEnabled: Boolean = false,
     val accentPreset: AccentPreset = AccentPreset.IOS_BLUE,
-    val colorStyle: com.omniformat.app.domain.model.ColorStyle = com.omniformat.app.domain.model.ColorStyle.VIVID,
+    val colorStyle: ColorStyle = ColorStyle.VIVID,
     val customAccentEnabled: Boolean = false,
     val customAccentArgb: Long = UserPreferencesRepository.DEFAULT_CUSTOM_ACCENT_ARGB,
     val hasSavedCustomAccent: Boolean = false,
@@ -106,11 +154,14 @@ data class HomeUiState(
     val lastDuotonePreset: DuotonePreset = UserPreferencesRepository.DEFAULT_DUOTONE_PRESET,
     val liquidGlassLevel: LiquidGlassLevel = LiquidGlassLevel.STANDARD,
     val cornerRadiusDp: Float = UserPreferencesRepository.DEFAULT_CORNER_RADIUS_DP,
-    val tileStyle: com.omniformat.app.domain.model.TileStyle = com.omniformat.app.domain.model.TileStyle.STAMP_SLOT,
-    val sliderStyle: com.omniformat.app.domain.model.SliderStyle = com.omniformat.app.domain.model.SliderStyle.SEA_WAVE,
+    val tileStyle: TileStyle = TileStyle.STAMP_SLOT,
+    val sliderStyle: SliderStyle = SliderStyle.SEA_WAVE,
     val outputSubfolder: String = UserPreferencesRepository.DEFAULT_OUTPUT_SUBFOLDER,
+    val widgetHideFilename: Boolean = false,
     val cacheSizeText: String = "0 B",
     val bannerEvent: BannerEvent? = null,
+    val activeInspectionReport: FileInspectionReport? = null,
+    val isInspectingFile: Boolean = false,
     val activeToolWorkspace: ToolWorkspaceId? = null,
     val toolStagedFiles: List<ImportedFileItem> = emptyList(),
     val toolAvailableTargets: List<FileFormat> = emptyList(),
@@ -119,18 +170,15 @@ data class HomeUiState(
     val homeArchivePassword: String = "",
     val toolArchivePassword: String = "",
     val toolSelectedQuality: QualityPreset = QualityPreset.RECOMMENDED,
-    val toolImageEditOptions: com.omniformat.app.domain.model.ImageEditOptions =
-        com.omniformat.app.domain.model.ImageEditOptions(),
-    val toolStitchOrientation: com.omniformat.app.domain.model.StitchOrientation =
-        com.omniformat.app.domain.model.StitchOrientation.VERTICAL,
+    val toolImageEditOptions: ImageEditOptions = ImageEditOptions(),
+    val toolStitchOrientation: StitchOrientation = StitchOrientation.VERTICAL,
     val toolPdfPageCount: Int? = null,
     val toolPdfSplitByChunks: Boolean = false,
     val toolPdfSplitRange: String = "",
     val toolPdfSplitChunkSize: Int = 1,
-    val toolPdfPagePlan: List<com.omniformat.app.domain.model.PdfPagePlanItem> = emptyList(),
+    val toolPdfPagePlan: List<PdfPagePlanItem> = emptyList(),
     val toolPdfUnlockMode: Boolean = false,
-    val toolPdfWatermarkOptions: com.omniformat.app.domain.model.PdfWatermarkOptions =
-        com.omniformat.app.domain.model.PdfWatermarkOptions(),
+    val toolPdfWatermarkOptions: PdfWatermarkOptions = PdfWatermarkOptions(),
     val toolVideoTargetHeight: Int = 720,
     val toolVideoTargetSizeMb: Float = 0f,
     val toolVideoSubtitleBurnIn: Boolean = false,
@@ -146,56 +194,43 @@ data class HomeUiState(
     val toolAudioFadeOutSec: Float = 0f,
     val toolAudioNormalizeLoudness: Boolean = false,
     val toolAudioDenoise: Boolean = false,
-    val toolVideoRotation: com.omniformat.app.domain.model.VideoRotationOption =
-        com.omniformat.app.domain.model.VideoRotationOption.NONE,
-    val toolVideoCropAspect: com.omniformat.app.domain.model.VideoCropAspect =
-        com.omniformat.app.domain.model.VideoCropAspect.NONE,
-    val toolPdfPageNumberFormat: com.omniformat.app.domain.model.PdfPageNumberFormat =
-        com.omniformat.app.domain.model.PdfPageNumberFormat.PAGE_OF_TOTAL,
-    val toolPdfPageNumberPosition: com.omniformat.app.domain.model.PdfPageNumberPosition =
-        com.omniformat.app.domain.model.PdfPageNumberPosition.BOTTOM_CENTER,
+    val toolVideoRotation: VideoRotationOption = VideoRotationOption.NONE,
+    val toolVideoCropAspect: VideoCropAspect = VideoCropAspect.NONE,
+    val toolPdfPageNumberFormat: PdfPageNumberFormat = PdfPageNumberFormat.PAGE_OF_TOTAL,
+    val toolPdfPageNumberPosition: PdfPageNumberPosition = PdfPageNumberPosition.BOTTOM_CENTER,
     val toolPdfPageNumberFontSize: Float = 11f,
     val toolPdfPageNumberMarginPt: Float = 24f,
     val toolPdfPageNumberSkipFirst: Boolean = false,
-    val toolImageGridMode: com.omniformat.app.domain.model.ImageGridMode =
-        com.omniformat.app.domain.model.ImageGridMode.GRID_3X3,
+    val toolImageGridMode: ImageGridMode = ImageGridMode.GRID_3X3,
     val toolEnableScannedPdfOcr: Boolean = false,
-    val toolOcrScript: com.omniformat.app.domain.model.OcrScript = com.omniformat.app.domain.model.OcrScript.CHINESE,
-    val toolScanEnhanceMode: com.omniformat.app.domain.model.ScanEnhanceMode =
-        com.omniformat.app.domain.model.ScanEnhanceMode.BW_DOCUMENT,
+    val toolOcrScript: OcrScript = OcrScript.CHINESE,
+    val toolScanEnhanceMode: ScanEnhanceMode = ScanEnhanceMode.BW_DOCUMENT,
     val toolScanContrastBoost: Float = 1.0f,
-    val toolScanPerspectiveQuad: com.omniformat.app.domain.model.PerspectiveQuad =
-        com.omniformat.app.domain.model.PerspectiveQuad.FULL,
-    val toolA4LayoutMode: com.omniformat.app.domain.model.A4LayoutMode =
-        com.omniformat.app.domain.model.A4LayoutMode.INVOICE_2UP,
-    val toolA4MarginPreset: com.omniformat.app.domain.model.A4MarginPreset =
-        com.omniformat.app.domain.model.A4MarginPreset.STANDARD,
+    val toolScanPerspectiveQuad: PerspectiveQuad = PerspectiveQuad.FULL,
+    val toolA4LayoutMode: A4LayoutMode = A4LayoutMode.INVOICE_2UP,
+    val toolA4MarginPreset: A4MarginPreset = A4MarginPreset.STANDARD,
     val toolA4ShowCutLines: Boolean = true,
     val toolA4WatermarkText: String = "",
     val toolPdfSignImagePath: String = "",
     val toolPdfSignPageIndex: Int = 0,
-    val toolPdfSignPageScope: com.omniformat.app.domain.model.PdfSignPageScope =
-        com.omniformat.app.domain.model.PdfSignPageScope.CURRENT_PAGE,
-    val toolPdfSignDateFormat: com.omniformat.app.domain.model.PdfSignDateFormat =
-        com.omniformat.app.domain.model.PdfSignDateFormat.NONE,
+    val toolPdfSignPageScope: PdfSignPageScope = PdfSignPageScope.CURRENT_PAGE,
+    val toolPdfSignDateFormat: PdfSignDateFormat = PdfSignDateFormat.NONE,
     val toolPdfSignCenterXRatio: Float = 0.72f,
     val toolPdfSignCenterYRatio: Float = 0.82f,
     val toolPdfSignWidthRatio: Float = 0.28f,
     val savedSignatures: List<SavedSignatureItem> = emptyList(),
-    val toolRedactionStyle: com.omniformat.app.domain.model.RedactionStyle =
-        com.omniformat.app.domain.model.RedactionStyle.MOSAIC,
-    val toolRedactionToolMode: com.omniformat.app.domain.model.RedactionToolMode =
-        com.omniformat.app.domain.model.RedactionToolMode.RECTANGLE,
+    val toolRedactionStyle: RedactionStyle = RedactionStyle.MOSAIC,
+    val toolRedactionToolMode: RedactionToolMode = RedactionToolMode.RECTANGLE,
     val toolRedactionBrushWidth: Float = 0.050f,
-    val toolRedactionOps: List<com.omniformat.app.domain.model.RedactionOp> = emptyList(),
+    val toolRedactionOps: List<RedactionOp> = emptyList(),
     val toolRedactionPageIndex: Int = 0,
-    val toolPrivacyReports: List<com.omniformat.app.data.engine.FilePrivacyReport> = emptyList(),
+    val toolPrivacyReports: List<FilePrivacyReport> = emptyList(),
     val toolPrivacyInspecting: Boolean = false,
-    val toolArchiveEntries: List<com.omniformat.app.data.engine.ArchiveEntryInfo> = emptyList(),
+    val toolArchiveEntries: List<ArchiveEntryInfo> = emptyList(),
     val toolArchiveSelectedPaths: Set<String> = emptySet(),
     val toolArchiveBrowserLoading: Boolean = false,
     val toolArchiveBrowserError: String? = null,
-    val toolArchivePreview: com.omniformat.app.data.engine.ArchiveEntryPreview? = null,
+    val toolArchivePreview: ArchiveEntryPreview? = null,
     val toolArchivePreviewLoading: Boolean = false,
     val isToolImporting: Boolean = false,
     val recipes: List<ConversionRecipe> = ConversionRecipe.BUILT_IN_PRESETS,
@@ -230,7 +265,7 @@ data class HomeUiState(
         duotonePreset = null
     )
 
-    internal fun applyColorStyle(style: com.omniformat.app.domain.model.ColorStyle): HomeUiState = copy(
+    internal fun applyColorStyle(style: ColorStyle): HomeUiState = copy(
         colorStyle = style,
         dynamicColorEnabled = false,
         duotonePreset = null
@@ -250,10 +285,9 @@ data class HomeUiState(
         } else {
             duotoneSwappedPresets
         }
-        val nextSwapped = preset in nextSet
         return copy(
             duotonePreset = preset,
-            duotoneSwapped = nextSwapped,
+            duotoneSwapped = preset in nextSet,
             duotoneSwappedPresets = nextSet,
             lastDuotonePreset = preset,
             dynamicColorEnabled = false,
@@ -264,15 +298,10 @@ data class HomeUiState(
     internal fun applyDuotoneSwap(): HomeUiState {
         val active = duotonePreset ?: return this
         val nextSet = if (active in duotoneSwappedPresets) duotoneSwappedPresets - active else duotoneSwappedPresets + active
-        return copy(
-            duotoneSwapped = active in nextSet,
-            duotoneSwappedPresets = nextSet
-        )
+        return copy(duotoneSwapped = active in nextSet, duotoneSwappedPresets = nextSet)
     }
 
-    internal fun applySwitchToSingleColorMode(): HomeUiState = copy(
-        duotonePreset = null
-    )
+    internal fun applySwitchToSingleColorMode(): HomeUiState = copy(duotonePreset = null)
 
     internal fun applySwitchToDuotoneMode(): HomeUiState {
         val target = duotonePreset ?: lastDuotonePreset
@@ -289,45 +318,51 @@ data class HomeUiState(
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     @param:ApplicationContext private val appContext: Context,
+    private val savedStateHandle: SavedStateHandle,
     private val uriCacheRepository: UriCacheRepository,
     private val taskRepository: TaskRepository,
     private val recipeRepository: RecipeRepository,
-    private val pipelineRepository: com.omniformat.app.data.history.PipelineRepository,
+    private val pipelineRepository: PipelineRepository,
     private val workScheduler: ConversionWorkScheduler,
     private val userPreferencesRepository: UserPreferencesRepository,
     private val mediaStoreOutputWriter: MediaStoreOutputWriter,
-    private val pdfToolbox: com.omniformat.app.data.engine.PdfToolbox,
-    private val videoToolbox: com.omniformat.app.data.engine.VideoToolbox,
-    private val documentSuiteEngine: com.omniformat.app.data.engine.DocumentSuiteEngine,
-    private val privacySecurityEngine: com.omniformat.app.data.engine.PrivacySecurityEngine,
-    private val archiveConverter: com.omniformat.app.data.engine.ArchiveConverter,
+    private val pdfToolbox: PdfToolbox,
+    private val videoToolbox: VideoToolbox,
+    private val documentSuiteEngine: DocumentSuiteEngine,
+    private val privacySecurityEngine: PrivacySecurityEngine,
+    private val archiveConverter: ArchiveConverter,
     private val savedSignatureRepository: SavedSignatureRepository,
-    private val offlineBackupEngine: com.omniformat.app.data.engine.OfflineBackupEngine
+    private val offlineBackupEngine: OfflineBackupEngine,
+    private val mediaFileInspector: MediaFileInspector
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
-        HomeUiState(
-            appLanguage = userPreferencesRepository.getAppLanguage(),
-            themeMode = userPreferencesRepository.getThemeMode(),
-            dynamicColorEnabled = userPreferencesRepository.isDynamicColorEnabled(),
-            accentPreset = userPreferencesRepository.getAccentPreset(),
-            colorStyle = userPreferencesRepository.getColorStyle(),
-            customAccentEnabled = userPreferencesRepository.isCustomAccentEnabled(),
-            customAccentArgb = userPreferencesRepository.getCustomAccentArgb(),
-            hasSavedCustomAccent = userPreferencesRepository.hasSavedCustomAccent(),
-            duotonePreset = userPreferencesRepository.getDuotonePreset(),
-            duotoneSwappedPresets = userPreferencesRepository.getDuotoneSwappedPresets(),
-            duotoneSwapped = userPreferencesRepository.getDuotonePreset()?.let {
-                it in userPreferencesRepository.getDuotoneSwappedPresets()
-            } ?: false,
-            lastDuotonePreset = userPreferencesRepository.getLastDuotonePreset(),
-            liquidGlassLevel = userPreferencesRepository.getLiquidGlassLevel(),
-            cornerRadiusDp = userPreferencesRepository.getCornerRadiusDp(),
-            tileStyle = userPreferencesRepository.getTileStyle(),
-            sliderStyle = userPreferencesRepository.getSliderStyle(),
-            outputSubfolder = userPreferencesRepository.getOutputSubfolder(),
-            lifetimeConvertedCount = userPreferencesRepository.getTotalConvertedCount(),
-            lifetimeSavedBytes = userPreferencesRepository.getTotalSavedBytes()
+        HomeSavedStateBridge.restore(
+            savedStateHandle,
+            HomeUiState(
+                appLanguage = userPreferencesRepository.getAppLanguage(),
+                themeMode = userPreferencesRepository.getThemeMode(),
+                dynamicColorEnabled = userPreferencesRepository.isDynamicColorEnabled(),
+                accentPreset = userPreferencesRepository.getAccentPreset(),
+                colorStyle = userPreferencesRepository.getColorStyle(),
+                customAccentEnabled = userPreferencesRepository.isCustomAccentEnabled(),
+                customAccentArgb = userPreferencesRepository.getCustomAccentArgb(),
+                hasSavedCustomAccent = userPreferencesRepository.hasSavedCustomAccent(),
+                duotonePreset = userPreferencesRepository.getDuotonePreset(),
+                duotoneSwappedPresets = userPreferencesRepository.getDuotoneSwappedPresets(),
+                duotoneSwapped = userPreferencesRepository.getDuotonePreset()?.let {
+                    it in userPreferencesRepository.getDuotoneSwappedPresets()
+                } ?: false,
+                lastDuotonePreset = userPreferencesRepository.getLastDuotonePreset(),
+                liquidGlassLevel = userPreferencesRepository.getLiquidGlassLevel(),
+                cornerRadiusDp = userPreferencesRepository.getCornerRadiusDp(),
+                tileStyle = userPreferencesRepository.getTileStyle(),
+                sliderStyle = userPreferencesRepository.getSliderStyle(),
+                outputSubfolder = userPreferencesRepository.getOutputSubfolder(),
+                widgetHideFilename = userPreferencesRepository.isWidgetHideFilename(),
+                lifetimeConvertedCount = userPreferencesRepository.getTotalConvertedCount(),
+                lifetimeSavedBytes = userPreferencesRepository.getTotalSavedBytes()
+            )
         )
     )
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
@@ -356,11 +391,76 @@ class HomeViewModel @Inject constructor(
     private val pipelineSessionId = AtomicLong(0L)
     private val activeToolImportCount = AtomicInteger(0)
 
+    private val settingsAppearanceController = SettingsAppearanceController(
+        uiState = _uiState,
+        userPreferencesRepository = userPreferencesRepository,
+        newBanner = ::newBanner,
+        strings = ::strings,
+        onLanguageChanged = { language, recipes ->
+            val s = stringsForLanguage(language)
+            viewModelScope.launch(Dispatchers.IO) {
+                OmniShortcutManager.syncDynamicShortcuts(appContext, s, recipes)
+                OmniQuickWidgetProvider.requestRefresh(appContext)
+            }
+        }
+    )
+
+    private val pipelineFlowController = PipelineFlowController(
+        uiState = _uiState,
+        scope = viewModelScope,
+        pipelineRepository = pipelineRepository,
+        taskRepository = taskRepository,
+        uriCacheRepository = uriCacheRepository,
+        userPreferencesRepository = userPreferencesRepository,
+        workScheduler = workScheduler,
+        pipelineSessionId = pipelineSessionId,
+        cancelHomeImport = ::cancelHomeImport,
+        deleteUnreferencedStaged = ::deleteUnreferencedStaged,
+        showBannerMessage = ::showBannerMessage,
+        newBanner = ::newBanner,
+        strings = ::strings,
+        onSavedStateChanged = ::syncSavedState
+    )
+
+    private val historyTaskController = HistoryTaskController(
+        appContext = appContext,
+        uiState = _uiState,
+        scope = viewModelScope,
+        taskRepository = taskRepository,
+        uriCacheRepository = uriCacheRepository,
+        workScheduler = workScheduler,
+        mediaStoreOutputWriter = mediaStoreOutputWriter,
+        mediaFileInspector = mediaFileInspector,
+        pipelineSessionId = pipelineSessionId,
+        cancelHomeImport = ::cancelHomeImport,
+        deleteUnreferencedStaged = ::deleteUnreferencedStaged,
+        importUris = { uris, fromExternalShare -> importUris(uris, fromExternalShare = fromExternalShare) },
+        openToolWorkspace = ::openToolWorkspace,
+        appendToolUris = ::appendToolUris,
+        showBannerMessage = ::showBannerMessage,
+        newBanner = ::newBanner,
+        strings = ::strings
+    )
+
     private fun strings(): OmniStrings =
         stringsForLanguage(userPreferencesRepository.getAppLanguage())
 
     private fun newBanner(message: String?): BannerEvent? =
         message?.let { BannerEvent(id = bannerCounter.incrementAndGet(), message = it) }
+
+    private fun cancelHomeImport() {
+        homeImportToken.incrementAndGet()
+        homeImportJob?.cancel()
+    }
+
+    private fun syncSavedState() {
+        HomeSavedStateBridge.save(savedStateHandle, _uiState.value)
+    }
+
+    private inline fun updateAndSyncSavedState(transform: (HomeUiState) -> HomeUiState) {
+        val next = _uiState.updateAndGet(transform)
+        HomeSavedStateBridge.save(savedStateHandle, next)
+    }
 
     private fun activeTaskSourcePaths(): Set<String> =
         taskRepository.tasks.value
@@ -418,247 +518,22 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun openPipelineRunner(pipeline: com.omniformat.app.domain.model.ConversionPipeline) {
-        pipelineSessionId.incrementAndGet()
-        var oldPaths: List<String> = emptyList()
-        _uiState.update {
-            oldPaths = it.pipelineStagedFiles.mapNotNull { f -> f.cachedPath }
-            it.copy(
-                activePipelineForRun = pipeline,
-                pipelineStagedFiles = emptyList()
-            )
-        }
-        deleteUnreferencedStaged(oldPaths)
-    }
+    // ---- Pipeline delegation ----
+    fun openPipelineRunner(pipeline: ConversionPipeline) = pipelineFlowController.openPipelineRunner(pipeline)
+    fun dismissPipelineRunner() = pipelineFlowController.dismissPipelineRunner()
+    fun openPipelineBuilder(initialPipeline: ConversionPipeline? = null, fork: Boolean = false) =
+        pipelineFlowController.openPipelineBuilder(initialPipeline, fork)
+    fun dismissPipelineBuilder() = pipelineFlowController.dismissPipelineBuilder()
+    fun saveCustomPipeline(pipeline: ConversionPipeline) = pipelineFlowController.saveCustomPipeline(pipeline)
+    fun deleteCustomPipeline(pipelineId: String) = pipelineFlowController.deleteCustomPipeline(pipelineId)
+    fun removePipelineStagedFile(index: Int) = pipelineFlowController.removePipelineStagedFile(index)
+    fun stagePipelineUris(uris: List<Uri>) = pipelineFlowController.stagePipelineUris(uris)
+    fun runActivePipeline(watermarkOverride: String, pdfPassword: String, zipPassword: String) =
+        pipelineFlowController.runActivePipeline(watermarkOverride, pdfPassword, zipPassword)
+    fun applyQuickSharePipeline(pipeline: ConversionPipeline) =
+        pipelineFlowController.applyQuickSharePipeline(pipeline)
 
-    fun dismissPipelineRunner() {
-        pipelineSessionId.incrementAndGet()
-        var dropped: List<String> = emptyList()
-        _uiState.update {
-            dropped = it.pipelineStagedFiles.mapNotNull { f -> f.cachedPath }
-            it.copy(
-                activePipelineForRun = null,
-                pipelineStagedFiles = emptyList()
-            )
-        }
-        deleteUnreferencedStaged(dropped)
-    }
-
-    fun openPipelineBuilder(
-        initialPipeline: com.omniformat.app.domain.model.ConversionPipeline? = null,
-        fork: Boolean = false
-    ) {
-        pipelineSessionId.incrementAndGet()
-        var dropped: List<String> = emptyList()
-        _uiState.update {
-            dropped = it.pipelineStagedFiles.mapNotNull { f -> f.cachedPath }
-            it.copy(
-                activePipelineForRun = null,
-                pipelineStagedFiles = emptyList(),
-                showPipelineBuilder = true,
-                editingPipeline = initialPipeline,
-                isForkingPipeline = fork
-            )
-        }
-        deleteUnreferencedStaged(dropped)
-    }
-
-    fun dismissPipelineBuilder() {
-        _uiState.update {
-            it.copy(
-                showPipelineBuilder = false,
-                editingPipeline = null,
-                isForkingPipeline = false
-            )
-        }
-    }
-
-    fun saveCustomPipeline(pipeline: com.omniformat.app.domain.model.ConversionPipeline) {
-        val validation = com.omniformat.app.domain.model.PipelineValidator.validate(pipeline)
-        if (!validation.isValid) {
-            showBannerMessage(validation.errorReason ?: "流程配置无效")
-            return
-        }
-        viewModelScope.launch {
-            pipelineRepository.saveCustomPipeline(pipeline)
-            _uiState.update {
-                it.copy(
-                    showPipelineBuilder = false,
-                    editingPipeline = null,
-                    isForkingPipeline = false,
-                    bannerEvent = newBanner(strings().v120.pipelineSavedBanner)
-                )
-            }
-        }
-    }
-
-    fun deleteCustomPipeline(pipelineId: String) {
-        if (_uiState.value.activePipelineForRun?.id == pipelineId) {
-            pipelineSessionId.incrementAndGet()
-        }
-        viewModelScope.launch {
-            pipelineRepository.deleteCustomPipeline(pipelineId)
-            var dropped: List<String> = emptyList()
-            _uiState.update { state ->
-                val closingActive = state.activePipelineForRun?.id == pipelineId
-                if (closingActive) {
-                    pipelineSessionId.incrementAndGet()
-                    dropped = state.pipelineStagedFiles.mapNotNull { it.cachedPath }
-                } else {
-                    dropped = emptyList()
-                }
-                state.copy(
-                    activePipelineForRun = if (closingActive) null else state.activePipelineForRun,
-                    pipelineStagedFiles = if (closingActive) emptyList() else state.pipelineStagedFiles,
-                    bannerEvent = newBanner(strings().v120.pipelineDeletedBanner)
-                )
-            }
-            if (dropped.isNotEmpty()) deleteUnreferencedStaged(dropped)
-        }
-    }
-
-    fun removePipelineStagedFile(index: Int) {
-        val current = _uiState.value.pipelineStagedFiles
-        if (index !in current.indices) return
-        val removedPath = current[index].cachedPath
-        _uiState.update { state ->
-            val updated = state.pipelineStagedFiles.toMutableList().also {
-                if (index in it.indices) it.removeAt(index)
-            }
-            state.copy(pipelineStagedFiles = updated)
-        }
-        if (removedPath != null) deleteUnreferencedStaged(listOf(removedPath))
-    }
-
-    fun stagePipelineUris(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        val pipeline = _uiState.value.activePipelineForRun ?: return
-        val sessionId = pipelineSessionId.get()
-        viewModelScope.launch {
-            val result = uriCacheRepository.stageUris(uris)
-            val accepted = result.imported.filter { pipeline.acceptsInitialFormat(it.format) }
-            val rejected = result.imported - accepted.toSet()
-            if (pipelineSessionId.get() != sessionId) {
-                deleteUnreferencedStaged(result.imported.mapNotNull { it.cachedPath })
-                return@launch
-            }
-            deleteUnreferencedStaged(rejected.mapNotNull { it.cachedPath })
-            if (accepted.isEmpty()) {
-                val names = (result.unsupportedNames + rejected.map { it.displayName }).joinToString(", ")
-                showBannerMessage(strings().bannerUnsupported(names))
-                return@launch
-            }
-            if (rejected.isNotEmpty()) {
-                val skippedNames = rejected.joinToString(", ") { it.displayName }
-                showBannerMessage(strings().bannerUnsupported(skippedNames))
-            }
-            var oldPaths: List<String> = emptyList()
-            var committed = false
-            _uiState.update { state ->
-                if (pipelineSessionId.get() != sessionId || state.activePipelineForRun?.id != pipeline.id) {
-                    committed = false
-                    oldPaths = emptyList()
-                    state
-                } else {
-                    committed = true
-                    oldPaths = state.pipelineStagedFiles.mapNotNull { it.cachedPath }
-                    state.copy(pipelineStagedFiles = accepted)
-                }
-            }
-            if (!committed) {
-                deleteUnreferencedStaged(accepted.mapNotNull { it.cachedPath })
-            } else {
-                deleteUnreferencedStaged(oldPaths)
-            }
-        }
-    }
-
-    fun runActivePipeline(watermarkOverride: String, pdfPassword: String, zipPassword: String) {
-        val state = _uiState.value
-        val pipeline = state.activePipelineForRun ?: return
-        val files = state.pipelineStagedFiles
-        if (files.isEmpty()) return
-        // Validate EVERY staged file before enqueueing
-        for (file in files) {
-            val check = com.omniformat.app.domain.model.PipelineValidator.validate(pipeline, file.format)
-            if (!check.isValid) {
-                showBannerMessage("${file.displayName}：${check.errorReason ?: "输入格式不兼容此流程"}")
-                return
-            }
-        }
-        if (pipeline.requiresPdfProtectPassword && pdfPassword.isBlank()) {
-            showBannerMessage(strings().v120.pipelineRunnerPdfPassRequiredCta)
-            return
-        }
-        val firstFmt = files.first().format
-        val validation = com.omniformat.app.domain.model.PipelineValidator.validate(pipeline, firstFmt)
-        val effectivePipeline = if (watermarkOverride.isNotBlank()) {
-            pipeline.copy(
-                steps = pipeline.steps.map { step ->
-                    if (step.kind == com.omniformat.app.domain.model.PipelineStepKind.IMAGE_WATERMARK ||
-                        step.kind == com.omniformat.app.domain.model.PipelineStepKind.PDF_WATERMARK
-                    ) {
-                        step.copy(watermarkText = watermarkOverride.take(48))
-                    } else {
-                        step
-                    }
-                }
-            )
-        } else {
-            pipeline
-        }
-        val finalTarget = validation.finalOutputFormat ?: pipeline.resolvedFinalOutputFormat(firstFmt)
-        val effectiveTarget = if (files.size > 1 && effectivePipeline.steps.none { it.kind.mergesMultipleIntoSingle }) {
-            FileFormat.ZIP
-        } else {
-            finalTarget
-        }
-        val jobId = UUID.randomUUID().toString()
-        val s = strings()
-        val timestamp = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date())
-        val subfolder = userPreferencesRepository.getOutputSubfolder()
-        val totalSize = files.sumOf { it.sizeBytes }
-        val pipeTitle = if (pipeline.isBuiltIn) {
-            s.v120.builtInPipelineName(pipeline.builtInKey.orEmpty())
-        } else {
-            pipeline.name
-        }
-        val firstBase = files.first().displayName.substringBeforeLast('.')
-        val task = ConversionTask(
-            id = UUID.randomUUID().toString(),
-            sourceName = if (files.size == 1) files.first().displayName else "$pipeTitle (${files.size})",
-            sourceFormat = firstFmt,
-            targetFormat = effectiveTarget,
-            quality = QualityPreset.RECOMMENDED,
-            fileSizeText = UriCacheRepository.formatBytes(totalSize),
-            sourceSizeBytes = totalSize,
-            progress = 0f,
-            status = TaskStatus.QUEUED,
-            outputDisplayPath = "Download/$subfolder/...",
-            timestampText = timestamp,
-            jobId = jobId,
-            sourcePaths = files.mapNotNull { it.cachedPath },
-            outputBaseName = "${firstBase}_flow",
-            archivePassword = zipPassword,
-            pdfProtectPassword = pdfPassword,
-            pdfWatermarkText = watermarkOverride.take(48),
-            pipelineSpecJson = com.omniformat.app.domain.model.ConversionPipeline.toJson(effectivePipeline).toString()
-        )
-        pipelineSessionId.incrementAndGet()
-        _uiState.update {
-            it.copy(
-                activePipelineForRun = null,
-                pipelineStagedFiles = emptyList(),
-                selectedTab = OmniTab.HOME,
-                bannerEvent = newBanner(s.v120.pipelineEnqueuedBanner)
-            )
-        }
-        viewModelScope.launch {
-            taskRepository.insertAll(listOf(task))
-            workScheduler.enqueue(jobId)
-        }
-    }
-
+    // ---- Offline backup ----
     fun openBackupExportSheet() {
         _uiState.update { it.copy(showBackupExportSheet = true) }
     }
@@ -672,7 +547,7 @@ class HomeViewModel @Inject constructor(
         _uiState.update { it.copy(isBackupBusy = true) }
         viewModelScope.launch {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-            val tempZip = java.io.File(appContext.cacheDir, "omni_backup_tmp_${UUID.randomUUID()}.zip")
+            val tempZip = File(appContext.cacheDir, "omni_backup_tmp_${UUID.randomUUID()}.zip")
             try {
                 offlineBackupEngine.exportBackup(
                     outputZip = tempZip,
@@ -710,7 +585,7 @@ class HomeViewModel @Inject constructor(
         if (_uiState.value.isBackupBusy) return
         _uiState.update { it.copy(isBackupBusy = true, backupPasswordError = null) }
         viewModelScope.launch {
-            val tempZip = java.io.File(appContext.cacheDir, "omni_restore_in_${UUID.randomUUID()}.zip")
+            val tempZip = File(appContext.cacheDir, "omni_restore_in_${UUID.randomUUID()}.zip")
             try {
                 val copied = withContext(Dispatchers.IO) {
                     appContext.contentResolver.openInputStream(uri)?.use { inp ->
@@ -740,9 +615,8 @@ class HomeViewModel @Inject constructor(
                     return@launch
                 }
                 if (offlineBackupEngine.isBackupEncrypted(tempZip)) {
-                    // Keep staged copy briefly until user supplies password or cancels dialog
                     val prevPath = _uiState.value.pendingBackupRestorePath
-                    if (!prevPath.isNullOrBlank()) runCatching { java.io.File(prevPath).delete() }
+                    if (!prevPath.isNullOrBlank()) runCatching { File(prevPath).delete() }
                     _uiState.update {
                         it.copy(
                             isBackupBusy = false,
@@ -768,7 +642,7 @@ class HomeViewModel @Inject constructor(
     fun confirmEncryptedBackupRestore(password: String) {
         val path = _uiState.value.pendingBackupRestorePath ?: return
         if (_uiState.value.isBackupBusy) return
-        val file = java.io.File(path)
+        val file = File(path)
         if (!file.exists()) {
             dismissBackupPasswordDialog()
             showBannerMessage(strings().v120.backupImportFailed("临时备份文件已失效，请重新选择"))
@@ -790,12 +664,12 @@ class HomeViewModel @Inject constructor(
             )
         }
         if (!oldPath.isNullOrBlank()) {
-            runCatching { java.io.File(oldPath).delete() }
+            runCatching { File(oldPath).delete() }
         }
     }
 
     private suspend fun executeRestoreFromStagedZip(
-        backupFile: java.io.File,
+        backupFile: File,
         password: String,
         deleteAfter: Boolean
     ) {
@@ -821,12 +695,7 @@ class HomeViewModel @Inject constructor(
         } catch (t: Throwable) {
             val msg = t.message ?: "恢复失败"
             if (!deleteAfter && msg.contains("密码")) {
-                _uiState.update {
-                    it.copy(
-                        isBackupBusy = false,
-                        backupPasswordError = msg
-                    )
-                }
+                _uiState.update { it.copy(isBackupBusy = false, backupPasswordError = msg) }
             } else {
                 runCatching { backupFile.delete() }
                 _uiState.update {
@@ -841,31 +710,8 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    private fun reloadAppearancePreferencesIntoState() {
-        val activeDuotone = userPreferencesRepository.getDuotonePreset()
-        val swappedSet = userPreferencesRepository.getDuotoneSwappedPresets()
-        _uiState.update {
-            it.copy(
-                appLanguage = userPreferencesRepository.getAppLanguage(),
-                themeMode = userPreferencesRepository.getThemeMode(),
-                dynamicColorEnabled = userPreferencesRepository.isDynamicColorEnabled(),
-                accentPreset = userPreferencesRepository.getAccentPreset(),
-                colorStyle = userPreferencesRepository.getColorStyle(),
-                customAccentEnabled = userPreferencesRepository.isCustomAccentEnabled(),
-                customAccentArgb = userPreferencesRepository.getCustomAccentArgb(),
-                hasSavedCustomAccent = userPreferencesRepository.hasSavedCustomAccent(),
-                duotonePreset = activeDuotone,
-                duotoneSwappedPresets = swappedSet,
-                duotoneSwapped = activeDuotone != null && activeDuotone in swappedSet,
-                lastDuotonePreset = userPreferencesRepository.getLastDuotonePreset(),
-                liquidGlassLevel = userPreferencesRepository.getLiquidGlassLevel(),
-                cornerRadiusDp = userPreferencesRepository.getCornerRadiusDp(),
-                tileStyle = userPreferencesRepository.getTileStyle(),
-                sliderStyle = userPreferencesRepository.getSliderStyle(),
-                outputSubfolder = userPreferencesRepository.getOutputSubfolder()
-            )
-        }
-    }
+    private fun reloadAppearancePreferencesIntoState() =
+        settingsAppearanceController.reloadAppearancePreferencesIntoState()
 
     private fun observeSavedSignatures() {
         viewModelScope.launch {
@@ -1028,7 +874,7 @@ class HomeViewModel @Inject constructor(
 
                 val defaultTarget = preferredTarget?.takeIf { it in targets }
                     ?: if (useQuickShareOverlay) {
-                        com.omniformat.app.ui.components.resolveQuickShareTargets(
+                        resolveQuickShareTargets(
                             sourceFormats = formats,
                             availableTargets = targets,
                             maxCount = if (allArchives) 7 else 8
@@ -1046,14 +892,14 @@ class HomeViewModel @Inject constructor(
                     return@launch
                 }
 
-                _uiState.update {
+                updateAndSyncSavedState {
                     it.copy(
                         isImporting = false,
                         pendingImportFiles = result.imported,
                         availableTargetFormats = targets,
                         selectedTargetFormat = defaultTarget,
                         extractArchiveSelected = allArchives && preferredTarget == null,
-                        homeImageEditOptions = com.omniformat.app.domain.model.ImageEditOptions(),
+                        homeImageEditOptions = ImageEditOptions(),
                         homeEnableScannedPdfOcr = false,
                         customOutputName = "",
                         homeArchivePassword = "",
@@ -1080,10 +926,6 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    /**
-     * Hands externally shared staged files directly into a matching recipe's workspace
-     * without re-reading expiring external URIs or deleting the transferred cache copies.
-     */
     fun openPendingQuickShareInRecipe(recipe: ConversionRecipe) {
         val incoming = _uiState.value.pendingImportFiles
         if (incoming.isEmpty()) {
@@ -1098,7 +940,7 @@ class HomeViewModel @Inject constructor(
                 extractArchiveSelected = false,
                 customOutputName = "",
                 homeArchivePassword = "",
-                homeImageEditOptions = com.omniformat.app.domain.model.ImageEditOptions(),
+                homeImageEditOptions = ImageEditOptions(),
                 homeEnableScannedPdfOcr = false
             )
         }
@@ -1109,114 +951,27 @@ class HomeViewModel @Inject constructor(
             mergeToolStagedBatch(
                 sessionId = sessionId,
                 spec = spec,
-                result = com.omniformat.app.data.io.ImportBatchResult(incoming, emptyList()),
+                result = ImportBatchResult(incoming, emptyList()),
                 allowAnyForArchivePack = spec.isArchivePackWorkspace
             )
         }
     }
 
-    /**
-     * Hands externally shared staged files straight into a compatible multi-step pipeline runner
-     * without re-reading expiring external URIs. Cancels any in-flight share import and bumps
-     * [pipelineSessionId] so late async staging cannot overwrite or reopen sheets.
-     */
-    fun applyQuickSharePipeline(pipeline: com.omniformat.app.domain.model.ConversionPipeline) {
-        homeImportToken.incrementAndGet()
-        homeImportJob?.cancel()
-        pipelineSessionId.incrementAndGet()
-
-        var pathsToClean: List<String> = emptyList()
-        _uiState.update { state ->
-            if (!state.showQuickShareSheet && state.pendingImportFiles.isEmpty()) {
-                pathsToClean = emptyList()
-                return@update state
-            }
-            val incoming = state.pendingImportFiles
-            val accepted = incoming.filter { pipeline.acceptsInitialFormat(it.format) }
-            val rejected = incoming - accepted.toSet()
-            if (incoming.isNotEmpty() && accepted.isEmpty()) {
-                pathsToClean = rejected.mapNotNull { it.cachedPath }
-                val names = rejected.joinToString(", ") { it.displayName }
-                state.copy(
-                    isImporting = false,
-                    showQuickShareSheet = false,
-                    showConfigSheet = false,
-                    pendingImportFiles = emptyList(),
-                    extractArchiveSelected = false,
-                    customOutputName = "",
-                    homeArchivePassword = "",
-                    homeImageEditOptions = com.omniformat.app.domain.model.ImageEditOptions(),
-                    homeEnableScannedPdfOcr = false,
-                    homeOcrScript = com.omniformat.app.domain.model.OcrScript.CHINESE,
-                    bannerEvent = newBanner(strings().bannerUnsupported(names))
-                )
-            } else {
-                val oldPipelinePaths = state.pipelineStagedFiles.mapNotNull { it.cachedPath }
-                pathsToClean = oldPipelinePaths + rejected.mapNotNull { it.cachedPath }
-                val skippedBanner = if (rejected.isNotEmpty()) {
-                    newBanner(strings().bannerUnsupported(rejected.joinToString(", ") { it.displayName }))
-                } else {
-                    state.bannerEvent
-                }
-                state.copy(
-                    isImporting = false,
-                    showQuickShareSheet = false,
-                    showConfigSheet = false,
-                    pendingImportFiles = emptyList(),
-                    extractArchiveSelected = false,
-                    customOutputName = "",
-                    homeArchivePassword = "",
-                    homeImageEditOptions = com.omniformat.app.domain.model.ImageEditOptions(),
-                    homeEnableScannedPdfOcr = false,
-                    homeOcrScript = com.omniformat.app.domain.model.OcrScript.CHINESE,
-                    activePipelineForRun = pipeline,
-                    pipelineStagedFiles = accepted,
-                    showPipelineBuilder = false,
-                    editingPipeline = null,
-                    isForkingPipeline = false,
-                    bannerEvent = skippedBanner
-                )
-            }
-        }
-        if (pathsToClean.isNotEmpty()) {
-            deleteUnreferencedStaged(pathsToClean)
-        }
-    }
-
     fun selectTab(tab: OmniTab) {
-        _uiState.update { it.copy(selectedTab = tab) }
+        updateAndSyncSavedState { it.copy(selectedTab = tab) }
         if (tab == OmniTab.SETTINGS) {
             viewModelScope.launch { refreshCacheSize() }
         }
     }
 
-    fun selectTargetFormat(format: FileFormat) {
-        _uiState.update { it.copy(selectedTargetFormat = format, extractArchiveSelected = false) }
-    }
+    fun selectTargetFormat(format: FileFormat) = _uiState.update { it.copy(selectedTargetFormat = format, extractArchiveSelected = false) }
+    fun selectHomeExtractArchive(selected: Boolean) = _uiState.update { it.copy(extractArchiveSelected = selected) }
+    fun updateHomeCustomOutputName(name: String) = _uiState.update { it.copy(customOutputName = name) }
+    fun updateToolCustomOutputName(name: String) = _uiState.update { it.copy(toolCustomOutputName = name) }
+    fun updateHomeArchivePassword(password: String) = _uiState.update { it.copy(homeArchivePassword = password) }
+    fun updateToolArchivePassword(password: String) = _uiState.update { it.copy(toolArchivePassword = password) }
 
-    fun selectHomeExtractArchive(selected: Boolean) {
-        _uiState.update { it.copy(extractArchiveSelected = selected) }
-    }
-
-    fun updateHomeCustomOutputName(name: String) {
-        _uiState.update { it.copy(customOutputName = name) }
-    }
-
-    fun updateToolCustomOutputName(name: String) {
-        _uiState.update { it.copy(toolCustomOutputName = name) }
-    }
-
-    fun updateHomeArchivePassword(password: String) {
-        _uiState.update { it.copy(homeArchivePassword = password) }
-    }
-
-    fun updateToolArchivePassword(password: String) {
-        _uiState.update { it.copy(toolArchivePassword = password) }
-    }
-
-    fun updateHomeImageEditOptions(
-        transform: (com.omniformat.app.domain.model.ImageEditOptions) -> com.omniformat.app.domain.model.ImageEditOptions
-    ) {
+    fun updateHomeImageEditOptions(transform: (ImageEditOptions) -> ImageEditOptions) {
         _uiState.update { state ->
             val updated = transform(state.homeImageEditOptions)
             val allImages = state.pendingImportFiles.isNotEmpty() &&
@@ -1244,9 +999,7 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun updateToolImageEditOptions(
-        transform: (com.omniformat.app.domain.model.ImageEditOptions) -> com.omniformat.app.domain.model.ImageEditOptions
-    ) {
+    fun updateToolImageEditOptions(transform: (ImageEditOptions) -> ImageEditOptions) {
         _uiState.update { state ->
             val toolId = state.activeToolWorkspace ?: return@update state
             val updated = transform(state.toolImageEditOptions)
@@ -1276,12 +1029,10 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun selectToolStitchOrientation(orientation: com.omniformat.app.domain.model.StitchOrientation) {
-        _uiState.update { it.copy(toolStitchOrientation = orientation) }
-    }
+    fun selectToolStitchOrientation(orientation: StitchOrientation) = _uiState.update { it.copy(toolStitchOrientation = orientation) }
 
     fun selectToolPdfSplitMode(byChunks: Boolean) {
-        _uiState.update { state ->
+        updateAndSyncSavedState { state ->
             val nextTarget = if (byChunks) FileFormat.ZIP else FileFormat.PDF
             state.copy(
                 toolPdfSplitByChunks = byChunks,
@@ -1290,49 +1041,19 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun updateToolPdfSplitRange(range: String) {
-        _uiState.update { it.copy(toolPdfSplitRange = range) }
-    }
-
-    fun updateToolPdfSplitChunkSize(size: Int) {
-        _uiState.update { it.copy(toolPdfSplitChunkSize = size.coerceAtLeast(1)) }
-    }
-
-    fun selectQuality(quality: QualityPreset) {
-        _uiState.update { it.copy(selectedQuality = quality) }
-    }
-
-    fun selectToolVideoTargetHeight(height: Int) {
-        _uiState.update { it.copy(toolVideoTargetHeight = height.coerceIn(360, 2160)) }
-    }
-
-    fun updateToolVideoTargetSizeMb(sizeMb: Float) {
-        _uiState.update { it.copy(toolVideoTargetSizeMb = sizeMb.coerceIn(0f, 4096f)) }
-    }
-
-    fun selectToolVideoSubtitleBurnIn(burnIn: Boolean) {
-        _uiState.update { it.copy(toolVideoSubtitleBurnIn = burnIn) }
-    }
-
-    fun toggleHomeScannedPdfOcr(enabled: Boolean) {
-        _uiState.update { it.copy(homeEnableScannedPdfOcr = enabled) }
-    }
-
-    fun selectHomeOcrScript(script: com.omniformat.app.domain.model.OcrScript) {
-        _uiState.update { it.copy(homeOcrScript = script) }
-    }
-
-    fun toggleToolScannedPdfOcr(enabled: Boolean) {
-        _uiState.update { it.copy(toolEnableScannedPdfOcr = enabled) }
-    }
-
-    fun selectToolOcrScript(script: com.omniformat.app.domain.model.OcrScript) {
-        _uiState.update { it.copy(toolOcrScript = script) }
-    }
+    fun updateToolPdfSplitRange(range: String) = updateAndSyncSavedState { it.copy(toolPdfSplitRange = range) }
+    fun updateToolPdfSplitChunkSize(size: Int) = _uiState.update { it.copy(toolPdfSplitChunkSize = size.coerceAtLeast(1)) }
+    fun selectQuality(quality: QualityPreset) = updateAndSyncSavedState { it.copy(selectedQuality = quality) }
+    fun selectToolVideoTargetHeight(height: Int) = _uiState.update { it.copy(toolVideoTargetHeight = height.coerceIn(360, 2160)) }
+    fun updateToolVideoTargetSizeMb(sizeMb: Float) = _uiState.update { it.copy(toolVideoTargetSizeMb = sizeMb.coerceIn(0f, 4096f)) }
+    fun selectToolVideoSubtitleBurnIn(burnIn: Boolean) = _uiState.update { it.copy(toolVideoSubtitleBurnIn = burnIn) }
+    fun toggleHomeScannedPdfOcr(enabled: Boolean) = _uiState.update { it.copy(homeEnableScannedPdfOcr = enabled) }
+    fun selectHomeOcrScript(script: OcrScript) = _uiState.update { it.copy(homeOcrScript = script) }
+    fun toggleToolScannedPdfOcr(enabled: Boolean) = _uiState.update { it.copy(toolEnableScannedPdfOcr = enabled) }
+    fun selectToolOcrScript(script: OcrScript) = updateAndSyncSavedState { it.copy(toolOcrScript = script) }
 
     fun dismissConfigSheet() {
-        homeImportToken.incrementAndGet()
-        homeImportJob?.cancel()
+        cancelHomeImport()
         val droppedPaths = _uiState.value.pendingImportFiles.mapNotNull { it.cachedPath }
         _uiState.update {
             it.copy(
@@ -1343,9 +1064,9 @@ class HomeViewModel @Inject constructor(
                 extractArchiveSelected = false,
                 customOutputName = "",
                 homeArchivePassword = "",
-                homeImageEditOptions = com.omniformat.app.domain.model.ImageEditOptions(),
+                homeImageEditOptions = ImageEditOptions(),
                 homeEnableScannedPdfOcr = false,
-                homeOcrScript = com.omniformat.app.domain.model.OcrScript.CHINESE
+                homeOcrScript = OcrScript.CHINESE
             )
         }
         if (droppedPaths.isNotEmpty()) {
@@ -1357,115 +1078,23 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun toggleDynamicColor(enabled: Boolean) {
-        userPreferencesRepository.setDynamicColorEnabled(enabled)
-        if (enabled) {
-            userPreferencesRepository.setDuotonePreset(null)
-        }
-        _uiState.update { it.applyDynamicColor(enabled) }
-    }
-
-    fun selectLiquidGlassLevel(level: LiquidGlassLevel) {
-        userPreferencesRepository.setLiquidGlassLevel(level)
-        _uiState.update { it.copy(liquidGlassLevel = level) }
-    }
-
-    fun selectAppLanguage(language: AppLanguage) {
-        userPreferencesRepository.setAppLanguage(language)
-        _uiState.update { it.copy(appLanguage = language) }
-        val recipes = _uiState.value.recipes
-        val s = stringsForLanguage(language)
-        viewModelScope.launch(Dispatchers.IO) {
-            OmniShortcutManager.syncDynamicShortcuts(appContext, s, recipes)
-            com.omniformat.app.system.OmniQuickWidgetProvider.requestRefresh(appContext)
-        }
-    }
-
-    fun selectThemeMode(mode: ThemeMode) {
-        userPreferencesRepository.setThemeMode(mode)
-        _uiState.update { it.copy(themeMode = mode) }
-    }
-
-    fun selectAccentPreset(preset: AccentPreset) {
-        userPreferencesRepository.setAccentPreset(preset)
-        userPreferencesRepository.setCustomAccentEnabled(false)
-        userPreferencesRepository.setDynamicColorEnabled(false)
-        userPreferencesRepository.setDuotonePreset(null)
-        _uiState.update { it.applyAccentPreset(preset) }
-    }
-
-    fun selectColorStyle(style: com.omniformat.app.domain.model.ColorStyle) {
-        userPreferencesRepository.setColorStyle(style)
-        userPreferencesRepository.setDynamicColorEnabled(false)
-        userPreferencesRepository.setDuotonePreset(null)
-        _uiState.update { it.applyColorStyle(style) }
-    }
-
-    fun selectCustomAccentColor(argb: Long) {
-        userPreferencesRepository.setCustomAccentArgb(argb)
-        userPreferencesRepository.setCustomAccentEnabled(true)
-        userPreferencesRepository.setDynamicColorEnabled(false)
-        userPreferencesRepository.setDuotonePreset(null)
-        _uiState.update { it.applyCustomAccentColor(argb) }
-    }
-
-    fun selectDuotonePreset(preset: DuotonePreset) {
-        lateinit var updated: HomeUiState
-        _uiState.update { it.applyDuotonePreset(preset).also { next -> updated = next } }
-        userPreferencesRepository.setDuotonePreset(updated.duotonePreset)
-        userPreferencesRepository.setDuotoneSwappedPresets(updated.duotoneSwappedPresets)
-        userPreferencesRepository.setDynamicColorEnabled(false)
-        userPreferencesRepository.setCustomAccentEnabled(false)
-    }
-
-    fun toggleDuotoneSwap() {
-        val current = _uiState.value
-        if (current.duotonePreset == null) return
-        lateinit var updated: HomeUiState
-        _uiState.update { it.applyDuotoneSwap().also { next -> updated = next } }
-        userPreferencesRepository.setDuotoneSwappedPresets(updated.duotoneSwappedPresets)
-    }
-
-    fun switchToSingleColorTheme() {
-        if (_uiState.value.duotonePreset == null) return
-        userPreferencesRepository.setDuotonePreset(null)
-        _uiState.update { it.applySwitchToSingleColorMode() }
-    }
-
-    fun switchToDuotoneTheme() {
-        if (_uiState.value.duotonePreset != null) return
-        lateinit var updated: HomeUiState
-        _uiState.update { it.applySwitchToDuotoneMode().also { next -> updated = next } }
-        userPreferencesRepository.setDuotonePreset(updated.duotonePreset)
-        userPreferencesRepository.setDuotoneSwappedPresets(updated.duotoneSwappedPresets)
-        userPreferencesRepository.setDynamicColorEnabled(false)
-        userPreferencesRepository.setCustomAccentEnabled(false)
-    }
-
-    fun updateCornerRadius(radiusDp: Float) {
-        userPreferencesRepository.setCornerRadiusDp(radiusDp)
-        _uiState.update { it.copy(cornerRadiusDp = radiusDp) }
-    }
-
-    fun selectTileStyle(style: com.omniformat.app.domain.model.TileStyle) {
-        userPreferencesRepository.setTileStyle(style)
-        _uiState.update { it.copy(tileStyle = style) }
-    }
-
-    fun selectSliderStyle(style: com.omniformat.app.domain.model.SliderStyle) {
-        userPreferencesRepository.setSliderStyle(style)
-        _uiState.update { it.copy(sliderStyle = style) }
-    }
-
-    fun saveOutputSubfolder(rawFolder: String) {
-        val saved = userPreferencesRepository.setOutputSubfolder(rawFolder)
-        _uiState.update {
-            it.copy(
-                outputSubfolder = saved,
-                bannerEvent = newBanner(strings().bannerOutputDirUpdated(saved))
-            )
-        }
-    }
+    // ---- Appearance & Settings delegation ----
+    fun toggleDynamicColor(enabled: Boolean) = settingsAppearanceController.toggleDynamicColor(enabled)
+    fun selectLiquidGlassLevel(level: LiquidGlassLevel) = settingsAppearanceController.selectLiquidGlassLevel(level)
+    fun selectAppLanguage(language: AppLanguage) = settingsAppearanceController.selectAppLanguage(language)
+    fun selectThemeMode(mode: ThemeMode) = settingsAppearanceController.selectThemeMode(mode)
+    fun selectAccentPreset(preset: AccentPreset) = settingsAppearanceController.selectAccentPreset(preset)
+    fun selectColorStyle(style: ColorStyle) = settingsAppearanceController.selectColorStyle(style)
+    fun selectCustomAccentColor(argb: Long) = settingsAppearanceController.selectCustomAccentColor(argb)
+    fun selectDuotonePreset(preset: DuotonePreset) = settingsAppearanceController.selectDuotonePreset(preset)
+    fun toggleDuotoneSwap() = settingsAppearanceController.toggleDuotoneSwap()
+    fun switchToSingleColorTheme() = settingsAppearanceController.switchToSingleColorTheme()
+    fun switchToDuotoneTheme() = settingsAppearanceController.switchToDuotoneTheme()
+    fun updateCornerRadius(radiusDp: Float) = settingsAppearanceController.updateCornerRadius(radiusDp)
+    fun selectTileStyle(style: TileStyle) = settingsAppearanceController.selectTileStyle(style)
+    fun selectSliderStyle(style: SliderStyle) = settingsAppearanceController.selectSliderStyle(style)
+    fun saveOutputSubfolder(rawFolder: String) = settingsAppearanceController.saveOutputSubfolder(rawFolder)
+    fun setWidgetHideFilename(hide: Boolean) = settingsAppearanceController.setWidgetHideFilename(hide)
 
     fun clearCache() {
         viewModelScope.launch {
@@ -1488,317 +1117,24 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun clearBannerMessage() {
-        _uiState.update { it.copy(bannerEvent = null) }
-    }
+    fun clearBannerMessage() = _uiState.update { it.copy(bannerEvent = null) }
+    fun showBannerMessage(message: String) = _uiState.update { it.copy(bannerEvent = newBanner(message)) }
 
-    fun showBannerMessage(message: String) {
-        _uiState.update { it.copy(bannerEvent = newBanner(message)) }
-    }
-
-    fun cancelActiveTask(task: ConversionTask) {
-        viewModelScope.launch {
-            val s = strings()
-            val timestamp = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date())
-            val previous = taskRepository.cancelTask(task.id, s.taskCancelledReason, timestamp)
-                ?: return@launch
-
-            if (previous.status == TaskStatus.QUEUED) {
-                deleteUnreferencedStaged(previous.sourcePaths)
-            }
-
-            val siblingActive = taskRepository.tasks.value.filter {
-                it.status.isActive && it.id != previous.id && it.jobId == previous.jobId && it.jobId.isNotBlank()
-            }
-            if (previous.status == TaskStatus.CONVERTING || siblingActive.isEmpty()) {
-                workScheduler.cancelJob(previous.jobId)
-                // Re-enqueue remaining queued siblings if an in-flight batch worker had to be stopped.
-                if (previous.status == TaskStatus.CONVERTING && siblingActive.isNotEmpty()) {
-                    val newJobId = UUID.randomUUID().toString()
-                    siblingActive.forEach { sibling ->
-                        taskRepository.update(sibling.id) { it.copy(jobId = newJobId, progress = 0f) }
-                    }
-                    workScheduler.enqueue(newJobId)
-                }
-            }
-            _uiState.update { it.copy(bannerEvent = newBanner(s.bannerTaskCancelled(previous.sourceName))) }
-        }
-    }
-
-    fun deleteHistoryTask(taskId: String) {
-        viewModelScope.launch {
-            val removedPaths = taskRepository.find(taskId)
-                ?.takeIf { it.status == TaskStatus.FAILED }
-                ?.let { t -> t.sourcePaths + listOfNotNull(t.pdfSignImagePath.takeIf { it.isNotBlank() }) }
-                .orEmpty()
-            taskRepository.delete(taskId)
-            if (removedPaths.isNotEmpty()) {
-                deleteUnreferencedStaged(removedPaths)
-            }
-            val latestCompleted = taskRepository.tasks.value
-                .firstOrNull { it.status == TaskStatus.COMPLETED }
-            if (latestCompleted == null) {
-                com.omniformat.app.system.OmniQuickWidgetProvider.clearLatestTaskSummary(appContext)
-            } else {
-                val shortOut = latestCompleted.outputDisplayPath.trimEnd('/').substringAfterLast('/')
-                    .ifBlank { latestCompleted.sourceName }
-                com.omniformat.app.system.OmniQuickWidgetProvider.recordLatestTaskSummary(
-                    appContext,
-                    "✓ $shortOut"
-                )
-            }
-        }
-    }
-
-    /** A3 One-tap retry for a failed task using its retained staged source copy. */
-    fun retryFailedTask(task: ConversionTask) {
-        if (task.status != TaskStatus.FAILED) return
-        viewModelScope.launch {
-            val s = strings()
-            val needsPassword = task.pdfAction == com.omniformat.app.domain.model.PdfTaskAction.ENCRYPT_PDF ||
-                task.pdfAction == com.omniformat.app.domain.model.PdfTaskAction.UNLOCK_PDF
-            if (needsPassword) {
-                _uiState.update { it.copy(bannerEvent = newBanner(s.mediaExtras.taskRetryNeedsPassword)) }
-                return@launch
-            }
-            val filesReady = withContext(Dispatchers.IO) {
-                task.sourcePaths.isNotEmpty() &&
-                    task.sourcePaths.all { path -> java.io.File(path).let { it.exists() && it.length() > 0L } } &&
-                    (task.pdfSignImagePath.isBlank() || java.io.File(task.pdfSignImagePath).exists())
-            }
-            if (!filesReady) {
-                _uiState.update { it.copy(bannerEvent = newBanner(s.mediaExtras.taskRetrySourceMissing)) }
-                return@launch
-            }
-            val newJobId = UUID.randomUUID().toString()
-            val timestamp = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date())
-            taskRepository.update(task.id) { current ->
-                if (current.status != TaskStatus.FAILED) current
-                else current.copy(
-                    status = TaskStatus.QUEUED,
-                    progress = 0f,
-                    errorMessage = null,
-                    statusDetail = null,
-                    timestampText = timestamp,
-                    jobId = newJobId
-                )
-            }
-            workScheduler.enqueue(newJobId)
-            _uiState.update { it.copy(bannerEvent = newBanner(s.mediaExtras.taskRetryStarted)) }
-        }
-    }
-
-    /** A1 Seamless output handoff: re-stage a completed task's output into General Format Conversion. */
-    fun continueTaskToGeneralConvert(task: ConversionTask) {
-        val uriStr = task.outputUriString
-        if (uriStr.isNullOrBlank()) {
-            showBannerMessage(strings().mediaExtras.taskContinueFileMissing)
-            return
-        }
-        viewModelScope.launch {
-            val uri = Uri.parse(uriStr)
-            val readable = withContext(Dispatchers.IO) {
-                runCatching { appContext.contentResolver.openInputStream(uri)?.use { true } ?: false }.getOrDefault(false)
-            }
-            if (!readable) {
-                showBannerMessage(strings().mediaExtras.taskContinueFileMissing)
-                return@launch
-            }
-            importUris(listOf(uri), fromExternalShare = true)
-        }
-    }
-
-    /** A1 Seamless output handoff: open target specialized workspace with the completed output pre-staged. */
-    fun continueTaskToWorkspace(task: ConversionTask, toolId: ToolWorkspaceId) {
-        val uriStr = task.outputUriString
-        if (uriStr.isNullOrBlank()) {
-            showBannerMessage(strings().mediaExtras.taskContinueFileMissing)
-            return
-        }
-        viewModelScope.launch {
-            val uri = Uri.parse(uriStr)
-            val readable = withContext(Dispatchers.IO) {
-                runCatching { appContext.contentResolver.openInputStream(uri)?.use { true } ?: false }.getOrDefault(false)
-            }
-            if (!readable) {
-                showBannerMessage(strings().mediaExtras.taskContinueFileMissing)
-                return@launch
-            }
-            openToolWorkspace(toolId)
-            appendToolUris(listOf(uri))
-        }
-    }
-
-    /** A1 Seamless output handoff: safely probe & stage a completed output into a compatible pipeline runner. */
-    fun continueTaskToPipeline(
-        task: ConversionTask,
-        pipeline: com.omniformat.app.domain.model.ConversionPipeline
-    ) {
-        val uriStr = task.outputUriString
-        if (uriStr.isNullOrBlank()) {
-            showBannerMessage(strings().mediaExtras.taskContinueFileMissing)
-            return
-        }
-        val sessionId = pipelineSessionId.incrementAndGet()
-        viewModelScope.launch {
-            val uri = Uri.parse(uriStr)
-            val readable = withContext(Dispatchers.IO) {
-                try {
-                    appContext.contentResolver.openInputStream(uri)?.use { true } ?: false
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Throwable) {
-                    false
-                }
-            }
-            if (!readable) {
-                if (pipelineSessionId.get() == sessionId) {
-                    showBannerMessage(strings().mediaExtras.taskContinueFileMissing)
-                }
-                return@launch
-            }
-            if (pipelineSessionId.get() != sessionId) return@launch
-
-            val result = uriCacheRepository.stageUris(listOf(uri))
-            if (pipelineSessionId.get() != sessionId) {
-                deleteUnreferencedStaged(result.imported.mapNotNull { it.cachedPath })
-                return@launch
-            }
-            val accepted = result.imported.filter { pipeline.acceptsInitialFormat(it.format) }
-            val rejected = result.imported - accepted.toSet()
-            if (accepted.isEmpty()) {
-                deleteUnreferencedStaged(rejected.mapNotNull { it.cachedPath })
-                val message = if (result.imported.isEmpty() && result.unsupportedNames.isEmpty()) {
-                    strings().mediaExtras.taskContinueFileMissing
-                } else {
-                    val names = (result.unsupportedNames + rejected.map { it.displayName }).joinToString(", ")
-                    strings().bannerUnsupported(names)
-                }
-                showBannerMessage(message)
-                return@launch
-            }
-
-            homeImportToken.incrementAndGet()
-            homeImportJob?.cancel()
-
-            var pathsToClean: List<String> = emptyList()
-            var committed = false
-            _uiState.update { state ->
-                if (pipelineSessionId.get() != sessionId) {
-                    committed = false
-                    pathsToClean = emptyList()
-                    state
-                } else {
-                    committed = true
-                    val closingHomeSheet = state.showQuickShareSheet || state.showConfigSheet
-                    val oldPendingPaths = if (closingHomeSheet) {
-                        state.pendingImportFiles.mapNotNull { it.cachedPath }
-                    } else {
-                        emptyList()
-                    }
-                    val oldPipelinePaths = state.pipelineStagedFiles.mapNotNull { it.cachedPath }
-                    pathsToClean = oldPipelinePaths + oldPendingPaths + rejected.mapNotNull { it.cachedPath }
-                    state.copy(
-                        isImporting = false,
-                        showQuickShareSheet = false,
-                        showConfigSheet = false,
-                        pendingImportFiles = if (closingHomeSheet) emptyList() else state.pendingImportFiles,
-                        activePipelineForRun = pipeline,
-                        pipelineStagedFiles = accepted,
-                        showPipelineBuilder = false,
-                        editingPipeline = null,
-                        isForkingPipeline = false
-                    )
-                }
-            }
-            if (!committed) {
-                deleteUnreferencedStaged(accepted.mapNotNull { it.cachedPath } + rejected.mapNotNull { it.cachedPath })
-            } else if (pathsToClean.isNotEmpty()) {
-                deleteUnreferencedStaged(pathsToClean)
-            }
-        }
-    }
-
-    fun renameCompletedTask(task: ConversionTask, newBaseName: String) {
-        val uriString = task.outputUriString ?: return
-        viewModelScope.launch {
-            runCatching {
-                mediaStoreOutputWriter.renameSavedOutput(
-                    uriString = uriString,
-                    newBaseName = newBaseName,
-                    displayPath = task.outputDisplayPath,
-                    targetFormat = task.targetFormat
-                )
-            }.onSuccess { renamed ->
-                val cleanBase = renamed.finalFileName.let { name ->
-                    val lower = name.lowercase(Locale.ROOT)
-                    when {
-                        lower.endsWith(".tar.gz") -> name.dropLast(7)
-                        lower.endsWith(".tar.bz2") -> name.dropLast(8)
-                        lower.endsWith(".tar.xz") -> name.dropLast(7)
-                        else -> name.substringBeforeLast('.')
-                    }
-                }
-                taskRepository.update(task.id) {
-                    it.copy(
-                        outputDisplayPath = renamed.displayPath,
-                        outputUriString = renamed.contentUriString,
-                        outputBaseName = cleanBase
-                    )
-                }
-                val isMostRecentCompleted = taskRepository.tasks.value
-                    .firstOrNull { it.status == TaskStatus.COMPLETED }?.id == task.id
-                if (isMostRecentCompleted) {
-                    com.omniformat.app.system.OmniQuickWidgetProvider.recordLatestTaskSummary(
-                        appContext,
-                        "✓ ${renamed.finalFileName}"
-                    )
-                }
-                _uiState.update {
-                    it.copy(bannerEvent = newBanner(strings().bannerRenamed(renamed.finalFileName)))
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    val s = strings()
-                    it.copy(bannerEvent = newBanner(s.bannerRenameFailed(err.message ?: s.unknownErrorLabel)))
-                }
-            }
-        }
-    }
-
-    fun clearHistoryRecords() {
-        if (_uiState.value.recentTasks.isEmpty()) return
-        viewModelScope.launch {
-            val failedPaths = taskRepository.tasks.value
-                .filter { it.status == TaskStatus.FAILED }
-                .flatMap { t -> t.sourcePaths + listOfNotNull(t.pdfSignImagePath.takeIf { it.isNotBlank() }) }
-            taskRepository.clearFinished()
-            if (failedPaths.isNotEmpty()) {
-                deleteUnreferencedStaged(failedPaths)
-            }
-            com.omniformat.app.system.OmniQuickWidgetProvider.clearLatestTaskSummary(appContext)
-            _uiState.update {
-                it.copy(bannerEvent = newBanner(strings().bannerHistoryCleared))
-            }
-        }
-    }
-
-    fun deleteHistoryTasks(ids: Set<String>) {
-        if (ids.isEmpty()) return
-        viewModelScope.launch {
-            val failedPaths = taskRepository.tasks.value
-                .filter { it.status == TaskStatus.FAILED && it.id in ids }
-                .flatMap { t -> t.sourcePaths + listOfNotNull(t.pdfSignImagePath.takeIf { it.isNotBlank() }) }
-            taskRepository.deleteFinishedByIds(ids)
-            if (failedPaths.isNotEmpty()) {
-                deleteUnreferencedStaged(failedPaths)
-            }
-            val remaining = taskRepository.tasks.value.any { !it.status.isActive }
-            if (!remaining) {
-                com.omniformat.app.system.OmniQuickWidgetProvider.clearLatestTaskSummary(appContext)
-            }
-        }
-    }
+    // ---- History, handoffs & inspection delegation ----
+    fun cancelActiveTask(task: ConversionTask) = historyTaskController.cancelActiveTask(task)
+    fun deleteHistoryTask(taskId: String) = historyTaskController.deleteHistoryTask(taskId)
+    fun retryFailedTask(task: ConversionTask) = historyTaskController.retryFailedTask(task)
+    fun continueTaskToGeneralConvert(task: ConversionTask) = historyTaskController.continueTaskToGeneralConvert(task)
+    fun continueTaskToWorkspace(task: ConversionTask, toolId: ToolWorkspaceId) =
+        historyTaskController.continueTaskToWorkspace(task, toolId)
+    fun continueTaskToPipeline(task: ConversionTask, pipeline: ConversionPipeline) =
+        historyTaskController.continueTaskToPipeline(task, pipeline)
+    fun renameCompletedTask(task: ConversionTask, newBaseName: String) =
+        historyTaskController.renameCompletedTask(task, newBaseName)
+    fun clearHistoryRecords() = historyTaskController.clearHistoryRecords()
+    fun deleteHistoryTasks(ids: Set<String>) = historyTaskController.deleteHistoryTasks(ids)
+    fun inspectTaskFile(task: ConversionTask) = historyTaskController.inspectTaskFile(task)
+    fun dismissFileInspection() = historyTaskController.dismissFileInspection()
 
     private fun HomeUiState.resetToolWorkspace(
         toolId: ToolWorkspaceId? = null,
@@ -1813,20 +1149,18 @@ class HomeViewModel @Inject constructor(
         toolArchivePassword = "",
         toolSelectedQuality = QualityPreset.RECOMMENDED,
         toolImageEditOptions = if (toolId == ToolWorkspaceId.WORKFLOW_STRIP_EXIF) {
-            com.omniformat.app.domain.model.ImageEditOptions(stripExif = true)
+            ImageEditOptions(stripExif = true)
         } else {
-            com.omniformat.app.domain.model.ImageEditOptions()
+            ImageEditOptions()
         },
-        toolStitchOrientation = com.omniformat.app.domain.model.StitchOrientation.VERTICAL,
+        toolStitchOrientation = StitchOrientation.VERTICAL,
         toolPdfPageCount = null,
         toolPdfSplitByChunks = false,
         toolPdfSplitRange = "",
         toolPdfSplitChunkSize = 1,
         toolPdfPagePlan = emptyList(),
         toolPdfUnlockMode = false,
-        toolPdfWatermarkOptions = com.omniformat.app.domain.model.PdfWatermarkOptions(
-            text = strings().track1.pdfWatermarkDefaultText
-        ),
+        toolPdfWatermarkOptions = PdfWatermarkOptions(text = strings().track1.pdfWatermarkDefaultText),
         toolVideoTargetHeight = 720,
         toolVideoTargetSizeMb = 0f,
         toolVideoSubtitleBurnIn = false,
@@ -1842,21 +1176,21 @@ class HomeViewModel @Inject constructor(
         toolAudioFadeOutSec = 0f,
         toolAudioNormalizeLoudness = false,
         toolAudioDenoise = false,
-        toolVideoRotation = com.omniformat.app.domain.model.VideoRotationOption.NONE,
-        toolVideoCropAspect = com.omniformat.app.domain.model.VideoCropAspect.NONE,
-        toolPdfPageNumberFormat = com.omniformat.app.domain.model.PdfPageNumberFormat.PAGE_OF_TOTAL,
-        toolPdfPageNumberPosition = com.omniformat.app.domain.model.PdfPageNumberPosition.BOTTOM_CENTER,
+        toolVideoRotation = VideoRotationOption.NONE,
+        toolVideoCropAspect = VideoCropAspect.NONE,
+        toolPdfPageNumberFormat = PdfPageNumberFormat.PAGE_OF_TOTAL,
+        toolPdfPageNumberPosition = PdfPageNumberPosition.BOTTOM_CENTER,
         toolPdfPageNumberFontSize = 11f,
         toolPdfPageNumberMarginPt = 24f,
         toolPdfPageNumberSkipFirst = false,
-        toolImageGridMode = com.omniformat.app.domain.model.ImageGridMode.GRID_3X3,
+        toolImageGridMode = ImageGridMode.GRID_3X3,
         toolEnableScannedPdfOcr = false,
-        toolOcrScript = com.omniformat.app.domain.model.OcrScript.CHINESE,
-        toolScanEnhanceMode = com.omniformat.app.domain.model.ScanEnhanceMode.BW_DOCUMENT,
+        toolOcrScript = OcrScript.CHINESE,
+        toolScanEnhanceMode = ScanEnhanceMode.BW_DOCUMENT,
         toolScanContrastBoost = 1.0f,
-        toolScanPerspectiveQuad = com.omniformat.app.domain.model.PerspectiveQuad.FULL,
-        toolA4LayoutMode = com.omniformat.app.domain.model.A4LayoutMode.INVOICE_2UP,
-        toolA4MarginPreset = com.omniformat.app.domain.model.A4MarginPreset.STANDARD,
+        toolScanPerspectiveQuad = PerspectiveQuad.FULL,
+        toolA4LayoutMode = A4LayoutMode.INVOICE_2UP,
+        toolA4MarginPreset = A4MarginPreset.STANDARD,
         toolA4ShowCutLines = true,
         toolA4WatermarkText = "",
         toolPdfSignImagePath = if (toolId == ToolWorkspaceId.WORKFLOW_PDF_SIGN) {
@@ -1865,13 +1199,13 @@ class HomeViewModel @Inject constructor(
             ""
         },
         toolPdfSignPageIndex = 0,
-        toolPdfSignPageScope = com.omniformat.app.domain.model.PdfSignPageScope.CURRENT_PAGE,
-        toolPdfSignDateFormat = com.omniformat.app.domain.model.PdfSignDateFormat.NONE,
+        toolPdfSignPageScope = PdfSignPageScope.CURRENT_PAGE,
+        toolPdfSignDateFormat = PdfSignDateFormat.NONE,
         toolPdfSignCenterXRatio = 0.72f,
         toolPdfSignCenterYRatio = 0.82f,
         toolPdfSignWidthRatio = 0.28f,
-        toolRedactionStyle = com.omniformat.app.domain.model.RedactionStyle.MOSAIC,
-        toolRedactionToolMode = com.omniformat.app.domain.model.RedactionToolMode.RECTANGLE,
+        toolRedactionStyle = RedactionStyle.MOSAIC,
+        toolRedactionToolMode = RedactionToolMode.RECTANGLE,
         toolRedactionBrushWidth = 0.050f,
         toolRedactionOps = emptyList(),
         toolRedactionPageIndex = 0,
@@ -1894,7 +1228,7 @@ class HomeViewModel @Inject constructor(
             listOfNotNull(_uiState.value.toolPdfSignImagePath.takeIf { it.isNotBlank() })
         val targets = spec.resolveTargets(emptyList())
         val defaultTarget = spec.defaultTarget?.takeIf { t -> t in targets } ?: targets.firstOrNull()
-        _uiState.update {
+        updateAndSyncSavedState {
             it.resetToolWorkspace(toolId = toolId, targets = targets, defaultTarget = defaultTarget)
                 .copy(selectedTab = OmniTab.TOOLS)
         }
@@ -1920,7 +1254,7 @@ class HomeViewModel @Inject constructor(
         } else {
             false
         }
-        _uiState.update { state ->
+        updateAndSyncSavedState { state ->
             state.resetToolWorkspace(
                 toolId = recipe.toolId,
                 targets = targets,
@@ -1949,7 +1283,7 @@ class HomeViewModel @Inject constructor(
                 toolPdfSignPageScope = recipe.pdfSignPageScope,
                 toolPdfSignDateFormat = recipe.pdfSignDateFormat,
                 toolPdfSignWidthRatio = recipe.pdfSignWidthRatio,
-                toolPdfWatermarkOptions = com.omniformat.app.domain.model.PdfWatermarkOptions(
+                toolPdfWatermarkOptions = PdfWatermarkOptions(
                     text = recipe.pdfWatermarkText.ifBlank { wmDefault },
                     opacity = recipe.pdfWatermarkOpacity,
                     angleDegrees = recipe.pdfWatermarkAngle,
@@ -2060,9 +1394,7 @@ class HomeViewModel @Inject constructor(
             withContext(Dispatchers.IO) {
                 OmniShortcutManager.disableRecipeShortcut(appContext, recipeId, deletedMsg)
             }
-            _uiState.update {
-                it.copy(bannerEvent = newBanner(deletedMsg))
-            }
+            _uiState.update { it.copy(bannerEvent = newBanner(deletedMsg)) }
         }
     }
 
@@ -2072,12 +1404,12 @@ class HomeViewModel @Inject constructor(
         val dropped = _uiState.value.toolStagedFiles.mapNotNull { it.cachedPath } +
             listOfNotNull(_uiState.value.toolPdfSignImagePath.takeIf { it.isNotBlank() })
         WorkspaceThumbnailCache.evict(dropped)
-        com.omniformat.app.ui.components.RouteBPreviewCache.clear()
-        com.omniformat.app.ui.components.RouteCPreviewCache.clear()
+        RouteBPreviewCache.clear()
+        RouteCPreviewCache.clear()
         archiveProbeJob?.cancel()
         archivePreviewJob?.cancel()
         metadataInspectJob?.cancel()
-        _uiState.update { it.resetToolWorkspace() }
+        updateAndSyncSavedState { it.resetToolWorkspace() }
         deleteUnreferencedStaged(dropped)
     }
 
@@ -2125,8 +1457,8 @@ class HomeViewModel @Inject constructor(
 
     private suspend fun mergeToolStagedBatch(
         sessionId: Long,
-        spec: com.omniformat.app.domain.model.ToolWorkspaceSpec,
-        result: com.omniformat.app.data.io.ImportBatchResult,
+        spec: ToolWorkspaceSpec,
+        result: ImportBatchResult,
         allowAnyForArchivePack: Boolean
     ) {
         if (workspaceSessionId.get() != sessionId) {
@@ -2175,14 +1507,14 @@ class HomeViewModel @Inject constructor(
                 _uiState.value.toolStagedFiles.firstOrNull() ?: accepted.first()
             }
             probeSource.cachedPath?.let { path ->
-                runCatching { pdfToolbox.probePageCount(java.io.File(path)) }.getOrNull()
+                runCatching { pdfToolbox.probePageCount(File(path)) }.getOrNull()
             }
         } else null
 
         val probedDurationMs = if (spec.id == ToolWorkspaceId.WORKFLOW_MEDIA_TRIM) {
             val probeSource = accepted.first()
             probeSource.cachedPath?.let { path ->
-                runCatching { videoToolbox.probeMediaDurationMs(java.io.File(path)) }.getOrNull()
+                runCatching { videoToolbox.probeMediaDurationMs(File(path)) }.getOrNull()
             }
         } else null
 
@@ -2196,10 +1528,10 @@ class HomeViewModel @Inject constructor(
         var rejectedIncompatible = false
         var discardedSession = false
 
-        _uiState.update { state ->
+        updateAndSyncSavedState { state ->
             if (workspaceSessionId.get() != sessionId || state.activeToolWorkspace != spec.id) {
                 discardedSession = true
-                return@update state
+                return@updateAndSyncSavedState state
             }
             val combined = if (spec.isPdfOrganizeWorkspace ||
                 spec.isMediaTrimWorkspace ||
@@ -2216,7 +1548,7 @@ class HomeViewModel @Inject constructor(
             )
             if (newTargets.isEmpty()) {
                 rejectedIncompatible = true
-                return@update state.copy(
+                return@updateAndSyncSavedState state.copy(
                     cacheSizeText = cacheText,
                     bannerEvent = newBanner(strings().bannerIncompatibleBatch)
                 )
@@ -2229,9 +1561,7 @@ class HomeViewModel @Inject constructor(
                     ?: newTargets.firstOrNull()
             }
             val nextPagePlan = if (spec.isPdfOrganizeWorkspace && probedPages != null && probedPages > 0) {
-                List(probedPages) { idx ->
-                    com.omniformat.app.domain.model.PdfPagePlanItem(originalPageIndex = idx, rotationDegrees = 0)
-                }
+                List(probedPages) { idx -> PdfPagePlanItem(originalPageIndex = idx, rotationDegrees = 0) }
             } else {
                 state.toolPdfPagePlan
             }
@@ -2292,7 +1622,7 @@ class HomeViewModel @Inject constructor(
         val resetTrimMeta = toolId == ToolWorkspaceId.WORKFLOW_MEDIA_TRIM && remaining.isEmpty()
         val resetScanQuad = toolId == ToolWorkspaceId.WORKFLOW_DOC_SCAN_ENHANCE &&
             (remaining.isEmpty() || state.toolStagedFiles.firstOrNull()?.id == fileId)
-        _uiState.update {
+        updateAndSyncSavedState {
             it.copy(
                 toolStagedFiles = remaining,
                 toolAvailableTargets = newTargets,
@@ -2303,11 +1633,7 @@ class HomeViewModel @Inject constructor(
                 toolMediaDurationMs = if (resetTrimMeta) 0L else it.toolMediaDurationMs,
                 toolMediaTrimStartMs = if (resetTrimMeta) 0L else it.toolMediaTrimStartMs,
                 toolMediaTrimEndMs = if (resetTrimMeta) 0L else it.toolMediaTrimEndMs,
-                toolScanPerspectiveQuad = if (resetScanQuad) {
-                    com.omniformat.app.domain.model.PerspectiveQuad.FULL
-                } else {
-                    it.toolScanPerspectiveQuad
-                },
+                toolScanPerspectiveQuad = if (resetScanQuad) PerspectiveQuad.FULL else it.toolScanPerspectiveQuad,
                 toolRedactionOps = if (toolId == ToolWorkspaceId.WORKFLOW_PRIVACY_REDACT) emptyList() else it.toolRedactionOps,
                 toolRedactionPageIndex = if (toolId == ToolWorkspaceId.WORKFLOW_PRIVACY_REDACT) 0 else it.toolRedactionPageIndex,
                 toolPrivacyReports = if (toolId == ToolWorkspaceId.WORKFLOW_STRIP_EXIF) it.toolPrivacyReports.filterNot { r -> r.fileId == fileId } else it.toolPrivacyReports,
@@ -2326,9 +1652,9 @@ class HomeViewModel @Inject constructor(
             val nextFirst = remaining.first()
             nextFirst.cachedPath?.let { path ->
                 viewModelScope.launch {
-                    val pages = runCatching { pdfToolbox.probePageCount(java.io.File(path)) }.getOrNull()
+                    val pages = runCatching { pdfToolbox.probePageCount(File(path)) }.getOrNull()
                     if (pages != null && workspaceSessionId.get() == sessionId) {
-                        _uiState.update { st ->
+                        updateAndSyncSavedState { st ->
                             if (st.toolStagedFiles.firstOrNull()?.id == nextFirst.id) {
                                 st.copy(toolPdfPageCount = pages, toolPdfSplitRange = "1-$pages")
                             } else st
@@ -2350,7 +1676,7 @@ class HomeViewModel @Inject constructor(
             it.copy(
                 toolStagedFiles = mutable,
                 toolScanPerspectiveQuad = if (firstChanged && it.activeToolWorkspace == ToolWorkspaceId.WORKFLOW_DOC_SCAN_ENHANCE) {
-                    com.omniformat.app.domain.model.PerspectiveQuad.FULL
+                    PerspectiveQuad.FULL
                 } else {
                     it.toolScanPerspectiveQuad
                 }
@@ -2365,7 +1691,7 @@ class HomeViewModel @Inject constructor(
         WorkspaceThumbnailCache.evict(dropped)
         val spec = toolId.spec()
         val resetTargets = spec.resolveTargets(emptyList())
-        _uiState.update {
+        updateAndSyncSavedState {
             it.copy(
                 toolStagedFiles = emptyList(),
                 toolAvailableTargets = resetTargets,
@@ -2376,7 +1702,7 @@ class HomeViewModel @Inject constructor(
                 toolMediaDurationMs = 0L,
                 toolMediaTrimStartMs = 0L,
                 toolMediaTrimEndMs = 0L,
-                toolScanPerspectiveQuad = com.omniformat.app.domain.model.PerspectiveQuad.FULL,
+                toolScanPerspectiveQuad = PerspectiveQuad.FULL,
                 toolRedactionOps = emptyList(),
                 toolRedactionPageIndex = 0,
                 toolPrivacyReports = emptyList(),
@@ -2429,131 +1755,49 @@ class HomeViewModel @Inject constructor(
             val total = state.toolPdfPageCount ?: return@update state
             if (total <= 0) return@update state
             state.copy(
-                toolPdfPagePlan = List(total) { idx ->
-                    com.omniformat.app.domain.model.PdfPagePlanItem(originalPageIndex = idx, rotationDegrees = 0)
-                }
+                toolPdfPagePlan = List(total) { idx -> PdfPagePlanItem(originalPageIndex = idx, rotationDegrees = 0) }
             )
         }
     }
 
-    fun selectToolPdfUnlockMode(unlock: Boolean) {
-        _uiState.update { it.copy(toolPdfUnlockMode = unlock) }
-    }
+    fun selectToolPdfUnlockMode(unlock: Boolean) = _uiState.update { it.copy(toolPdfUnlockMode = unlock) }
 
-    fun updateToolPdfWatermarkOptions(
-        transform: (com.omniformat.app.domain.model.PdfWatermarkOptions) -> com.omniformat.app.domain.model.PdfWatermarkOptions
-    ) {
+    fun updateToolPdfWatermarkOptions(transform: (PdfWatermarkOptions) -> PdfWatermarkOptions) =
         _uiState.update { it.copy(toolPdfWatermarkOptions = transform(it.toolPdfWatermarkOptions)) }
-    }
 
     fun updateToolMediaTrimRange(startMs: Long, endMs: Long) {
         _uiState.update { state ->
-            val maxDur = if (state.toolMediaDurationMs > 0L) {
-                state.toolMediaDurationMs.coerceAtLeast(1000L)
-            } else {
-                86_400_000L // Unknown duration: allow manual entry up to 24 hours
-            }
+            val maxDur = if (state.toolMediaDurationMs > 0L) state.toolMediaDurationMs.coerceAtLeast(1000L) else 86_400_000L
             val safeStart = startMs.coerceIn(0L, (maxDur - 100L).coerceAtLeast(0L))
             val safeEnd = endMs.coerceIn(safeStart + 100L, maxDur)
             state.copy(toolMediaTrimStartMs = safeStart, toolMediaTrimEndMs = safeEnd)
         }
     }
 
-    fun selectToolMediaTrimAccurate(accurate: Boolean) {
-        _uiState.update { it.copy(toolMediaTrimAccurate = accurate) }
-    }
-
-    fun updateToolAnimatedFps(fps: Int) {
-        _uiState.update { it.copy(toolAnimatedFps = fps.coerceIn(5, 24)) }
-    }
-
-    fun updateToolAnimatedMaxWidth(width: Int) {
-        _uiState.update { it.copy(toolAnimatedMaxWidth = width.coerceIn(240, 1080)) }
-    }
-
-    fun updateToolMediaSpeed(speed: Float) {
-        _uiState.update { it.copy(toolMediaSpeed = speed.coerceIn(0.5f, 2.0f)) }
-    }
-
-    fun updateToolMediaVolumePercent(percent: Int) {
-        _uiState.update { it.copy(toolMediaVolumePercent = percent.coerceIn(0, 200)) }
-    }
-
-    fun updateToolAudioFadeInSec(sec: Float) {
-        _uiState.update { it.copy(toolAudioFadeInSec = sec.coerceIn(0f, 5f)) }
-    }
-
-    fun updateToolAudioFadeOutSec(sec: Float) {
-        _uiState.update { it.copy(toolAudioFadeOutSec = sec.coerceIn(0f, 5f)) }
-    }
-
-    fun toggleToolAudioNormalizeLoudness(enabled: Boolean) {
-        _uiState.update { it.copy(toolAudioNormalizeLoudness = enabled) }
-    }
-
-    fun toggleToolAudioDenoise(enabled: Boolean) {
-        _uiState.update { it.copy(toolAudioDenoise = enabled) }
-    }
-
-    fun selectToolVideoRotation(rotation: com.omniformat.app.domain.model.VideoRotationOption) {
-        _uiState.update { it.copy(toolVideoRotation = rotation) }
-    }
-
-    fun selectToolVideoCropAspect(aspect: com.omniformat.app.domain.model.VideoCropAspect) {
-        _uiState.update { it.copy(toolVideoCropAspect = aspect) }
-    }
-
-    fun selectToolPdfPageNumberFormat(format: com.omniformat.app.domain.model.PdfPageNumberFormat) {
-        _uiState.update { it.copy(toolPdfPageNumberFormat = format) }
-    }
-
-    fun selectToolPdfPageNumberPosition(position: com.omniformat.app.domain.model.PdfPageNumberPosition) {
-        _uiState.update { it.copy(toolPdfPageNumberPosition = position) }
-    }
-
-    fun updateToolPdfPageNumberFontSize(pt: Float) {
-        _uiState.update { it.copy(toolPdfPageNumberFontSize = pt.coerceIn(8f, 20f)) }
-    }
-
-    fun updateToolPdfPageNumberMarginPt(pt: Float) {
-        _uiState.update { it.copy(toolPdfPageNumberMarginPt = pt.coerceIn(12f, 48f)) }
-    }
-
-    fun toggleToolPdfPageNumberSkipFirst(skip: Boolean) {
-        _uiState.update { it.copy(toolPdfPageNumberSkipFirst = skip) }
-    }
-
-    fun selectToolImageGridMode(mode: com.omniformat.app.domain.model.ImageGridMode) {
-        _uiState.update { it.copy(toolImageGridMode = mode) }
-    }
-
-    fun selectToolScanEnhanceMode(mode: com.omniformat.app.domain.model.ScanEnhanceMode) {
-        _uiState.update { it.copy(toolScanEnhanceMode = mode) }
-    }
-
-    fun updateToolScanContrastBoost(boost: Float) {
-        _uiState.update { it.copy(toolScanContrastBoost = boost.coerceIn(0.65f, 1.45f)) }
-    }
-
-    fun updateToolScanPerspectiveQuad(quad: com.omniformat.app.domain.model.PerspectiveQuad) {
-        _uiState.update { it.copy(toolScanPerspectiveQuad = quad) }
-    }
-
-    fun selectToolA4LayoutMode(mode: com.omniformat.app.domain.model.A4LayoutMode) {
-        _uiState.update { it.copy(toolA4LayoutMode = mode) }
-    }
-
-    fun selectToolA4MarginPreset(preset: com.omniformat.app.domain.model.A4MarginPreset) {
-        _uiState.update { it.copy(toolA4MarginPreset = preset) }
-    }
-
-    fun toggleToolA4ShowCutLines(show: Boolean) {
-        _uiState.update { it.copy(toolA4ShowCutLines = show) }
-    }
-
-    fun updateToolA4WatermarkText(text: String) {
-        _uiState.update { it.copy(toolA4WatermarkText = text.take(48)) }
-    }
+    fun selectToolMediaTrimAccurate(accurate: Boolean) = _uiState.update { it.copy(toolMediaTrimAccurate = accurate) }
+    fun updateToolAnimatedFps(fps: Int) = _uiState.update { it.copy(toolAnimatedFps = fps.coerceIn(5, 24)) }
+    fun updateToolAnimatedMaxWidth(width: Int) = _uiState.update { it.copy(toolAnimatedMaxWidth = width.coerceIn(240, 1080)) }
+    fun updateToolMediaSpeed(speed: Float) = _uiState.update { it.copy(toolMediaSpeed = speed.coerceIn(0.5f, 2.0f)) }
+    fun updateToolMediaVolumePercent(percent: Int) = _uiState.update { it.copy(toolMediaVolumePercent = percent.coerceIn(0, 200)) }
+    fun updateToolAudioFadeInSec(sec: Float) = _uiState.update { it.copy(toolAudioFadeInSec = sec.coerceIn(0f, 5f)) }
+    fun updateToolAudioFadeOutSec(sec: Float) = _uiState.update { it.copy(toolAudioFadeOutSec = sec.coerceIn(0f, 5f)) }
+    fun toggleToolAudioNormalizeLoudness(enabled: Boolean) = _uiState.update { it.copy(toolAudioNormalizeLoudness = enabled) }
+    fun toggleToolAudioDenoise(enabled: Boolean) = _uiState.update { it.copy(toolAudioDenoise = enabled) }
+    fun selectToolVideoRotation(rotation: VideoRotationOption) = _uiState.update { it.copy(toolVideoRotation = rotation) }
+    fun selectToolVideoCropAspect(aspect: VideoCropAspect) = _uiState.update { it.copy(toolVideoCropAspect = aspect) }
+    fun selectToolPdfPageNumberFormat(format: PdfPageNumberFormat) = updateAndSyncSavedState { it.copy(toolPdfPageNumberFormat = format) }
+    fun selectToolPdfPageNumberPosition(position: PdfPageNumberPosition) = updateAndSyncSavedState { it.copy(toolPdfPageNumberPosition = position) }
+    fun updateToolPdfPageNumberFontSize(pt: Float) = _uiState.update { it.copy(toolPdfPageNumberFontSize = pt.coerceIn(8f, 20f)) }
+    fun updateToolPdfPageNumberMarginPt(pt: Float) = _uiState.update { it.copy(toolPdfPageNumberMarginPt = pt.coerceIn(12f, 48f)) }
+    fun toggleToolPdfPageNumberSkipFirst(skip: Boolean) = updateAndSyncSavedState { it.copy(toolPdfPageNumberSkipFirst = skip) }
+    fun selectToolImageGridMode(mode: ImageGridMode) = updateAndSyncSavedState { it.copy(toolImageGridMode = mode) }
+    fun selectToolScanEnhanceMode(mode: ScanEnhanceMode) = updateAndSyncSavedState { it.copy(toolScanEnhanceMode = mode) }
+    fun updateToolScanContrastBoost(boost: Float) = _uiState.update { it.copy(toolScanContrastBoost = boost.coerceIn(0.65f, 1.45f)) }
+    fun updateToolScanPerspectiveQuad(quad: PerspectiveQuad) = _uiState.update { it.copy(toolScanPerspectiveQuad = quad) }
+    fun selectToolA4LayoutMode(mode: A4LayoutMode) = updateAndSyncSavedState { it.copy(toolA4LayoutMode = mode) }
+    fun selectToolA4MarginPreset(preset: A4MarginPreset) = _uiState.update { it.copy(toolA4MarginPreset = preset) }
+    fun toggleToolA4ShowCutLines(show: Boolean) = _uiState.update { it.copy(toolA4ShowCutLines = show) }
+    fun updateToolA4WatermarkText(text: String) = _uiState.update { it.copy(toolA4WatermarkText = text.take(48)) }
 
     fun updateToolPdfSignPageIndex(index: Int) {
         _uiState.update { state ->
@@ -2562,13 +1806,8 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun selectToolPdfSignScope(scope: com.omniformat.app.domain.model.PdfSignPageScope) {
-        _uiState.update { it.copy(toolPdfSignPageScope = scope) }
-    }
-
-    fun selectToolPdfSignDateFormat(format: com.omniformat.app.domain.model.PdfSignDateFormat) {
-        _uiState.update { it.copy(toolPdfSignDateFormat = format) }
-    }
+    fun selectToolPdfSignScope(scope: PdfSignPageScope) = _uiState.update { it.copy(toolPdfSignPageScope = scope) }
+    fun selectToolPdfSignDateFormat(format: PdfSignDateFormat) = _uiState.update { it.copy(toolPdfSignDateFormat = format) }
 
     fun updateToolPdfSignPlacement(centerXRatio: Float, centerYRatio: Float) {
         _uiState.update {
@@ -2579,15 +1818,14 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun updateToolPdfSignWidthRatio(widthRatio: Float) {
+    fun updateToolPdfSignWidthRatio(widthRatio: Float) =
         _uiState.update { it.copy(toolPdfSignWidthRatio = widthRatio.coerceIn(0.10f, 0.65f)) }
-    }
 
     fun setToolPdfSignImagePath(path: String) {
         if (path.isBlank()) return
         val sessionId = workspaceSessionId.get()
         viewModelScope.launch {
-            val savedItem = savedSignatureRepository.saveSignatureFromFile(java.io.File(path))
+            val savedItem = savedSignatureRepository.saveSignatureFromFile(File(path))
             val finalPath = savedItem?.path ?: path
             if (savedItem != null && finalPath != path) {
                 deleteUnreferencedStaged(listOf(path))
@@ -2602,7 +1840,7 @@ class HomeViewModel @Inject constructor(
     }
 
     fun selectSavedSignature(path: String) {
-        if (path.isBlank() || !java.io.File(path).exists()) return
+        if (path.isBlank() || !File(path).exists()) return
         val oldPath = _uiState.value.toolPdfSignImagePath
         _uiState.update { it.copy(toolPdfSignImagePath = path) }
         if (oldPath.isNotBlank() && oldPath != path) {
@@ -2621,17 +1859,10 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun selectToolRedactionStyle(style: com.omniformat.app.domain.model.RedactionStyle) {
-        _uiState.update { it.copy(toolRedactionStyle = style) }
-    }
-
-    fun selectToolRedactionToolMode(mode: com.omniformat.app.domain.model.RedactionToolMode) {
-        _uiState.update { it.copy(toolRedactionToolMode = mode) }
-    }
-
-    fun selectToolRedactionBrushWidth(widthRatio: Float) {
+    fun selectToolRedactionStyle(style: RedactionStyle) = _uiState.update { it.copy(toolRedactionStyle = style) }
+    fun selectToolRedactionToolMode(mode: RedactionToolMode) = _uiState.update { it.copy(toolRedactionToolMode = mode) }
+    fun selectToolRedactionBrushWidth(widthRatio: Float) =
         _uiState.update { it.copy(toolRedactionBrushWidth = widthRatio.coerceIn(0.015f, 0.14f)) }
-    }
 
     fun updateToolRedactionPageIndex(index: Int) {
         _uiState.update { state ->
@@ -2640,22 +1871,18 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun addToolRedactionBox(box: com.omniformat.app.domain.model.RedactionBox) {
+    fun addToolRedactionBox(box: RedactionBox) {
         val clean = box.normalized()
         if (!clean.isMeaningful) return
         _uiState.update { state ->
-            state.copy(
-                toolRedactionOps = (state.toolRedactionOps + com.omniformat.app.domain.model.RedactionOp.BoxOp(clean)).takeLast(140)
-            )
+            state.copy(toolRedactionOps = (state.toolRedactionOps + RedactionOp.BoxOp(clean)).takeLast(140))
         }
     }
 
-    fun addToolRedactionStroke(stroke: com.omniformat.app.domain.model.RedactionStroke) {
+    fun addToolRedactionStroke(stroke: RedactionStroke) {
         if (!stroke.isMeaningful) return
         _uiState.update { state ->
-            state.copy(
-                toolRedactionOps = (state.toolRedactionOps + com.omniformat.app.domain.model.RedactionOp.StrokeOp(stroke)).takeLast(140)
-            )
+            state.copy(toolRedactionOps = (state.toolRedactionOps + RedactionOp.StrokeOp(stroke)).takeLast(140))
         }
     }
 
@@ -2687,7 +1914,7 @@ class HomeViewModel @Inject constructor(
             val reports = files.take(12).mapNotNull { item ->
                 val p = item.cachedPath ?: return@mapNotNull null
                 privacySecurityEngine.inspectMetadata(
-                    sourceFile = java.io.File(p),
+                    sourceFile = File(p),
                     sourceFormat = item.format,
                     fileId = item.id,
                     fileName = item.displayName
@@ -2712,9 +1939,7 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun clearAllToolArchiveEntries() {
-        _uiState.update { it.copy(toolArchiveSelectedPaths = emptySet()) }
-    }
+    fun clearAllToolArchiveEntries() = _uiState.update { it.copy(toolArchiveSelectedPaths = emptySet()) }
 
     fun refreshToolArchiveEntries() {
         val state = _uiState.value
@@ -2732,7 +1957,7 @@ class HomeViewModel @Inject constructor(
             }
             val result = runCatching {
                 archiveConverter.listArchiveEntries(
-                    sourceFile = java.io.File(path),
+                    sourceFile = File(path),
                     sourceFormat = item.format,
                     sourceDisplayName = item.displayName,
                     password = password
@@ -2777,7 +2002,7 @@ class HomeViewModel @Inject constructor(
                 } else it
             }
             val preview = archiveConverter.readEntryPreview(
-                sourceFile = java.io.File(path),
+                sourceFile = File(path),
                 sourceFormat = item.format,
                 sourceDisplayName = item.displayName,
                 targetEntryPath = entryPath,
@@ -2793,11 +2018,6 @@ class HomeViewModel @Inject constructor(
         _uiState.update { it.copy(toolArchivePreview = null, toolArchivePreviewLoading = false) }
     }
 
-    /**
-     * Imports a user-chosen photo of a handwritten signature or red stamp, automatically strips
-     * the paper background into a crisp transparent PNG, saves it into the persistent library,
-     * and places it on the PDF preview.
-     */
     fun importSignaturePhoto(uri: Uri) {
         val sessionId = workspaceSessionId.get()
         viewModelScope.launch {
@@ -2812,7 +2032,7 @@ class HomeViewModel @Inject constructor(
                 }
                 val tempSigPath = withContext(Dispatchers.Default) {
                     val bmp = documentSuiteEngine.decodePreviewBitmap(
-                        java.io.File(rawPath),
+                        File(rawPath),
                         item.format,
                         maxSidePx = 1200
                     ) ?: return@withContext null
@@ -2822,8 +2042,8 @@ class HomeViewModel @Inject constructor(
                         bmp.recycle()
                     } ?: return@withContext null
                     try {
-                        val dir = java.io.File(appContext.cacheDir, "signatures").apply { mkdirs() }
-                        val out = java.io.File(dir, "sig_${UUID.randomUUID()}.png")
+                        val dir = File(appContext.cacheDir, "signatures").apply { mkdirs() }
+                        val out = File(dir, "sig_${UUID.randomUUID()}.png")
                         out.outputStream().buffered().use { os ->
                             cutout.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, os)
                         }
@@ -2851,21 +2071,16 @@ class HomeViewModel @Inject constructor(
     }
 
     fun selectToolTarget(format: FileFormat) {
-        _uiState.update { state ->
+        updateAndSyncSavedState { state ->
             if (state.activeToolWorkspace == ToolWorkspaceId.WORKFLOW_PDF_SPLIT) {
-                state.copy(
-                    toolSelectedTarget = format,
-                    toolPdfSplitByChunks = (format == FileFormat.ZIP)
-                )
+                state.copy(toolSelectedTarget = format, toolPdfSplitByChunks = (format == FileFormat.ZIP))
             } else {
                 state.copy(toolSelectedTarget = format)
             }
         }
     }
 
-    fun selectToolQuality(quality: QualityPreset) {
-        _uiState.update { it.copy(toolSelectedQuality = quality) }
-    }
+    fun selectToolQuality(quality: QualityPreset) = updateAndSyncSavedState { it.copy(toolSelectedQuality = quality) }
 
     fun startActiveConversion() {
         val state = _uiState.value
@@ -2888,7 +2103,7 @@ class HomeViewModel @Inject constructor(
         if (spec.isVideoSubtitleWorkspace && files.none { it.format.category == MediaCategory.VIDEO }) return
         if (spec.isPdfSignWorkspace) {
             val sigPath = state.toolPdfSignImagePath
-            if (sigPath.isBlank() || !java.io.File(sigPath).exists()) {
+            if (sigPath.isBlank() || !File(sigPath).exists()) {
                 _uiState.update { it.copy(bannerEvent = newBanner(strings().routeB.signMissingBanner)) }
                 return
             }
@@ -2905,31 +2120,15 @@ class HomeViewModel @Inject constructor(
             _uiState.update { it.copy(bannerEvent = newBanner(strings().routeC.archiveBrowserEmptySelectionBanner)) }
             return
         }
-
-        enqueueConversion(
-            files = files,
-            target = target,
-            quality = state.toolSelectedQuality,
-            fromToolWorkspace = true
-        )
+        enqueueConversion(files = files, target = target, quality = state.toolSelectedQuality, fromToolWorkspace = true)
     }
 
     fun startConversion() {
         val state = _uiState.value
         val files = state.pendingImportFiles
         if (files.isEmpty()) return
-        val target = if (state.extractArchiveSelected) {
-            files.first().format
-        } else {
-            state.selectedTargetFormat ?: return
-        }
-
-        enqueueConversion(
-            files = files,
-            target = target,
-            quality = state.selectedQuality,
-            fromToolWorkspace = false
-        )
+        val target = if (state.extractArchiveSelected) files.first().format else state.selectedTargetFormat ?: return
+        enqueueConversion(files = files, target = target, quality = state.selectedQuality, fromToolWorkspace = false)
     }
 
     private fun enqueueConversion(
@@ -2952,13 +2151,13 @@ class HomeViewModel @Inject constructor(
             target.category == MediaCategory.VIDEO
         val isVideoSubtitleExtract = activeTool == ToolWorkspaceId.WORKFLOW_VIDEO_SUBTITLE && !isVideoSubtitleMerge
         val videoAction = when {
-            isVideoSubtitleMerge -> com.omniformat.app.domain.model.VideoTaskAction.MERGE_SUBTITLE
-            activeTool == ToolWorkspaceId.WORKFLOW_VIDEO_MUTE -> com.omniformat.app.domain.model.VideoTaskAction.MUTE
-            activeTool == ToolWorkspaceId.WORKFLOW_VIDEO_COMPRESS -> com.omniformat.app.domain.model.VideoTaskAction.COMPRESS
-            activeTool == ToolWorkspaceId.WORKFLOW_VIDEO_FRAMES -> com.omniformat.app.domain.model.VideoTaskAction.EXTRACT_FRAMES
-            activeTool == ToolWorkspaceId.WORKFLOW_MEDIA_TRIM -> com.omniformat.app.domain.model.VideoTaskAction.TRIM_MEDIA
-            activeTool == ToolWorkspaceId.WORKFLOW_MEDIA_CONCAT -> com.omniformat.app.domain.model.VideoTaskAction.CONCAT_MEDIA
-            else -> com.omniformat.app.domain.model.VideoTaskAction.NONE
+            isVideoSubtitleMerge -> VideoTaskAction.MERGE_SUBTITLE
+            activeTool == ToolWorkspaceId.WORKFLOW_VIDEO_MUTE -> VideoTaskAction.MUTE
+            activeTool == ToolWorkspaceId.WORKFLOW_VIDEO_COMPRESS -> VideoTaskAction.COMPRESS
+            activeTool == ToolWorkspaceId.WORKFLOW_VIDEO_FRAMES -> VideoTaskAction.EXTRACT_FRAMES
+            activeTool == ToolWorkspaceId.WORKFLOW_MEDIA_TRIM -> VideoTaskAction.TRIM_MEDIA
+            activeTool == ToolWorkspaceId.WORKFLOW_MEDIA_CONCAT -> VideoTaskAction.CONCAT_MEDIA
+            else -> VideoTaskAction.NONE
         }
         val isMediaConcat = activeTool == ToolWorkspaceId.WORKFLOW_MEDIA_CONCAT && files.size >= 2
         val isPdfOrganize = activeTool == ToolWorkspaceId.WORKFLOW_PDF_ORGANIZE && files.isNotEmpty()
@@ -2972,40 +2171,22 @@ class HomeViewModel @Inject constructor(
         val isPdfSign = activeTool == ToolWorkspaceId.WORKFLOW_PDF_SIGN && files.isNotEmpty()
         val isPrivacyRedact = activeTool == ToolWorkspaceId.WORKFLOW_PRIVACY_REDACT && files.isNotEmpty()
         val isMetadataScrub = activeTool == ToolWorkspaceId.WORKFLOW_STRIP_EXIF && files.isNotEmpty()
-        val isStitchImage =
-            activeTool == ToolWorkspaceId.WORKFLOW_STITCH_IMAGE &&
-                files.isNotEmpty()
-        val isPdfMerge =
-            !isExtractArchive &&
-                !isScanEnhance &&
-                !isA4Layout &&
-                !isPdfSign &&
-                !isPrivacyRedact &&
-                !isMetadataScrub &&
-                (activeTool == ToolWorkspaceId.WORKFLOW_PDF_MERGE ||
-                    (files.size > 1 && target == FileFormat.PDF && files.all { it.format == FileFormat.PDF }))
+        val isStitchImage = activeTool == ToolWorkspaceId.WORKFLOW_STITCH_IMAGE && files.isNotEmpty()
+        val isPdfMerge = !isExtractArchive && !isScanEnhance && !isA4Layout && !isPdfSign && !isPrivacyRedact && !isMetadataScrub &&
+            (activeTool == ToolWorkspaceId.WORKFLOW_PDF_MERGE ||
+                (files.size > 1 && target == FileFormat.PDF && files.all { it.format == FileFormat.PDF }))
         val isPdfSplit = activeTool == ToolWorkspaceId.WORKFLOW_PDF_SPLIT && files.isNotEmpty()
         val isPdfLongImage = activeTool == ToolWorkspaceId.WORKFLOW_PDF_LONG_IMAGE && files.isNotEmpty()
         val isOcrWorkspace = activeTool == ToolWorkspaceId.WORKFLOW_OCR && files.isNotEmpty()
-        val isMultiImageToPdf =
-            !isExtractArchive &&
-                !isOcrWorkspace &&
-                !isScanEnhance &&
-                !isA4Layout &&
-                !isStitchImage &&
-                !isPdfMerge &&
-                files.size > 1 &&
-                target == FileFormat.PDF &&
-                files.all { it.format.category == MediaCategory.IMAGE }
+        val isMultiImageToPdf = !isExtractArchive && !isOcrWorkspace && !isScanEnhance && !isA4Layout && !isStitchImage && !isPdfMerge &&
+            files.size > 1 && target == FileFormat.PDF && files.all { it.format.category == MediaCategory.IMAGE }
         val hasFolderEntries = files.any { !it.relativePath.isNullOrBlank() }
-        val isArchivePack =
-            !isExtractArchive &&
-                !isLivePhotoExtract &&
-                videoAction != com.omniformat.app.domain.model.VideoTaskAction.EXTRACT_FRAMES &&
-                target.category == MediaCategory.ARCHIVE &&
-                (files.size > 1 || hasFolderEntries ||
-                    (activeTool == ToolWorkspaceId.CATEGORY_ARCHIVE &&
-                        files.firstOrNull()?.format?.category != MediaCategory.ARCHIVE))
+        val isArchivePack = !isExtractArchive && !isLivePhotoExtract &&
+            videoAction != VideoTaskAction.EXTRACT_FRAMES &&
+            target.category == MediaCategory.ARCHIVE &&
+            (files.size > 1 || hasFolderEntries ||
+                (activeTool == ToolWorkspaceId.CATEGORY_ARCHIVE &&
+                    files.firstOrNull()?.format?.category != MediaCategory.ARCHIVE))
 
         val archivePassword = if (fromToolWorkspace) state.toolArchivePassword else state.homeArchivePassword
         val scannedPdfOcr = if (fromToolWorkspace) state.toolEnableScannedPdfOcr else state.homeEnableScannedPdfOcr
@@ -3014,33 +2195,62 @@ class HomeViewModel @Inject constructor(
         val imageEditOptions = if (fromToolWorkspace) state.toolImageEditOptions else state.homeImageEditOptions
         val s = strings()
         val queuedLabel = s.taskQueued
+
+        fun baseTask(
+            sourceName: String,
+            sourceFormat: FileFormat,
+            targetFormat: FileFormat,
+            fileSizeText: String,
+            sourcePaths: List<String>,
+            outputBaseName: String,
+            sourceSizeBytes: Long = 0L
+        ) = ConversionTask(
+            id = UUID.randomUUID().toString(),
+            sourceName = sourceName,
+            sourceFormat = sourceFormat,
+            targetFormat = targetFormat,
+            quality = quality,
+            fileSizeText = fileSizeText,
+            sourceSizeBytes = sourceSizeBytes,
+            progress = 0f,
+            status = TaskStatus.QUEUED,
+            outputDisplayPath = "Download/$subfolder/...",
+            timestampText = queuedLabel,
+            jobId = jobId,
+            sourcePaths = sourcePaths,
+            outputBaseName = outputBaseName
+        )
+
+        fun resolveBatchBase(
+            file: ImportedFileItem,
+            targetFmt: FileFormat,
+            idx: Int,
+            totalCount: Int,
+            defaultBase: String
+        ): String = if (cleanCustomName.isNotBlank()) {
+            OutputNameTemplate.resolveBaseName(
+                templateOrCustomName = cleanCustomName,
+                originalDisplayName = file.displayName,
+                targetFormat = targetFmt,
+                indexOneBased = idx + 1,
+                totalCount = totalCount,
+                dateStamp = OutputNameTemplate.todayDateStamp()
+            )
+        } else {
+            defaultBase
+        }
+
+        val totalSize = files.sumOf { it.sizeBytes }
+        val firstBase = files.first().displayName.substringBeforeLast('.')
+        val batchDateStamp = OutputNameTemplate.todayDateStamp()
         val newTasks = when {
             isOcrWorkspace -> {
-                val totalSize = files.sumOf { it.sizeBytes }
-                val firstBase = files.first().displayName.substringBeforeLast('.')
-                val sourceLabel = if (files.size == 1) {
-                    files.first().displayName
-                } else {
-                    s.ocr.batchOcrSourceName(files.first().displayName, files.size)
-                }
+                val sourceLabel = if (files.size == 1) files.first().displayName
+                else s.ocr.batchOcrSourceName(files.first().displayName, files.size)
                 listOf(
-                    ConversionTask(
-                        id = UUID.randomUUID().toString(),
-                        sourceName = sourceLabel,
-                        sourceFormat = files.first().format,
-                        targetFormat = target,
-                        quality = quality,
-                        fileSizeText = UriCacheRepository.formatBytes(totalSize),
-                        progress = 0f,
-                        status = TaskStatus.QUEUED,
-                        outputDisplayPath = "Download/$subfolder/...",
-                        timestampText = queuedLabel,
-                        jobId = jobId,
-                        sourcePaths = files.mapNotNull { it.cachedPath },
-                        outputBaseName = cleanCustomName.ifBlank { "${firstBase}_ocr" },
-                        isOcrTask = true,
-                        ocrScript = ocrScript
-                    )
+                    baseTask(sourceLabel, files.first().format, target, UriCacheRepository.formatBytes(totalSize),
+                        files.mapNotNull { it.cachedPath }, cleanCustomName.ifBlank { "${firstBase}_ocr" })
+                        .copy(isOcrTask = true, ocrScript = ocrScript)
                 )
             }
 
@@ -3048,610 +2258,216 @@ class HomeViewModel @Inject constructor(
                 val videoItem = files.first { it.format.category == MediaCategory.VIDEO }
                 val subItem = files.first { it.format.category == MediaCategory.SUBTITLE }
                 val videoBase = videoItem.displayName.substringBeforeLast('.')
-                val totalSize = videoItem.sizeBytes + subItem.sizeBytes
                 listOf(
-                    ConversionTask(
-                        id = UUID.randomUUID().toString(),
-                        sourceName = "${videoItem.displayName} + ${subItem.displayName}",
-                        sourceFormat = videoItem.format,
-                        targetFormat = target,
-                        quality = quality,
-                        fileSizeText = UriCacheRepository.formatBytes(totalSize),
-                        progress = 0f,
-                        status = TaskStatus.QUEUED,
-                        outputDisplayPath = "Download/$subfolder/...",
-                        timestampText = queuedLabel,
-                        jobId = jobId,
-                        sourcePaths = listOfNotNull(videoItem.cachedPath, subItem.cachedPath),
-                        outputBaseName = cleanCustomName.ifBlank { "${videoBase}_sub" },
-                        videoAction = com.omniformat.app.domain.model.VideoTaskAction.MERGE_SUBTITLE,
-                        videoSubtitleBurnIn = state.toolVideoSubtitleBurnIn
-                    )
+                    baseTask("${videoItem.displayName} + ${subItem.displayName}", videoItem.format, target,
+                        UriCacheRepository.formatBytes(videoItem.sizeBytes + subItem.sizeBytes),
+                        listOfNotNull(videoItem.cachedPath, subItem.cachedPath), cleanCustomName.ifBlank { "${videoBase}_sub" })
+                        .copy(videoAction = VideoTaskAction.MERGE_SUBTITLE, videoSubtitleBurnIn = state.toolVideoSubtitleBurnIn)
                 )
             }
 
-            isStitchImage -> {
-                val totalSize = files.sumOf { it.sizeBytes }
-                val firstBase = files.first().displayName.substringBeforeLast('.')
-                listOf(
-                    ConversionTask(
-                        id = UUID.randomUUID().toString(),
-                        sourceName = s.batchStitchSourceName(files.first().displayName, files.size),
-                        sourceFormat = files.first().format,
-                        targetFormat = target,
-                        quality = quality,
-                        fileSizeText = UriCacheRepository.formatBytes(totalSize),
-                        progress = 0f,
-                        status = TaskStatus.QUEUED,
-                        outputDisplayPath = "Download/$subfolder/...",
-                        timestampText = queuedLabel,
-                        jobId = jobId,
-                        sourcePaths = files.mapNotNull { it.cachedPath },
-                        outputBaseName = cleanCustomName.ifBlank { "${firstBase}_stitch_${files.size}" },
-                        isStitchImage = true,
-                        stitchOrientation = state.toolStitchOrientation
-                    )
-                )
-            }
+            isStitchImage -> listOf(
+                baseTask(s.batchStitchSourceName(files.first().displayName, files.size), files.first().format, target,
+                    UriCacheRepository.formatBytes(totalSize), files.mapNotNull { it.cachedPath },
+                    cleanCustomName.ifBlank { "${firstBase}_stitch_${files.size}" })
+                    .copy(isStitchImage = true, stitchOrientation = state.toolStitchOrientation)
+            )
 
-            isPdfMerge -> {
-                val totalSize = files.sumOf { it.sizeBytes }
-                val firstBase = files.first().displayName.substringBeforeLast('.')
-                listOf(
-                    ConversionTask(
-                        id = UUID.randomUUID().toString(),
-                        sourceName = s.batchPdfMergeSourceName(files.first().displayName, files.size),
-                        sourceFormat = FileFormat.PDF,
-                        targetFormat = FileFormat.PDF,
-                        quality = quality,
-                        fileSizeText = UriCacheRepository.formatBytes(totalSize),
-                        progress = 0f,
-                        status = TaskStatus.QUEUED,
-                        outputDisplayPath = "Download/$subfolder/...",
-                        timestampText = queuedLabel,
-                        jobId = jobId,
-                        sourcePaths = files.mapNotNull { it.cachedPath },
-                        outputBaseName = cleanCustomName.ifBlank { "${firstBase}_merged_${files.size}" },
-                        pdfAction = com.omniformat.app.domain.model.PdfTaskAction.MERGE_PDFS
-                    )
-                )
-            }
+            isPdfMerge -> listOf(
+                baseTask(s.batchPdfMergeSourceName(files.first().displayName, files.size), FileFormat.PDF, FileFormat.PDF,
+                    UriCacheRepository.formatBytes(totalSize), files.mapNotNull { it.cachedPath },
+                    cleanCustomName.ifBlank { "${firstBase}_merged_${files.size}" })
+                    .copy(pdfAction = PdfTaskAction.MERGE_PDFS)
+            )
 
             isPdfSplit -> files.map { file ->
-                val baseName = file.displayName.substringBeforeLast('.')
-                val action = if (state.toolPdfSplitByChunks) {
-                    com.omniformat.app.domain.model.PdfTaskAction.SPLIT_CHUNKS
-                } else {
-                    com.omniformat.app.domain.model.PdfTaskAction.SPLIT_RANGE
-                }
-                ConversionTask(
-                    id = UUID.randomUUID().toString(),
-                    sourceName = file.displayName,
-                    sourceFormat = FileFormat.PDF,
-                    targetFormat = if (state.toolPdfSplitByChunks) FileFormat.ZIP else FileFormat.PDF,
-                    quality = quality,
-                    fileSizeText = file.sizeFormatted,
-                    progress = 0f,
-                    status = TaskStatus.QUEUED,
-                    outputDisplayPath = "Download/$subfolder/...",
-                    timestampText = queuedLabel,
-                    jobId = jobId,
-                    sourcePaths = listOfNotNull(file.cachedPath),
-                    outputBaseName = cleanCustomName.ifBlank { "${baseName}_split" },
-                    pdfAction = action,
-                    pdfSplitSpec = state.toolPdfSplitRange,
-                    pdfSplitChunkSize = state.toolPdfSplitChunkSize
-                )
+                val action = if (state.toolPdfSplitByChunks) PdfTaskAction.SPLIT_CHUNKS else PdfTaskAction.SPLIT_RANGE
+                baseTask(file.displayName, FileFormat.PDF, if (state.toolPdfSplitByChunks) FileFormat.ZIP else FileFormat.PDF,
+                    file.sizeFormatted, listOfNotNull(file.cachedPath),
+                    cleanCustomName.ifBlank { "${file.displayName.substringBeforeLast('.')}_split" })
+                    .copy(pdfAction = action, pdfSplitSpec = state.toolPdfSplitRange, pdfSplitChunkSize = state.toolPdfSplitChunkSize)
             }
 
             isPdfLongImage -> files.map { file ->
-                val baseName = file.displayName.substringBeforeLast('.')
-                ConversionTask(
-                    id = UUID.randomUUID().toString(),
-                    sourceName = file.displayName,
-                    sourceFormat = FileFormat.PDF,
-                    targetFormat = target,
-                    quality = quality,
-                    fileSizeText = file.sizeFormatted,
-                    progress = 0f,
-                    status = TaskStatus.QUEUED,
-                    outputDisplayPath = "Download/$subfolder/...",
-                    timestampText = queuedLabel,
-                    jobId = jobId,
-                    sourcePaths = listOfNotNull(file.cachedPath),
-                    outputBaseName = cleanCustomName.ifBlank { "${baseName}_long" },
-                    pdfAction = com.omniformat.app.domain.model.PdfTaskAction.LONG_IMAGE
-                )
+                baseTask(file.displayName, FileFormat.PDF, target, file.sizeFormatted, listOfNotNull(file.cachedPath),
+                    cleanCustomName.ifBlank { "${file.displayName.substringBeforeLast('.')}_long" })
+                    .copy(pdfAction = PdfTaskAction.LONG_IMAGE)
             }
 
             isPdfOrganize -> {
                 val file = files.first()
-                val baseName = file.displayName.substringBeforeLast('.')
-                val planSpec = com.omniformat.app.data.engine.PdfToolbox.encodePagePlan(state.toolPdfPagePlan)
                 listOf(
-                    ConversionTask(
-                        id = UUID.randomUUID().toString(),
-                        sourceName = file.displayName,
-                        sourceFormat = FileFormat.PDF,
-                        targetFormat = FileFormat.PDF,
-                        quality = quality,
-                        fileSizeText = file.sizeFormatted,
-                        progress = 0f,
-                        status = TaskStatus.QUEUED,
-                        outputDisplayPath = "Download/$subfolder/...",
-                        timestampText = queuedLabel,
-                        jobId = jobId,
-                        sourcePaths = listOfNotNull(file.cachedPath),
-                        outputBaseName = cleanCustomName.ifBlank { "${baseName}_organized" },
-                        pdfAction = com.omniformat.app.domain.model.PdfTaskAction.ORGANIZE_PAGES,
-                        pdfPagePlanSpec = planSpec
-                    )
+                    baseTask(file.displayName, FileFormat.PDF, FileFormat.PDF, file.sizeFormatted,
+                        listOfNotNull(file.cachedPath), cleanCustomName.ifBlank { "${file.displayName.substringBeforeLast('.')}_organized" })
+                        .copy(pdfAction = PdfTaskAction.ORGANIZE_PAGES, pdfPagePlanSpec = PdfToolbox.encodePagePlan(state.toolPdfPagePlan))
                 )
             }
 
             isPdfProtect -> files.map { file ->
-                val baseName = file.displayName.substringBeforeLast('.')
                 val suffix = if (state.toolPdfUnlockMode) "_unlocked" else "_locked"
-                val action = if (state.toolPdfUnlockMode) {
-                    com.omniformat.app.domain.model.PdfTaskAction.UNLOCK_PDF
-                } else {
-                    com.omniformat.app.domain.model.PdfTaskAction.ENCRYPT_PDF
-                }
-                ConversionTask(
-                    id = UUID.randomUUID().toString(),
-                    sourceName = file.displayName,
-                    sourceFormat = FileFormat.PDF,
-                    targetFormat = FileFormat.PDF,
-                    quality = quality,
-                    fileSizeText = file.sizeFormatted,
-                    progress = 0f,
-                    status = TaskStatus.QUEUED,
-                    outputDisplayPath = "Download/$subfolder/...",
-                    timestampText = queuedLabel,
-                    jobId = jobId,
-                    sourcePaths = listOfNotNull(file.cachedPath),
-                    outputBaseName = cleanCustomName.ifBlank { "$baseName$suffix" },
-                    pdfAction = action,
-                    archivePassword = archivePassword
-                )
+                val action = if (state.toolPdfUnlockMode) PdfTaskAction.UNLOCK_PDF else PdfTaskAction.ENCRYPT_PDF
+                baseTask(file.displayName, FileFormat.PDF, FileFormat.PDF, file.sizeFormatted,
+                    listOfNotNull(file.cachedPath), cleanCustomName.ifBlank { "${file.displayName.substringBeforeLast('.')}$suffix" })
+                    .copy(pdfAction = action, archivePassword = archivePassword)
             }
 
             isPdfWatermark -> files.map { file ->
-                val baseName = file.displayName.substringBeforeLast('.')
                 val wm = state.toolPdfWatermarkOptions
-                ConversionTask(
-                    id = UUID.randomUUID().toString(),
-                    sourceName = file.displayName,
-                    sourceFormat = FileFormat.PDF,
-                    targetFormat = FileFormat.PDF,
-                    quality = quality,
-                    fileSizeText = file.sizeFormatted,
-                    progress = 0f,
-                    status = TaskStatus.QUEUED,
-                    outputDisplayPath = "Download/$subfolder/...",
-                    timestampText = queuedLabel,
-                    jobId = jobId,
-                    sourcePaths = listOfNotNull(file.cachedPath),
-                    outputBaseName = cleanCustomName.ifBlank { "${baseName}_watermark" },
-                    pdfAction = com.omniformat.app.domain.model.PdfTaskAction.WATERMARK_PDF,
-                    pdfWatermarkText = wm.text.ifBlank { s.track1.pdfWatermarkDefaultText },
-                    pdfWatermarkOpacity = wm.opacity,
-                    pdfWatermarkAngle = wm.angleDegrees,
-                    pdfWatermarkFontSize = wm.fontSizeSp,
-                    pdfWatermarkTiled = wm.tiled
-                )
+                baseTask(file.displayName, FileFormat.PDF, FileFormat.PDF, file.sizeFormatted,
+                    listOfNotNull(file.cachedPath), cleanCustomName.ifBlank { "${file.displayName.substringBeforeLast('.')}_watermark" })
+                    .copy(pdfAction = PdfTaskAction.WATERMARK_PDF,
+                        pdfWatermarkText = wm.text.ifBlank { s.track1.pdfWatermarkDefaultText },
+                        pdfWatermarkOpacity = wm.opacity, pdfWatermarkAngle = wm.angleDegrees,
+                        pdfWatermarkFontSize = wm.fontSizeSp, pdfWatermarkTiled = wm.tiled)
             }
 
             isImageWatermark -> {
                 val wm = state.toolPdfWatermarkOptions
-                val batchDateStamp = com.omniformat.app.domain.model.OutputNameTemplate.todayDateStamp()
                 files.mapIndexed { idx, file ->
-                    val baseName = file.displayName.substringBeforeLast('.')
-                    val resolvedBase = if (cleanCustomName.isNotBlank()) {
-                        com.omniformat.app.domain.model.OutputNameTemplate.resolveBaseName(
-                            templateOrCustomName = cleanCustomName,
-                            originalDisplayName = file.displayName,
-                            targetFormat = target,
-                            indexOneBased = idx + 1,
-                            totalCount = files.size,
-                            dateStamp = batchDateStamp
-                        )
-                    } else {
-                        "${baseName}_watermark"
-                    }
-                    ConversionTask(
-                        id = UUID.randomUUID().toString(),
-                        sourceName = file.displayName,
-                        sourceFormat = file.format,
-                        targetFormat = target,
-                        quality = quality,
-                        fileSizeText = file.sizeFormatted,
-                        sourceSizeBytes = file.sizeBytes,
-                        progress = 0f,
-                        status = TaskStatus.QUEUED,
-                        outputDisplayPath = "Download/$subfolder/...",
-                        timestampText = queuedLabel,
-                        jobId = jobId,
-                        sourcePaths = listOfNotNull(file.cachedPath),
-                        outputBaseName = resolvedBase,
-                        isImageWatermark = true,
-                        pdfWatermarkText = wm.text.ifBlank { s.track1.pdfWatermarkDefaultText },
-                        pdfWatermarkOpacity = wm.opacity,
-                        pdfWatermarkAngle = wm.angleDegrees,
-                        pdfWatermarkFontSize = wm.fontSizeSp,
-                        pdfWatermarkTiled = wm.tiled,
-                        pdfWatermarkColorArgb = wm.colorArgb
-                    )
+                    val defaultBase = "${file.displayName.substringBeforeLast('.')}_watermark"
+                    baseTask(file.displayName, file.format, target, file.sizeFormatted, listOfNotNull(file.cachedPath),
+                        resolveBatchBase(file, target, idx, files.size, defaultBase), file.sizeBytes)
+                        .copy(isImageWatermark = true,
+                            pdfWatermarkText = wm.text.ifBlank { s.track1.pdfWatermarkDefaultText },
+                            pdfWatermarkOpacity = wm.opacity, pdfWatermarkAngle = wm.angleDegrees,
+                            pdfWatermarkFontSize = wm.fontSizeSp, pdfWatermarkTiled = wm.tiled,
+                            pdfWatermarkColorArgb = wm.colorArgb)
                 }
             }
 
-            isPdfPageNumber -> {
-                val batchDateStamp = com.omniformat.app.domain.model.OutputNameTemplate.todayDateStamp()
-                files.mapIndexed { idx, file ->
-                    val baseName = file.displayName.substringBeforeLast('.')
-                    val resolvedBase = if (cleanCustomName.isNotBlank()) {
-                        com.omniformat.app.domain.model.OutputNameTemplate.resolveBaseName(
-                            templateOrCustomName = cleanCustomName,
-                            originalDisplayName = file.displayName,
-                            targetFormat = FileFormat.PDF,
-                            indexOneBased = idx + 1,
-                            totalCount = files.size,
-                            dateStamp = batchDateStamp
-                        )
-                    } else {
-                        "${baseName}_numbered"
-                    }
-                    ConversionTask(
-                        id = UUID.randomUUID().toString(),
-                        sourceName = file.displayName,
-                        sourceFormat = FileFormat.PDF,
-                        targetFormat = FileFormat.PDF,
-                        quality = quality,
-                        fileSizeText = file.sizeFormatted,
-                        sourceSizeBytes = file.sizeBytes,
-                        progress = 0f,
-                        status = TaskStatus.QUEUED,
-                        outputDisplayPath = "Download/$subfolder/...",
-                        timestampText = queuedLabel,
-                        jobId = jobId,
-                        sourcePaths = listOfNotNull(file.cachedPath),
-                        outputBaseName = resolvedBase,
-                        pdfAction = com.omniformat.app.domain.model.PdfTaskAction.ADD_PAGE_NUMBERS,
+            isPdfPageNumber -> files.mapIndexed { idx, file ->
+                val defaultBase = "${file.displayName.substringBeforeLast('.')}_numbered"
+                baseTask(file.displayName, FileFormat.PDF, FileFormat.PDF, file.sizeFormatted, listOfNotNull(file.cachedPath),
+                    resolveBatchBase(file, FileFormat.PDF, idx, files.size, defaultBase), file.sizeBytes)
+                    .copy(pdfAction = PdfTaskAction.ADD_PAGE_NUMBERS,
                         pdfPageNumberFormat = state.toolPdfPageNumberFormat,
                         pdfPageNumberPosition = state.toolPdfPageNumberPosition,
                         pdfPageNumberFontSize = state.toolPdfPageNumberFontSize,
                         pdfPageNumberMarginPt = state.toolPdfPageNumberMarginPt,
-                        pdfPageNumberSkipFirst = state.toolPdfPageNumberSkipFirst
-                    )
-                }
+                        pdfPageNumberSkipFirst = state.toolPdfPageNumberSkipFirst)
             }
 
-            isImageGridSplit -> {
-                val batchDateStamp = com.omniformat.app.domain.model.OutputNameTemplate.todayDateStamp()
-                files.mapIndexed { idx, file ->
-                    val baseName = file.displayName.substringBeforeLast('.')
-                    val resolvedBase = if (cleanCustomName.isNotBlank()) {
-                        com.omniformat.app.domain.model.OutputNameTemplate.resolveBaseName(
-                            templateOrCustomName = cleanCustomName,
-                            originalDisplayName = file.displayName,
-                            targetFormat = FileFormat.ZIP,
-                            indexOneBased = idx + 1,
-                            totalCount = files.size,
-                            dateStamp = batchDateStamp
-                        )
-                    } else {
-                        baseName
-                    }
-                    ConversionTask(
-                        id = UUID.randomUUID().toString(),
-                        sourceName = file.displayName,
-                        sourceFormat = file.format,
-                        targetFormat = target,
-                        quality = quality,
-                        fileSizeText = file.sizeFormatted,
-                        sourceSizeBytes = file.sizeBytes,
-                        progress = 0f,
-                        status = TaskStatus.QUEUED,
-                        outputDisplayPath = "Download/$subfolder/...",
-                        timestampText = queuedLabel,
-                        jobId = jobId,
-                        sourcePaths = listOfNotNull(file.cachedPath),
-                        outputBaseName = resolvedBase,
-                        isImageGridSplit = true,
-                        imageGridMode = state.toolImageGridMode
-                    )
-                }
+            isImageGridSplit -> files.mapIndexed { idx, file ->
+                val defaultBase = file.displayName.substringBeforeLast('.')
+                baseTask(file.displayName, file.format, target, file.sizeFormatted, listOfNotNull(file.cachedPath),
+                    resolveBatchBase(file, FileFormat.ZIP, idx, files.size, defaultBase), file.sizeBytes)
+                    .copy(isImageGridSplit = true, imageGridMode = state.toolImageGridMode)
             }
 
-            isScanEnhance -> {
-                if (target == FileFormat.PDF) {
-                    val totalSize = files.sumOf { it.sizeBytes }
-                    val firstBase = files.first().displayName.substringBeforeLast('.')
-                    val srcLabel = if (files.size == 1) {
-                        files.first().displayName
-                    } else {
-                        s.batchImagePdfSourceName(files.first().displayName, files.size)
-                    }
-                    listOf(
-                        ConversionTask(
-                            id = UUID.randomUUID().toString(),
-                            sourceName = srcLabel,
-                            sourceFormat = files.first().format,
-                            targetFormat = FileFormat.PDF,
-                            quality = quality,
-                            fileSizeText = UriCacheRepository.formatBytes(totalSize),
-                            sourceSizeBytes = totalSize,
-                            progress = 0f,
-                            status = TaskStatus.QUEUED,
-                            outputDisplayPath = "Download/$subfolder/...",
-                            timestampText = queuedLabel,
-                            jobId = jobId,
-                            sourcePaths = files.mapNotNull { it.cachedPath },
-                            outputBaseName = cleanCustomName.ifBlank { "${firstBase}_scan" },
-                            pdfAction = com.omniformat.app.domain.model.PdfTaskAction.SCAN_ENHANCE,
-                            scanEnhanceMode = state.toolScanEnhanceMode,
+            isScanEnhance -> if (target == FileFormat.PDF) {
+                val srcLabel = if (files.size == 1) files.first().displayName
+                else s.batchImagePdfSourceName(files.first().displayName, files.size)
+                listOf(
+                    baseTask(srcLabel, files.first().format, FileFormat.PDF, UriCacheRepository.formatBytes(totalSize),
+                        files.mapNotNull { it.cachedPath }, cleanCustomName.ifBlank { "${firstBase}_scan" }, totalSize)
+                        .copy(pdfAction = PdfTaskAction.SCAN_ENHANCE, scanEnhanceMode = state.toolScanEnhanceMode,
                             scanContrastBoost = state.toolScanContrastBoost,
                             scanPerspectiveQuadSpec = state.toolScanPerspectiveQuad.encode(),
-                            enableScannedPdfOcr = scannedPdfOcr,
-                            ocrScript = ocrScript
-                        )
-                    )
-                } else {
-                    val batchDateStamp = com.omniformat.app.domain.model.OutputNameTemplate.todayDateStamp()
-                    files.mapIndexed { idx, file ->
-                        val baseName = file.displayName.substringBeforeLast('.')
-                        val resolvedBase = if (cleanCustomName.isNotBlank()) {
-                            com.omniformat.app.domain.model.OutputNameTemplate.resolveBaseName(
-                                templateOrCustomName = cleanCustomName,
-                                originalDisplayName = file.displayName,
-                                targetFormat = target,
-                                indexOneBased = idx + 1,
-                                totalCount = files.size,
-                                dateStamp = batchDateStamp
-                            )
-                        } else {
-                            "${baseName}_scan"
-                        }
-                        ConversionTask(
-                            id = UUID.randomUUID().toString(),
-                            sourceName = file.displayName,
-                            sourceFormat = file.format,
-                            targetFormat = target,
-                            quality = quality,
-                            fileSizeText = file.sizeFormatted,
-                            sourceSizeBytes = file.sizeBytes,
-                            progress = 0f,
-                            status = TaskStatus.QUEUED,
-                            outputDisplayPath = "Download/$subfolder/...",
-                            timestampText = queuedLabel,
-                            jobId = jobId,
-                            sourcePaths = listOfNotNull(file.cachedPath),
-                            outputBaseName = resolvedBase,
-                            pdfAction = com.omniformat.app.domain.model.PdfTaskAction.SCAN_ENHANCE,
-                            scanEnhanceMode = state.toolScanEnhanceMode,
+                            enableScannedPdfOcr = scannedPdfOcr, ocrScript = ocrScript)
+                )
+            } else {
+                files.mapIndexed { idx, file ->
+                    val defaultBase = "${file.displayName.substringBeforeLast('.')}_scan"
+                    baseTask(file.displayName, file.format, target, file.sizeFormatted, listOfNotNull(file.cachedPath),
+                        resolveBatchBase(file, target, idx, files.size, defaultBase), file.sizeBytes)
+                        .copy(pdfAction = PdfTaskAction.SCAN_ENHANCE, scanEnhanceMode = state.toolScanEnhanceMode,
                             scanContrastBoost = state.toolScanContrastBoost,
-                            scanPerspectiveQuadSpec = if (idx == 0) state.toolScanPerspectiveQuad.encode() else ""
-                        )
-                    }
+                            scanPerspectiveQuadSpec = if (idx == 0) state.toolScanPerspectiveQuad.encode() else "")
                 }
             }
 
             isA4Layout -> {
-                val totalSize = files.sumOf { it.sizeBytes }
-                val firstBase = files.first().displayName.substringBeforeLast('.')
-                val srcLabel = if (files.size == 1) {
-                    files.first().displayName
-                } else {
-                    s.batchImagePdfSourceName(files.first().displayName, files.size)
-                }
+                val srcLabel = if (files.size == 1) files.first().displayName
+                else s.batchImagePdfSourceName(files.first().displayName, files.size)
                 listOf(
-                    ConversionTask(
-                        id = UUID.randomUUID().toString(),
-                        sourceName = srcLabel,
-                        sourceFormat = files.first().format,
-                        targetFormat = target,
-                        quality = quality,
-                        fileSizeText = UriCacheRepository.formatBytes(totalSize),
-                        sourceSizeBytes = totalSize,
-                        progress = 0f,
-                        status = TaskStatus.QUEUED,
-                        outputDisplayPath = "Download/$subfolder/...",
-                        timestampText = queuedLabel,
-                        jobId = jobId,
-                        sourcePaths = files.mapNotNull { it.cachedPath },
-                        outputBaseName = cleanCustomName.ifBlank { "${firstBase}_a4" },
-                        pdfAction = com.omniformat.app.domain.model.PdfTaskAction.A4_LAYOUT,
-                        a4LayoutMode = state.toolA4LayoutMode,
-                        a4MarginPreset = state.toolA4MarginPreset,
-                        a4ShowCutLines = state.toolA4ShowCutLines,
-                        a4WatermarkText = state.toolA4WatermarkText.trim()
-                    )
+                    baseTask(srcLabel, files.first().format, target, UriCacheRepository.formatBytes(totalSize),
+                        files.mapNotNull { it.cachedPath }, cleanCustomName.ifBlank { "${firstBase}_a4" }, totalSize)
+                        .copy(pdfAction = PdfTaskAction.A4_LAYOUT, a4LayoutMode = state.toolA4LayoutMode,
+                            a4MarginPreset = state.toolA4MarginPreset, a4ShowCutLines = state.toolA4ShowCutLines,
+                            a4WatermarkText = state.toolA4WatermarkText.trim())
                 )
             }
 
             isPdfSign -> {
                 val file = files.first()
-                val baseName = file.displayName.substringBeforeLast('.')
                 listOf(
-                    ConversionTask(
-                        id = UUID.randomUUID().toString(),
-                        sourceName = file.displayName,
-                        sourceFormat = FileFormat.PDF,
-                        targetFormat = FileFormat.PDF,
-                        quality = quality,
-                        fileSizeText = file.sizeFormatted,
-                        sourceSizeBytes = file.sizeBytes,
-                        progress = 0f,
-                        status = TaskStatus.QUEUED,
-                        outputDisplayPath = "Download/$subfolder/...",
-                        timestampText = queuedLabel,
-                        jobId = jobId,
-                        sourcePaths = listOfNotNull(file.cachedPath),
-                        outputBaseName = cleanCustomName.ifBlank { "${baseName}_signed" },
-                        pdfAction = com.omniformat.app.domain.model.PdfTaskAction.SIGN_PDF,
-                        pdfSignImagePath = state.toolPdfSignImagePath,
-                        pdfSignPageIndex = state.toolPdfSignPageIndex,
-                        pdfSignPageScope = state.toolPdfSignPageScope,
-                        pdfSignDateFormat = state.toolPdfSignDateFormat,
-                        pdfSignCenterXRatio = state.toolPdfSignCenterXRatio,
-                        pdfSignCenterYRatio = state.toolPdfSignCenterYRatio,
-                        pdfSignWidthRatio = state.toolPdfSignWidthRatio
-                    )
+                    baseTask(file.displayName, FileFormat.PDF, FileFormat.PDF, file.sizeFormatted,
+                        listOfNotNull(file.cachedPath), cleanCustomName.ifBlank { "${file.displayName.substringBeforeLast('.')}_signed" },
+                        file.sizeBytes)
+                        .copy(pdfAction = PdfTaskAction.SIGN_PDF, pdfSignImagePath = state.toolPdfSignImagePath,
+                            pdfSignPageIndex = state.toolPdfSignPageIndex, pdfSignPageScope = state.toolPdfSignPageScope,
+                            pdfSignDateFormat = state.toolPdfSignDateFormat, pdfSignCenterXRatio = state.toolPdfSignCenterXRatio,
+                            pdfSignCenterYRatio = state.toolPdfSignCenterYRatio, pdfSignWidthRatio = state.toolPdfSignWidthRatio)
                 )
             }
 
             isPrivacyRedact -> {
                 val file = files.first()
-                val baseName = file.displayName.substringBeforeLast('.')
-                val boxes = state.toolRedactionOps.mapNotNull { (it as? com.omniformat.app.domain.model.RedactionOp.BoxOp)?.box }
-                val strokes = state.toolRedactionOps.mapNotNull { (it as? com.omniformat.app.domain.model.RedactionOp.StrokeOp)?.stroke }
+                val boxes = state.toolRedactionOps.mapNotNull { (it as? RedactionOp.BoxOp)?.box }
+                val strokes = state.toolRedactionOps.mapNotNull { (it as? RedactionOp.StrokeOp)?.stroke }
                 listOf(
-                    ConversionTask(
-                        id = UUID.randomUUID().toString(),
-                        sourceName = file.displayName,
-                        sourceFormat = file.format,
-                        targetFormat = target,
-                        quality = quality,
-                        fileSizeText = file.sizeFormatted,
-                        sourceSizeBytes = file.sizeBytes,
-                        progress = 0f,
-                        status = TaskStatus.QUEUED,
-                        outputDisplayPath = "Download/$subfolder/...",
-                        timestampText = queuedLabel,
-                        jobId = jobId,
-                        sourcePaths = listOfNotNull(file.cachedPath),
-                        outputBaseName = cleanCustomName.ifBlank { "${baseName}_redacted" },
-                        pdfAction = com.omniformat.app.domain.model.PdfTaskAction.PRIVACY_REDACT,
-                        redactionSpec = com.omniformat.app.domain.model.RedactionBox.encodeList(boxes),
-                        redactionStrokesSpec = com.omniformat.app.domain.model.RedactionStroke.encodeList(strokes)
-                    )
+                    baseTask(file.displayName, file.format, target, file.sizeFormatted,
+                        listOfNotNull(file.cachedPath), cleanCustomName.ifBlank { "${file.displayName.substringBeforeLast('.')}_redacted" },
+                        file.sizeBytes)
+                        .copy(pdfAction = PdfTaskAction.PRIVACY_REDACT,
+                            redactionSpec = RedactionBox.encodeList(boxes),
+                            redactionStrokesSpec = RedactionStroke.encodeList(strokes))
                 )
             }
 
             isMetadataScrub -> {
                 val allImages = files.all { it.format.category == MediaCategory.IMAGE }
-                val batchDateStamp = com.omniformat.app.domain.model.OutputNameTemplate.todayDateStamp()
                 files.mapIndexed { idx, file ->
                     val effectiveTarget = if (allImages && target.category == MediaCategory.IMAGE) target else file.format
-                    val baseName = file.displayName.substringBeforeLast('.')
-                    val resolvedBase = if (cleanCustomName.isNotBlank()) {
-                        com.omniformat.app.domain.model.OutputNameTemplate.resolveBaseName(
-                            templateOrCustomName = cleanCustomName,
-                            originalDisplayName = file.displayName,
-                            targetFormat = effectiveTarget,
-                            indexOneBased = idx + 1,
-                            totalCount = files.size,
-                            dateStamp = batchDateStamp
-                        )
-                    } else {
-                        "${baseName}_clean"
-                    }
-                    ConversionTask(
-                        id = UUID.randomUUID().toString(),
-                        sourceName = file.displayName,
-                        sourceFormat = file.format,
-                        targetFormat = effectiveTarget,
-                        quality = quality,
-                        fileSizeText = file.sizeFormatted,
-                        sourceSizeBytes = file.sizeBytes,
-                        progress = 0f,
-                        status = TaskStatus.QUEUED,
-                        outputDisplayPath = "Download/$subfolder/...",
-                        timestampText = queuedLabel,
-                        jobId = jobId,
-                        sourcePaths = listOfNotNull(file.cachedPath),
-                        outputBaseName = resolvedBase,
-                        isMetadataScrub = true
-                    )
+                    val defaultBase = "${file.displayName.substringBeforeLast('.')}_clean"
+                    baseTask(file.displayName, file.format, effectiveTarget, file.sizeFormatted, listOfNotNull(file.cachedPath),
+                        resolveBatchBase(file, effectiveTarget, idx, files.size, defaultBase), file.sizeBytes)
+                        .copy(isMetadataScrub = true)
                 }
             }
 
-            isMediaConcat -> {
-                val totalSize = files.sumOf { it.sizeBytes }
-                val firstBase = files.first().displayName.substringBeforeLast('.')
-                listOf(
-                    ConversionTask(
-                        id = UUID.randomUUID().toString(),
-                        sourceName = s.track1.batchMediaConcatSourceName(files.first().displayName, files.size),
-                        sourceFormat = files.first().format,
-                        targetFormat = target,
-                        quality = quality,
-                        fileSizeText = UriCacheRepository.formatBytes(totalSize),
-                        progress = 0f,
-                        status = TaskStatus.QUEUED,
-                        outputDisplayPath = "Download/$subfolder/...",
-                        timestampText = queuedLabel,
-                        jobId = jobId,
-                        sourcePaths = files.mapNotNull { it.cachedPath },
-                        outputBaseName = cleanCustomName.ifBlank { "${firstBase}_concat_${files.size}" },
-                        videoAction = com.omniformat.app.domain.model.VideoTaskAction.CONCAT_MEDIA
-                    )
-                )
-            }
+            isMediaConcat -> listOf(
+                baseTask(s.track1.batchMediaConcatSourceName(files.first().displayName, files.size), files.first().format, target,
+                    UriCacheRepository.formatBytes(totalSize), files.mapNotNull { it.cachedPath },
+                    cleanCustomName.ifBlank { "${firstBase}_concat_${files.size}" })
+                    .copy(videoAction = VideoTaskAction.CONCAT_MEDIA)
+            )
 
-            isMultiImageToPdf -> {
-                val totalSize = files.sumOf { it.sizeBytes }
-                val firstBase = files.first().displayName.substringBeforeLast('.')
-                listOf(
-                    ConversionTask(
-                        id = UUID.randomUUID().toString(),
-                        sourceName = s.batchImagePdfSourceName(files.first().displayName, files.size),
-                        sourceFormat = files.first().format,
-                        targetFormat = FileFormat.PDF,
-                        quality = quality,
-                        fileSizeText = UriCacheRepository.formatBytes(totalSize),
-                        progress = 0f,
-                        status = TaskStatus.QUEUED,
-                        outputDisplayPath = "Download/$subfolder/...",
-                        timestampText = queuedLabel,
-                        jobId = jobId,
-                        sourcePaths = files.mapNotNull { it.cachedPath },
-                        outputBaseName = cleanCustomName.ifBlank { "${firstBase}_merged_${files.size}p" },
-                        isMergedPdf = true,
-                        imageEditOptions = imageEditOptions
-                    )
-                )
-            }
+            isMultiImageToPdf -> listOf(
+                baseTask(s.batchImagePdfSourceName(files.first().displayName, files.size), files.first().format, FileFormat.PDF,
+                    UriCacheRepository.formatBytes(totalSize), files.mapNotNull { it.cachedPath },
+                    cleanCustomName.ifBlank { "${firstBase}_merged_${files.size}p" })
+                    .copy(isMergedPdf = true, imageEditOptions = imageEditOptions)
+            )
 
             isArchivePack -> {
-                val totalSize = files.sumOf { it.sizeBytes }
-                val firstBase = files.first().displayName.substringBeforeLast('.')
                 val folderRoot = files.firstNotNullOfOrNull { it.relativePath?.substringBefore('/') }
-                val packSourceLabel = if (!folderRoot.isNullOrBlank()) {
-                    s.batchFolderArchiveSourceName(folderRoot, files.size)
-                } else {
-                    s.batchFilesArchiveSourceName(files.first().displayName, files.size)
-                }
+                val packSourceLabel = if (!folderRoot.isNullOrBlank()) s.batchFolderArchiveSourceName(folderRoot, files.size)
+                else s.batchFilesArchiveSourceName(files.first().displayName, files.size)
                 listOf(
-                    ConversionTask(
-                        id = UUID.randomUUID().toString(),
-                        sourceName = packSourceLabel,
-                        sourceFormat = files.first().format,
-                        targetFormat = target,
-                        quality = quality,
-                        fileSizeText = UriCacheRepository.formatBytes(totalSize),
-                        progress = 0f,
-                        status = TaskStatus.QUEUED,
-                        outputDisplayPath = "Download/$subfolder/...",
-                        timestampText = queuedLabel,
-                        jobId = jobId,
-                        sourcePaths = files.mapNotNull { it.cachedPath },
-                        archiveEntryNames = files.map { it.relativePath ?: it.displayName },
-                        outputBaseName = cleanCustomName.ifBlank {
-                            folderRoot ?: "${firstBase}_pack_${files.size}"
-                        },
-                        isArchivePack = true,
-                        archivePassword = archivePassword
-                    )
+                    baseTask(packSourceLabel, files.first().format, target, UriCacheRepository.formatBytes(totalSize),
+                        files.mapNotNull { it.cachedPath }, cleanCustomName.ifBlank { folderRoot ?: "${firstBase}_pack_${files.size}" })
+                        .copy(archiveEntryNames = files.map { it.relativePath ?: it.displayName },
+                            isArchivePack = true, archivePassword = archivePassword)
                 )
             }
 
             else -> {
                 val targetList = if (isVideoSubtitleExtract) files.filter { it.format.category == MediaCategory.VIDEO } else files
-                val batchDateStamp = com.omniformat.app.domain.model.OutputNameTemplate.todayDateStamp()
+                val animTools = setOf(FileFormat.GIF, FileFormat.APNG, FileFormat.WEBP)
+                val avSpeedTools = setOf(
+                    ToolWorkspaceId.CATEGORY_AUDIO, ToolWorkspaceId.CATEGORY_VIDEO,
+                    ToolWorkspaceId.WORKFLOW_EXTRACT_AUDIO, ToolWorkspaceId.WORKFLOW_MEDIA_TRIM
+                )
+                val audioTools = setOf(
+                    ToolWorkspaceId.CATEGORY_AUDIO, ToolWorkspaceId.WORKFLOW_EXTRACT_AUDIO, ToolWorkspaceId.WORKFLOW_MEDIA_TRIM
+                )
+                val videoGeoTools = setOf(
+                    ToolWorkspaceId.CATEGORY_VIDEO, ToolWorkspaceId.WORKFLOW_VIDEO_COMPRESS, ToolWorkspaceId.WORKFLOW_MEDIA_TRIM
+                )
                 targetList.mapIndexed { idx, file ->
                     val effectiveTarget = if (isExtractArchive) file.format else target
-                    val resolvedBaseName = com.omniformat.app.domain.model.OutputNameTemplate.resolveBaseName(
+                    val resolvedBaseName = OutputNameTemplate.resolveBaseName(
                         templateOrCustomName = cleanCustomName,
                         originalDisplayName = file.displayName,
                         targetFormat = effectiveTarget,
@@ -3660,31 +2476,19 @@ class HomeViewModel @Inject constructor(
                         isExtractArchive = isExtractArchive,
                         dateStamp = batchDateStamp
                     )
-                    ConversionTask(
-                        id = UUID.randomUUID().toString(),
-                        sourceName = file.displayName,
-                        sourceFormat = file.format,
-                        targetFormat = effectiveTarget,
-                        quality = quality,
-                        fileSizeText = file.sizeFormatted,
-                        sourceSizeBytes = file.sizeBytes,
-                        progress = 0f,
-                        status = TaskStatus.QUEUED,
-                        outputDisplayPath = "Download/$subfolder/...",
-                        timestampText = queuedLabel,
-                        jobId = jobId,
-                        sourcePaths = listOfNotNull(file.cachedPath),
-                        outputBaseName = resolvedBaseName,
+                    val isAnim = fromToolWorkspace && effectiveTarget in animTools &&
+                        (activeTool == ToolWorkspaceId.WORKFLOW_VIDEO_GIF || file.format.category == MediaCategory.VIDEO)
+                    val isAvTarget = effectiveTarget.category in setOf(MediaCategory.AUDIO, MediaCategory.VIDEO)
+                    val applyAvSpeed = fromToolWorkspace && activeTool in avSpeedTools && isAvTarget
+                    val applyAudioFx = fromToolWorkspace && activeTool in audioTools && isAvTarget
+                    val applyVideoGeo = fromToolWorkspace && activeTool in videoGeoTools &&
+                        effectiveTarget.category == MediaCategory.VIDEO
+                    baseTask(file.displayName, file.format, effectiveTarget, file.sizeFormatted,
+                        listOfNotNull(file.cachedPath), resolvedBaseName, file.sizeBytes).copy(
                         isExtractArchive = isExtractArchive,
-                        archiveSelectedEntries = if (isExtractArchive &&
-                            targetList.size == 1 &&
-                            state.toolArchiveEntries.isNotEmpty() &&
-                            state.toolArchiveSelectedPaths.size < state.toolArchiveEntries.size
-                        ) {
-                            state.toolArchiveSelectedPaths.toList()
-                        } else {
-                            emptyList()
-                        },
+                        archiveSelectedEntries = if (isExtractArchive && targetList.size == 1 &&
+                            state.toolArchiveEntries.isNotEmpty() && state.toolArchiveSelectedPaths.size < state.toolArchiveEntries.size
+                        ) state.toolArchiveSelectedPaths.toList() else emptyList(),
                         isLivePhotoExtract = isLivePhotoExtract,
                         videoAction = videoAction,
                         videoTargetHeight = state.toolVideoTargetHeight,
@@ -3693,124 +2497,23 @@ class HomeViewModel @Inject constructor(
                         mediaTrimStartMs = if (activeTool == ToolWorkspaceId.WORKFLOW_MEDIA_TRIM) state.toolMediaTrimStartMs else 0L,
                         mediaTrimEndMs = if (activeTool == ToolWorkspaceId.WORKFLOW_MEDIA_TRIM) state.toolMediaTrimEndMs else 0L,
                         mediaTrimAccurate = activeTool == ToolWorkspaceId.WORKFLOW_MEDIA_TRIM && state.toolMediaTrimAccurate,
-                        animatedFps = if (fromToolWorkspace &&
-                            effectiveTarget in setOf(FileFormat.GIF, FileFormat.APNG, FileFormat.WEBP) &&
-                            (activeTool == ToolWorkspaceId.WORKFLOW_VIDEO_GIF || file.format.category == MediaCategory.VIDEO)
-                        ) {
-                            state.toolAnimatedFps
-                        } else {
-                            0
-                        },
-                        animatedMaxWidth = if (fromToolWorkspace &&
-                            effectiveTarget in setOf(FileFormat.GIF, FileFormat.APNG, FileFormat.WEBP) &&
-                            (activeTool == ToolWorkspaceId.WORKFLOW_VIDEO_GIF || file.format.category == MediaCategory.VIDEO)
-                        ) {
-                            state.toolAnimatedMaxWidth
-                        } else {
-                            0
-                        },
-                        mediaSpeed = if (fromToolWorkspace &&
-                            activeTool in setOf(
-                                ToolWorkspaceId.CATEGORY_AUDIO,
-                                ToolWorkspaceId.CATEGORY_VIDEO,
-                                ToolWorkspaceId.WORKFLOW_EXTRACT_AUDIO,
-                                ToolWorkspaceId.WORKFLOW_MEDIA_TRIM
-                            ) &&
-                            effectiveTarget.category in setOf(MediaCategory.AUDIO, MediaCategory.VIDEO)
-                        ) {
-                            state.toolMediaSpeed
-                        } else {
-                            1.0f
-                        },
-                        mediaVolumePercent = if (fromToolWorkspace &&
-                            activeTool in setOf(
-                                ToolWorkspaceId.CATEGORY_AUDIO,
-                                ToolWorkspaceId.CATEGORY_VIDEO,
-                                ToolWorkspaceId.WORKFLOW_EXTRACT_AUDIO,
-                                ToolWorkspaceId.WORKFLOW_MEDIA_TRIM
-                            ) &&
-                            effectiveTarget.category in setOf(MediaCategory.AUDIO, MediaCategory.VIDEO)
-                        ) {
-                            state.toolMediaVolumePercent
-                        } else {
-                            100
-                        },
-                        audioFadeInSec = if (fromToolWorkspace &&
-                            activeTool in setOf(
-                                ToolWorkspaceId.CATEGORY_AUDIO,
-                                ToolWorkspaceId.WORKFLOW_EXTRACT_AUDIO,
-                                ToolWorkspaceId.WORKFLOW_MEDIA_TRIM
-                            ) &&
-                            effectiveTarget.category in setOf(MediaCategory.AUDIO, MediaCategory.VIDEO)
-                        ) {
-                            state.toolAudioFadeInSec
-                        } else {
-                            0f
-                        },
-                        audioFadeOutSec = if (fromToolWorkspace &&
-                            activeTool in setOf(
-                                ToolWorkspaceId.CATEGORY_AUDIO,
-                                ToolWorkspaceId.WORKFLOW_EXTRACT_AUDIO,
-                                ToolWorkspaceId.WORKFLOW_MEDIA_TRIM
-                            ) &&
-                            effectiveTarget.category in setOf(MediaCategory.AUDIO, MediaCategory.VIDEO)
-                        ) {
-                            state.toolAudioFadeOutSec
-                        } else {
-                            0f
-                        },
-                        audioNormalizeLoudness = fromToolWorkspace &&
-                            activeTool in setOf(
-                                ToolWorkspaceId.CATEGORY_AUDIO,
-                                ToolWorkspaceId.WORKFLOW_EXTRACT_AUDIO,
-                                ToolWorkspaceId.WORKFLOW_MEDIA_TRIM
-                            ) &&
-                            effectiveTarget.category in setOf(MediaCategory.AUDIO, MediaCategory.VIDEO) &&
-                            state.toolAudioNormalizeLoudness,
-                        audioDenoise = fromToolWorkspace &&
-                            activeTool in setOf(
-                                ToolWorkspaceId.CATEGORY_AUDIO,
-                                ToolWorkspaceId.CATEGORY_VIDEO,
-                                ToolWorkspaceId.WORKFLOW_EXTRACT_AUDIO,
-                                ToolWorkspaceId.WORKFLOW_MEDIA_TRIM
-                            ) &&
-                            effectiveTarget.category in setOf(MediaCategory.AUDIO, MediaCategory.VIDEO) &&
-                            state.toolAudioDenoise,
-                        videoRotation = if (fromToolWorkspace &&
-                            activeTool in setOf(
-                                ToolWorkspaceId.CATEGORY_VIDEO,
-                                ToolWorkspaceId.WORKFLOW_VIDEO_COMPRESS,
-                                ToolWorkspaceId.WORKFLOW_MEDIA_TRIM
-                            ) &&
-                            effectiveTarget.category == MediaCategory.VIDEO
-                        ) {
-                            state.toolVideoRotation
-                        } else {
-                            com.omniformat.app.domain.model.VideoRotationOption.NONE
-                        },
-                        videoCropAspect = if (fromToolWorkspace &&
-                            activeTool in setOf(
-                                ToolWorkspaceId.CATEGORY_VIDEO,
-                                ToolWorkspaceId.WORKFLOW_VIDEO_COMPRESS,
-                                ToolWorkspaceId.WORKFLOW_MEDIA_TRIM
-                            ) &&
-                            effectiveTarget.category == MediaCategory.VIDEO
-                        ) {
-                            state.toolVideoCropAspect
-                        } else {
-                            com.omniformat.app.domain.model.VideoCropAspect.NONE
-                        },
+                        animatedFps = if (isAnim) state.toolAnimatedFps else 0,
+                        animatedMaxWidth = if (isAnim) state.toolAnimatedMaxWidth else 0,
+                        mediaSpeed = if (applyAvSpeed) state.toolMediaSpeed else 1.0f,
+                        mediaVolumePercent = if (applyAvSpeed) state.toolMediaVolumePercent else 100,
+                        audioFadeInSec = if (applyAudioFx) state.toolAudioFadeInSec else 0f,
+                        audioFadeOutSec = if (applyAudioFx) state.toolAudioFadeOutSec else 0f,
+                        audioNormalizeLoudness = applyAudioFx && state.toolAudioNormalizeLoudness,
+                        audioDenoise = applyAvSpeed && state.toolAudioDenoise,
+                        videoRotation = if (applyVideoGeo) state.toolVideoRotation else VideoRotationOption.NONE,
+                        videoCropAspect = if (applyVideoGeo) state.toolVideoCropAspect else VideoCropAspect.NONE,
                         archivePassword = archivePassword,
-                        enableScannedPdfOcr = !isExtractArchive &&
-                            file.format == FileFormat.PDF &&
-                            target in com.omniformat.app.ui.components.PDF_OCR_ELIGIBLE_TARGETS &&
-                            scannedPdfOcr,
+                        enableScannedPdfOcr = !isExtractArchive && file.format == FileFormat.PDF &&
+                            target in PDF_OCR_ELIGIBLE_TARGETS && scannedPdfOcr,
                         ocrScript = ocrScript,
                         imageEditOptions = if (!isExtractArchive && file.format.category == MediaCategory.IMAGE) {
                             imageEditOptions
-                        } else {
-                            com.omniformat.app.domain.model.ImageEditOptions()
-                        }
+                        } else ImageEditOptions()
                     )
                 }
             }
@@ -3821,7 +2524,7 @@ class HomeViewModel @Inject constructor(
             activeToolImportCount.set(0)
         }
 
-        _uiState.update { current ->
+        updateAndSyncSavedState { current ->
             if (fromToolWorkspace) {
                 current.resetToolWorkspace().copy(
                     selectedTab = OmniTab.HOME,
@@ -3835,9 +2538,9 @@ class HomeViewModel @Inject constructor(
                     extractArchiveSelected = false,
                     customOutputName = "",
                     homeArchivePassword = "",
-                    homeImageEditOptions = com.omniformat.app.domain.model.ImageEditOptions(),
+                    homeImageEditOptions = ImageEditOptions(),
                     homeEnableScannedPdfOcr = false,
-                    homeOcrScript = com.omniformat.app.domain.model.OcrScript.CHINESE
+                    homeOcrScript = OcrScript.CHINESE
                 )
             }
         }

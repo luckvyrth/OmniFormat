@@ -37,12 +37,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Draw
-import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -386,7 +380,7 @@ fun ScanEnhanceOptionsPanel(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.RestartAlt,
+                                    imageVector = OmniUiIcons.RestartAlt,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(14.dp)
@@ -1142,7 +1136,7 @@ fun PdfSignOptionsPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Draw,
+                    imageVector = OmniUiIcons.Draw,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(18.dp)
@@ -1172,7 +1166,7 @@ fun PdfSignOptionsPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.PhotoCamera,
+                    imageVector = OmniUiIcons.PhotoCamera,
                     contentDescription = null,
                     tint = if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp)
@@ -1713,7 +1707,7 @@ private fun SignaturePadDialog(
                             enabled = strokes.isNotEmpty()
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Undo,
+                                imageVector = OmniUiIcons.Undo,
                                 contentDescription = rb.signPadUndo
                             )
                         }
@@ -1725,7 +1719,7 @@ private fun SignaturePadDialog(
                             enabled = strokes.isNotEmpty() || activePoints.isNotEmpty()
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
+                                imageVector = OmniUiIcons.DeleteOutline,
                                 contentDescription = rb.signPadClear
                             )
                         }

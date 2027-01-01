@@ -364,11 +364,18 @@ class MediaStoreOutputWriter @Inject constructor(
         if (shareable.isEmpty()) return@withContext null
 
         val exportDir = File(context.cacheDir, "export_temp").apply { mkdirs() }
-        exportDir.listFiles { f -> f.isFile && f.name.startsWith("OmniFormat_batch_") && f.name.endsWith(".zip") }
-            ?.forEach { runCatching { it.delete() } }
+        pruneExpiredBatchZips(exportDir)
 
         val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
-        val zipFile = File(exportDir, "OmniFormat_batch_$stamp.zip")
+        val zipFile = run {
+            val first = File(exportDir, "OmniFormat_batch_$stamp.zip")
+            if (first.createNewFile()) {
+                first
+            } else {
+                File(exportDir, "OmniFormat_batch_${stamp}_${java.util.UUID.randomUUID().toString().take(8)}.zip")
+                    .also { it.createNewFile() }
+            }
+        }
         val usedLowerNames = mutableSetOf<String>()
         var packedCount = 0
 
@@ -612,6 +619,25 @@ class MediaStoreOutputWriter @Inject constructor(
     }
 
     companion object {
+        internal const val BATCH_ZIP_TTL_MS = 30L * 60L * 1000L
+
+        internal fun pruneExpiredBatchZips(
+            exportDir: File,
+            nowMs: Long = System.currentTimeMillis(),
+            ttlMs: Long = BATCH_ZIP_TTL_MS
+        ): Int {
+            val cutoffMs = nowMs - ttlMs
+            var deleted = 0
+            exportDir.listFiles { f ->
+                f.isFile && f.name.startsWith("OmniFormat_batch_") && f.name.endsWith(".zip")
+            }?.forEach { file ->
+                if (file.lastModified() < cutoffMs && runCatching { file.delete() }.getOrDefault(false)) {
+                    deleted++
+                }
+            }
+            return deleted
+        }
+
         fun stripExtensionIfPresent(raw: String, ext: String): String {
             val trimmed = raw.trim()
             if (ext.isBlank()) return trimmed

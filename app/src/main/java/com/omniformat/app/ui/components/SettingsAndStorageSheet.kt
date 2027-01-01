@@ -41,10 +41,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -135,6 +131,35 @@ private enum class SettingsColorThemeTab {
     DUOTONE
 }
 
+@Immutable
+internal data class WidgetPrivacyCopy(
+    val title: String,
+    val subtitle: String
+)
+
+internal fun widgetPrivacyCopy(language: AppLanguage): WidgetPrivacyCopy = when (language) {
+    AppLanguage.ZH_CN -> WidgetPrivacyCopy(
+        title = "小组件隐藏文件名",
+        subtitle = "桌面快捷组件仅显示任务完成状态，不展示原始文件名"
+    )
+    AppLanguage.ZH_TW -> WidgetPrivacyCopy(
+        title = "小工具隱藏檔名",
+        subtitle = "桌面快捷小工具僅顯示任務完成狀態，不展示原始檔名"
+    )
+    AppLanguage.EN -> WidgetPrivacyCopy(
+        title = "Hide Filename on Widget",
+        subtitle = "Show completion status only on the home screen widget"
+    )
+    AppLanguage.KO -> WidgetPrivacyCopy(
+        title = "위젯 파일명 숨기기",
+        subtitle = "홈 화면 위젯에 파일명 대신 작업 완료 상태만 표시"
+    )
+    AppLanguage.JA -> WidgetPrivacyCopy(
+        title = "ウィジェットでファイル名を隠す",
+        subtitle = "ホーム画面ウィジェットにファイル名ではなく完了状態のみ表示"
+    )
+}
+
 /**
  * Grouped 3-section appearance, optical glass, and storage settings rendered in the Settings tab.
  */
@@ -181,6 +206,8 @@ fun SettingsCardsColumn(
     onOpenBackupExport: () -> Unit = {},
     onPickBackupImport: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
+    widgetHideFilename: Boolean = false,
+    onToggleWidgetHideFilename: (Boolean) -> Unit = {},
     topContentPadding: Dp = 0.dp,
     listState: LazyListState = rememberLazyListState(),
     cardContainerColor: Color = LocalOmniColors.current.cardBackground,
@@ -305,7 +332,7 @@ fun SettingsCardsColumn(
                                             trailingIcon = if (selected) {
                                                 {
                                                     Icon(
-                                                        imageVector = Icons.Rounded.Check,
+                                                        imageVector = OmniUiIcons.Check,
                                                         contentDescription = null,
                                                         tint = accentContent,
                                                         modifier = Modifier.size(18.dp)
@@ -584,7 +611,7 @@ fun SettingsCardsColumn(
                                                         ) {
                                                             if (selected) {
                                                                 Icon(
-                                                                    imageVector = Icons.Rounded.Check,
+                                                                    imageVector = OmniUiIcons.Check,
                                                                     contentDescription = slot.label,
                                                                     tint = Color.White,
                                                                     modifier = Modifier.size(18.dp)
@@ -662,7 +689,7 @@ fun SettingsCardsColumn(
                                                             contentAlignment = Alignment.Center
                                                         ) {
                                                             Icon(
-                                                                imageVector = Icons.Rounded.Palette,
+                                                                imageVector = OmniUiIcons.Palette,
                                                                 contentDescription = strings.settingsCustomColor,
                                                                 tint = if (showCustomFill) {
                                                                     if (customColor.luminance() > 0.60f) Color(0xFF111827) else Color.White
@@ -774,7 +801,7 @@ fun SettingsCardsColumn(
                                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.SwapHoriz,
+                                                imageVector = OmniUiIcons.SwapHoriz,
                                                 contentDescription = strings.settingsDuotoneSwap,
                                                 tint = accentContent,
                                                 modifier = Modifier.size(15.dp)
@@ -1147,6 +1174,42 @@ fun SettingsCardsColumn(
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onClearHistory()
+                                }
+                            )
+                        }
+
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            thickness = 0.5.dp,
+                            color = omniColors.hairlineDivider
+                        )
+
+                        // 3.4 Home Screen Widget Filename Privacy Toggle
+                        val widgetPrivacyText = remember(appLanguage) { widgetPrivacyCopy(appLanguage) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = widgetPrivacyText.title,
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = widgetPrivacyText.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            LiquidGlassSwitch(
+                                checked = widgetHideFilename,
+                                onCheckedChange = { checked ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleWidgetHideFilename(checked)
                                 }
                             )
                         }
@@ -1648,7 +1711,7 @@ private fun DuotoneDiagonalSwatch(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Check,
+                    imageVector = OmniUiIcons.Check,
                     contentDescription = contentDescription,
                     tint = Color.White,
                     modifier = Modifier.size(14.dp)

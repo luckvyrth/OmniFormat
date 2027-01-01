@@ -20,6 +20,7 @@ import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -33,7 +34,6 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -135,9 +135,19 @@ class SpecializedDocumentEngine @Inject constructor(
                 require(entries.isNotEmpty()) { "OFD 容器为空" }
                 ZipOutputStream(BufferedOutputStream(outputFile.outputStream(), 64 * 1024)).use { zos ->
                     zos.setLevel(Deflater.DEFAULT_COMPRESSION)
+                    var totalCopied = 0L
                     entries.forEachIndexed { idx, entry ->
+                        val remainingBudget = MAX_TOTAL_COPY_BYTES - totalCopied
+                        if (remainingBudget <= 0L) {
+                            throw IllegalArgumentException(
+                                "OFD 总解压体积超过安全上限（${MAX_TOTAL_COPY_BYTES} 字节），已中止"
+                            )
+                        }
+                        val entryCap = min(MAX_ENTRY_COPY_BYTES, remainingBudget)
                         zos.putNextEntry(ZipEntry(entry.name))
-                        zip.getInputStream(entry).use { it.copyTo(zos, 64 * 1024) }
+                        totalCopied += zip.getInputStream(entry).use {
+                            BoundedStreamReader.copyBounded(it, zos, entryCap, "OFD 条目 ${entry.name}")
+                        }
                         zos.closeEntry()
                         onProgress(0.20f + 0.75f * ((idx + 1).toFloat() / entries.size))
                     }
@@ -438,9 +448,16 @@ class SpecializedDocumentEngine @Inject constructor(
         val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         page.images.forEach { img ->
             val entry = zip.findEntryIgnoreCase(img.resourcePath) ?: return@forEach
-            val bmp = runCatching {
-                zip.getInputStream(entry).use { BitmapFactory.decodeStream(it) }
-            }.getOrNull() ?: return@forEach
+            val bmp = try {
+                val imgBytes = zip.getInputStream(entry).use {
+                    BoundedStreamReader.readBoundedBytes(it, MAX_ODF_IMAGE_BYTES, "OFD 图片 ${img.resourcePath}")
+                }
+                BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.size)
+            } catch (e: IllegalArgumentException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } ?: return@forEach
             try {
                 val dst = RectF(
                     img.box.x * scale,
@@ -882,8 +899,16 @@ class SpecializedDocumentEngine @Inject constructor(
                     val href = imgEl.getAttribute("xlink:href").ifBlank { imgEl.getAttribute("href") }.trim()
                     if (href.isNotBlank()) {
                         val imgEntry = zip.getEntry(href.trimStart('/'))
-                        if (imgEntry != null && imgEntry.size in 1..(16L * 1024L * 1024L)) {
-                            val bytes = runCatching { zip.getInputStream(imgEntry).use { it.readBytes() } }.getOrNull()
+                        if (imgEntry != null) {
+                            val bytes = try {
+                                zip.getInputStream(imgEntry).use {
+                                    BoundedStreamReader.readBoundedBytes(it, MAX_ODF_IMAGE_BYTES, "ODT 图片 $href")
+                                }
+                            } catch (e: IllegalArgumentException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
                             if (bytes != null && bytes.isNotEmpty()) {
                                 val frame = imgEl.parentNode as? Element
                                 val wPt = frame?.getAttribute("svg:width")?.let(::parseOdfLengthPt)?.takeIf { it in 12f..1200f }
@@ -1055,8 +1080,16 @@ class SpecializedDocumentEngine @Inject constructor(
                 findAllDescendantsByLocalName(page, "image").forEach { imgEl ->
                     val href = imgEl.getAttribute("xlink:href").ifBlank { imgEl.getAttribute("href") }.trim()
                     val imgEntry = if (href.isNotBlank()) zip.getEntry(href.trimStart('/')) else null
-                    if (imgEntry != null && imgEntry.size in 1..(16L * 1024L * 1024L)) {
-                        val bytes = runCatching { zip.getInputStream(imgEntry).use { it.readBytes() } }.getOrNull()
+                    if (imgEntry != null) {
+                        val bytes = try {
+                            zip.getInputStream(imgEntry).use {
+                                BoundedStreamReader.readBoundedBytes(it, MAX_ODF_IMAGE_BYTES, "ODP 图片 $href")
+                            }
+                        } catch (e: IllegalArgumentException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
                         if (bytes != null && bytes.isNotEmpty()) {
                             val ext = href.substringAfterLast('.', "png").lowercase()
                             richBlocks += OfficeDocumentEngine.DocxBlock(
@@ -1151,12 +1184,22 @@ class SpecializedDocumentEngine @Inject constructor(
                 ZipOutputStream(BufferedOutputStream(outputFile.outputStream(), 64 * 1024)).use { zos ->
                     zos.setLevel(Deflater.DEFAULT_COMPRESSION)
                     val usedNames = HashSet<String>()
+                    var totalCopied = 0L
                     entriesToPack.forEachIndexed { idx, entry ->
                         currentCoroutineContext().ensureActive()
                         val rawName = entry.name.substringAfterLast('/').ifBlank { "asset_${idx + 1}" }
                         val uniqueName = deduplicateFlatEntryName(rawName, usedNames)
+                        val remainingBudget = MAX_TOTAL_COPY_BYTES - totalCopied
+                        if (remainingBudget <= 0L) {
+                            throw IllegalArgumentException(
+                                "EPUB 总解压体积超过安全上限（${MAX_TOTAL_COPY_BYTES} 字节），已中止"
+                            )
+                        }
+                        val entryCap = min(MAX_ENTRY_COPY_BYTES, remainingBudget)
                         zos.putNextEntry(ZipEntry(uniqueName))
-                        zip.getInputStream(entry).use { it.copyTo(zos, 64 * 1024) }
+                        totalCopied += zip.getInputStream(entry).use {
+                            BoundedStreamReader.copyBounded(it, zos, entryCap, "EPUB 条目 ${entry.name}")
+                        }
                         zos.closeEntry()
                         onProgress(0.25f + 0.70f * ((idx + 1).toFloat() / entriesToPack.size))
                     }
@@ -1269,11 +1312,21 @@ class SpecializedDocumentEngine @Inject constructor(
             if (includeImages) {
                 var totalImageBytes = 0L
                 for (ze in zip.entries().toList()) {
-                    if (totalImageBytes >= MAX_EPUB_TOTAL_IMAGE_BYTES) break
-                    if (!ze.isDirectory && ze.size in 1..(16L * 1024L * 1024L)) {
+                    val remainingBudget = MAX_EPUB_TOTAL_IMAGE_BYTES - totalImageBytes
+                    if (remainingBudget <= 0L) break
+                    if (!ze.isDirectory) {
                         val ext = ze.name.substringAfterLast('.', "").lowercase()
                         if (ext in IMAGE_EXTENSIONS) {
-                            val bytes = runCatching { zip.getInputStream(ze).use { it.readBytes() } }.getOrNull()
+                            val entryCap = min(MAX_EPUB_IMAGE_BYTES, remainingBudget)
+                            val bytes = try {
+                                zip.getInputStream(ze).use {
+                                    BoundedStreamReader.readBoundedBytes(it, entryCap, "EPUB 图片 ${ze.name}")
+                                }
+                            } catch (e: IllegalArgumentException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
                             if (bytes != null && bytes.isNotEmpty() && totalImageBytes + bytes.size <= MAX_EPUB_TOTAL_IMAGE_BYTES) {
                                 val pair = bytes to mimeForImageExt(ext)
                                 epubImageMap[ze.name] = pair
@@ -1286,12 +1339,24 @@ class SpecializedDocumentEngine @Inject constructor(
                 }
             }
 
+            var totalChapterBytes = 0L
             return chapterPaths.mapNotNull { path ->
                 val entry = zip.findEntryWithUrlDecode(path) ?: return@mapNotNull null
                 val chapterDir = entry.name.substringBeforeLast('/', "")
-                val rawHtml = zip.getInputStream(entry).use { it.readBytes() }.let {
-                    DocumentConverter.decodeBytesWithCharsetFallback(it)
+                val remainingChapterBudget = MAX_EPUB_TOTAL_CHAPTER_BYTES - totalChapterBytes
+                if (remainingChapterBudget <= 0L) {
+                    throw IllegalArgumentException("EPUB 章节总解压体积超过安全上限（64 MB），已中止")
                 }
+                val rawBytes = zip.getInputStream(entry).use {
+                    BoundedStreamReader.readBoundedBytes(
+                        it,
+                        min(MAX_EPUB_CHAPTER_BYTES, remainingChapterBudget),
+                        "EPUB 章节 ${entry.name}"
+                    )
+                }
+                totalChapterBytes += rawBytes.size.toLong()
+                val rawHtml = DocumentConverter.decodeBytesWithCharsetFallback(rawBytes)
+                SafeXmlGuards.rejectEntityDeclarations(rawHtml)
                 val inlinedHtml = if (includeImages && epubImageMap.isNotEmpty()) {
                     inlineEpubChapterImages(rawHtml, chapterDir, epubImageMap)
                 } else {
@@ -1885,12 +1950,22 @@ class SpecializedDocumentEngine @Inject constructor(
                     ZipOutputStream(BufferedOutputStream(outputFile.outputStream(), 64 * 1024)).use { zos ->
                         zos.setLevel(Deflater.DEFAULT_COMPRESSION)
                         val usedNames = HashSet<String>()
+                        var totalCopied = 0L
                         imageEntries.forEachIndexed { idx, entry ->
                             currentCoroutineContext().ensureActive()
                             val rawName = entry.name.substringAfterLast('/').ifBlank { "page_${idx + 1}.jpg" }
                             val uniqueName = deduplicateFlatEntryName(rawName, usedNames)
+                            val remainingBudget = MAX_TOTAL_COPY_BYTES - totalCopied
+                            if (remainingBudget <= 0L) {
+                                throw IllegalArgumentException(
+                                    "CBZ 总解压体积超过安全上限（${MAX_TOTAL_COPY_BYTES} 字节），已中止"
+                                )
+                            }
+                            val entryCap = min(MAX_ENTRY_COPY_BYTES, remainingBudget)
                             zos.putNextEntry(ZipEntry(uniqueName))
-                            zip.getInputStream(entry).use { it.copyTo(zos, 64 * 1024) }
+                            totalCopied += zip.getInputStream(entry).use {
+                                BoundedStreamReader.copyBounded(it, zos, entryCap, "CBZ 条目 ${entry.name}")
+                            }
                             zos.closeEntry()
                             onProgress(0.20f + 0.75f * ((idx + 1).toFloat() / imageEntries.size))
                         }
@@ -1907,7 +1982,9 @@ class SpecializedDocumentEngine @Inject constructor(
                     try {
                         imageEntries.forEachIndexed { idx, entry ->
                             currentCoroutineContext().ensureActive()
-                            val rawBytes = zip.getInputStream(entry).use { it.readBytes() }
+                            val rawBytes = zip.getInputStream(entry).use {
+                                BoundedStreamReader.readBoundedBytes(it, MAX_CBZ_IMAGE_BYTES, "CBZ 图片 ${entry.name}")
+                            }
                             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                             BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
                             val sample = computeInSampleSize(opts.outWidth, opts.outHeight, maxDim, maxDim)
@@ -2330,20 +2407,14 @@ class SpecializedDocumentEngine @Inject constructor(
         }.trimEnd()
     }
 
-    private fun newSafeXmlBuilder(): javax.xml.parsers.DocumentBuilder {
-        val factory = DocumentBuilderFactory.newInstance().apply {
-            isNamespaceAware = true
-            isExpandEntityReferences = false
-            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
-            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
-            runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
-        }
-        return factory.newDocumentBuilder().apply {
-            setEntityResolver { _, _ -> org.xml.sax.InputSource(java.io.StringReader("")) }
-        }
-    }
+    private fun newSafeXmlBuilder(): javax.xml.parsers.DocumentBuilder =
+        SafeXmlGuards.newSafeDocumentBuilder(namespaceAware = true, disallowDoctype = false)
 
-    private fun parseXml(input: InputStream): Document = newSafeXmlBuilder().parse(input)
+    private fun parseXml(input: InputStream): Document {
+        val bytes = BoundedStreamReader.readBoundedBytes(input, MAX_SPECIALIZED_XML_BYTES, "文档 XML")
+        SafeXmlGuards.rejectEntityDeclarations(bytes)
+        return newSafeXmlBuilder().parse(ByteArrayInputStream(bytes))
+    }
 
     private fun parseXmlString(raw: String): Document {
         val cleaned = raw.removePrefix("\uFEFF")
@@ -2351,6 +2422,7 @@ class SpecializedDocumentEngine @Inject constructor(
                 Regex("""^(<\?xml\b[^>]*?\bencoding\s*=\s*)(["'])[^"']+\2""", RegexOption.IGNORE_CASE),
                 "$1$2UTF-8$2"
             )
+        SafeXmlGuards.rejectEntityDeclarations(cleaned)
         return newSafeXmlBuilder().parse(org.xml.sax.InputSource(java.io.StringReader(cleaned)))
     }
 
@@ -2446,6 +2518,14 @@ class SpecializedDocumentEngine @Inject constructor(
     companion object {
         private const val MAX_OFD_STITCH_HEIGHT = 12_000L
         private const val MAX_OFD_STITCH_PIXELS = 40_000_000L
+        private const val MAX_SPECIALIZED_XML_BYTES = 32L * 1024L * 1024L
+        private const val MAX_ODF_IMAGE_BYTES = 16L * 1024L * 1024L
+        private const val MAX_EPUB_IMAGE_BYTES = 16L * 1024L * 1024L
+        private const val MAX_EPUB_CHAPTER_BYTES = 16L * 1024L * 1024L
+        private const val MAX_EPUB_TOTAL_CHAPTER_BYTES = 64L * 1024L * 1024L
+        private const val MAX_CBZ_IMAGE_BYTES = 24L * 1024L * 1024L
+        private const val MAX_ENTRY_COPY_BYTES = 64L * 1024L * 1024L
+        private const val MAX_TOTAL_COPY_BYTES = 256L * 1024L * 1024L
         private const val MAX_EPUB_TOTAL_IMAGE_BYTES = 48L * 1024L * 1024L
         private const val MAX_SPECIALIZED_TEXT_BYTES = 48L * 1024L * 1024L
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")

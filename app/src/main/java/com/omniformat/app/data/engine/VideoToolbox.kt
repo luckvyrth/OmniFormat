@@ -6,14 +6,22 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
+import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.FFmpegSession
+import com.arthenica.ffmpegkit.FFmpegSessionCompleteCallback
 import com.arthenica.ffmpegkit.FFprobeKit
+import com.arthenica.ffmpegkit.LogCallback
+import com.arthenica.ffmpegkit.ReturnCode
+import com.arthenica.ffmpegkit.StatisticsCallback
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.MediaCategory
 import com.omniformat.app.domain.model.QualityPreset
 import com.omniformat.app.domain.model.VideoCropAspect
 import com.omniformat.app.domain.model.VideoRotationOption
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
 import java.io.File
@@ -24,6 +32,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -154,6 +163,9 @@ class VideoToolbox @Inject constructor(
                 zos.flush()
             }
             written
+        } catch (cancel: CancellationException) {
+            outputZip.delete()
+            throw cancel
         } catch (_: Throwable) {
             0
         } finally {
@@ -181,42 +193,64 @@ class VideoToolbox @Inject constructor(
         val tempDir = File(outputZip.parentFile ?: sourceFile.parentFile, "frames_${System.nanoTime()}").apply { mkdirs() }
         try {
             val info = runCatching {
-                com.arthenica.ffmpegkit.FFprobeKit.getMediaInformation(sourceFile.absolutePath).mediaInformation
+                FFprobeKit.getMediaInformation(sourceFile.absolutePath).mediaInformation
             }.getOrNull()
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             val durationSec = info?.duration?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 10.0
             val targetFps = (36.0 / durationSec).coerceIn(0.05, 1.0)
             val pattern = File(tempDir, "frame_%03d.jpg").absolutePath
             val qScale = quality.pick("5", "3", "2")
             val vf = "fps=${String.format(Locale.US, "%.4f", targetFps)}," +
                 "scale='if(gte(iw,ih),min($maxSide,iw),-2)':'if(gte(iw,ih),-2,min($maxSide,ih))'"
-            val session = com.arthenica.ffmpegkit.FFmpegKit.executeWithArguments(
-                arrayOf(
-                    "-hide_banner", "-y",
-                    "-i", sourceFile.absolutePath,
-                    "-map", "0:v:0", "-an", "-sn",
-                    "-vf", vf,
-                    "-frames:v", "40",
-                    "-q:v", qScale,
-                    pattern
-                )
+            val args = arrayOf(
+                "-hide_banner", "-y",
+                "-i", sourceFile.absolutePath,
+                "-map", "0:v:0", "-an", "-sn",
+                "-vf", vf,
+                "-frames:v", "40",
+                "-q:v", qScale,
+                pattern
             )
-            if (!com.arthenica.ffmpegkit.ReturnCode.isSuccess(session.returnCode)) return 0
+            val returnCode = suspendCancellableCoroutine { cont ->
+                val session: FFmpegSession = FFmpegKit.executeWithArgumentsAsync(
+                    args,
+                    FFmpegSessionCompleteCallback { finished ->
+                        if (cont.isActive) cont.resume(finished.returnCode)
+                    },
+                    LogCallback { },
+                    StatisticsCallback { }
+                )
+                cont.invokeOnCancellation { FFmpegKit.cancel(session.sessionId) }
+            }
+            if (ReturnCode.isCancel(returnCode)) {
+                outputZip.delete()
+                throw CancellationException("抽帧已取消")
+            }
+            if (!ReturnCode.isSuccess(returnCode)) return 0
             val frames = tempDir.listFiles { f -> f.isFile && f.name.endsWith(".jpg") }
                 ?.sortedBy { it.name }
                 .orEmpty()
             if (frames.isEmpty()) return 0
-            ZipOutputStream(BufferedOutputStream(outputZip.outputStream(), 64 * 1024)).use { zos ->
-                zos.setLevel(Deflater.DEFAULT_COMPRESSION)
-                frames.forEachIndexed { idx, frameFile ->
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    zos.putNextEntry(ZipEntry(frameFile.name))
-                    frameFile.inputStream().use { it.copyTo(zos, 64 * 1024) }
-                    zos.closeEntry()
-                    onProgress(0.55f + 0.38f * ((idx + 1).toFloat() / frames.size))
+            try {
+                ZipOutputStream(BufferedOutputStream(outputZip.outputStream(), 64 * 1024)).use { zos ->
+                    zos.setLevel(Deflater.DEFAULT_COMPRESSION)
+                    frames.forEachIndexed { idx, frameFile ->
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        zos.putNextEntry(ZipEntry(frameFile.name))
+                        frameFile.inputStream().use { it.copyTo(zos, 64 * 1024) }
+                        zos.closeEntry()
+                        onProgress(0.55f + 0.38f * ((idx + 1).toFloat() / frames.size))
+                    }
+                    zos.flush()
                 }
-                zos.flush()
+            } catch (t: Throwable) {
+                outputZip.delete()
+                throw t
             }
             return frames.size
+        } catch (cancel: CancellationException) {
+            outputZip.delete()
+            throw cancel
         } finally {
             tempDir.deleteRecursively()
         }

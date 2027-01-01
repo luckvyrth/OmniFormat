@@ -4,6 +4,8 @@ import android.content.Context
 import com.omniformat.app.data.io.FormatSniffer
 import com.omniformat.app.data.io.MediaStoreOutputWriter
 import com.omniformat.app.data.io.OutputFileResult
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.ConversionTask
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.MediaCategory
@@ -60,7 +62,9 @@ class ConversionCoordinator @Inject constructor(
         onProgress: (Float) -> Unit
     ): OutputFileResult = withContext(Dispatchers.IO) {
         val sources = task.sourcePaths.map(::File)
-        require(sources.isNotEmpty() && sources.all { it.exists() }) { "缓存源文件已失效，请重新导入" }
+        if (sources.isEmpty() || sources.any { !it.exists() || !it.isFile || !it.canRead() }) {
+            throw ConversionException(ConversionError.SourceMissing)
+        }
 
         val target = task.targetFormat
         val tempOut = File(exportTempDir, "${UUID.randomUUID()}.${target.extension}")
@@ -94,9 +98,13 @@ class ConversionCoordinator @Inject constructor(
             }
 
             if (task.pipelineSpecJson.isNotBlank()) {
-                val parsedPipeline = com.omniformat.app.domain.model.ConversionPipeline.fromJson(
+                val pipelineJson = try {
                     org.json.JSONObject(task.pipelineSpecJson)
-                ) ?: throw IllegalArgumentException("自动化流水线配置无效或步骤格式不兼容")
+                } catch (e: org.json.JSONException) {
+                    throw ConversionException(ConversionError.InvalidPipelineConfig, e)
+                }
+                val parsedPipeline = com.omniformat.app.domain.model.ConversionPipeline.fromJson(pipelineJson)
+                    ?: throw ConversionException(ConversionError.InvalidPipelineConfig)
                 val outcome = pipelineExecutor.execute(
                     sources = sources.map { it to detectFormat(it) },
                     pipeline = parsedPipeline,
@@ -143,8 +151,11 @@ class ConversionCoordinator @Inject constructor(
                         imageEditsApplied = true
                     }
                     if (!isFinalHop && outcome?.extensionOverride != null) {
-                        throw UnsupportedOperationException(
-                            "多页文档转换中间产物为打包文件（.${outcome.extensionOverride}），无法直接继续转为 ${target.label}"
+                        throw ConversionException(
+                            ConversionError.UnsupportedConversion(
+                                sourceLabel = ".${outcome.extensionOverride}",
+                                targetLabel = target.label
+                            )
                         )
                     }
                     if (isFinalHop && outcome != null) {
@@ -191,7 +202,12 @@ class ConversionCoordinator @Inject constructor(
                             onPageProgress = pageCallback,
                             onProgress = progress
                         )
-                        else -> throw UnsupportedOperationException("离线 OCR 暂不支持导出为 ${target.label}")
+                        else -> throw ConversionException(
+                            ConversionError.UnsupportedConversion(
+                                sourceLabel = "OCR",
+                                targetLabel = target.label
+                            )
+                        )
                     }
                 }
 
@@ -340,18 +356,23 @@ class ConversionCoordinator @Inject constructor(
                                 mimeTypeOverride = "application/zip"
                             }
                         }
-                        PdfTaskAction.SIGN_PDF -> pdfToolbox.signPdf(
-                            sourceFile = sources.first(),
-                            signatureImageFile = File(task.pdfSignImagePath),
-                            pageIndex = task.pdfSignPageIndex,
-                            scope = task.pdfSignPageScope,
-                            centerXRatio = task.pdfSignCenterXRatio,
-                            centerYRatio = task.pdfSignCenterYRatio,
-                            widthRatio = task.pdfSignWidthRatio,
-                            outputFile = tempOut,
-                            dateText = task.pdfSignDateFormat.formatDate(),
-                            onProgress = progress
-                        )
+                        PdfTaskAction.SIGN_PDF -> {
+                            if (task.pdfSignImagePath.isBlank() || !File(task.pdfSignImagePath).isFile) {
+                                throw ConversionException(ConversionError.SourceMissing)
+                            }
+                            pdfToolbox.signPdf(
+                                sourceFile = sources.first(),
+                                signatureImageFile = File(task.pdfSignImagePath),
+                                pageIndex = task.pdfSignPageIndex,
+                                scope = task.pdfSignPageScope,
+                                centerXRatio = task.pdfSignCenterXRatio,
+                                centerYRatio = task.pdfSignCenterYRatio,
+                                widthRatio = task.pdfSignWidthRatio,
+                                outputFile = tempOut,
+                                dateText = task.pdfSignDateFormat.formatDate(),
+                                onProgress = progress
+                            )
+                        }
                         PdfTaskAction.PRIVACY_REDACT -> privacySecurityEngine.runPrivacyRedaction(
                             sourceFile = sources.first(),
                             sourceFormat = task.sourceFormat,
@@ -421,7 +442,7 @@ class ConversionCoordinator @Inject constructor(
                                 ?: sources.first()
                             val subSrc = sources.firstOrNull { detectFormat(it).category == MediaCategory.SUBTITLE }
                                 ?: sources.getOrNull(1)
-                                ?: throw IllegalArgumentException("请同时选择一个视频文件和一个字幕文件（SRT/VTT/ASS）")
+                                ?: throw ConversionException(ConversionError.MissingSubtitleFile)
                             videoToolbox.mergeSubtitleIntoVideo(
                                 videoFile = videoSrc,
                                 subtitleFile = subSrc,
@@ -744,7 +765,12 @@ class ConversionCoordinator @Inject constructor(
                 outputFile = outputFile,
                 onProgress = onProgress
             )
-            else -> throw UnsupportedOperationException("暂不支持 ${sourceFormat.label} → ${targetFormat.label}")
+            else -> throw ConversionException(
+                ConversionError.UnsupportedConversion(
+                    sourceLabel = sourceFormat.label,
+                    targetLabel = targetFormat.label
+                )
+            )
         }
         return null
     }
@@ -762,7 +788,12 @@ class ConversionCoordinator @Inject constructor(
         source.category == MediaCategory.DATA -> Engine.DATA
         source.category == MediaCategory.DOCUMENT -> Engine.DOCUMENT
         source.category == MediaCategory.FONT -> Engine.FONT
-        else -> throw UnsupportedOperationException("暂不支持 ${source.label} → ${target.label}")
+        else -> throw ConversionException(
+            ConversionError.UnsupportedConversion(
+                sourceLabel = source.label,
+                targetLabel = target.label
+            )
+        )
     }
 
     private enum class Engine {
@@ -798,7 +829,12 @@ class ConversionCoordinator @Inject constructor(
             source.category == MediaCategory.DATA -> Engine.DATA
             source.category == MediaCategory.DOCUMENT -> Engine.DOCUMENT
             source.category == MediaCategory.FONT -> Engine.FONT
-            else -> throw UnsupportedOperationException("暂不支持 ${source.label} → ${target.label}")
+            else -> throw ConversionException(
+                ConversionError.UnsupportedConversion(
+                    sourceLabel = source.label,
+                    targetLabel = target.label
+                )
+            )
         }
     }
 

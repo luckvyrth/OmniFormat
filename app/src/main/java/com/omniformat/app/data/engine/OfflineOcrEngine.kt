@@ -41,6 +41,9 @@ import com.tom_roush.pdfbox.pdmodel.font.PDType0Font
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageXYZDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import com.tom_roush.pdfbox.util.Matrix
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -335,17 +338,27 @@ class OfflineOcrEngine @Inject constructor(
         script: OcrScript = OcrScript.CHINESE,
         onPageProgress: ((currentPage: Int, totalPages: Int) -> Unit)? = null,
         onProgress: (Float) -> Unit
-    ): List<OcrLayoutBuilder.OcrPageResult> = withContext(Dispatchers.IO) {
+    ): List<OcrLayoutBuilder.OcrPageResult> =
+        recognizeSourcesGrouped(sources, script, onPageProgress, onProgress).flatMap { it.second }
+
+    private suspend fun recognizeSourcesGrouped(
+        sources: List<Pair<File, FileFormat>>,
+        script: OcrScript = OcrScript.CHINESE,
+        onPageProgress: ((currentPage: Int, totalPages: Int) -> Unit)? = null,
+        onProgress: (Float) -> Unit
+    ): List<Pair<String, List<OcrLayoutBuilder.OcrPageResult>>> = withContext(Dispatchers.IO) {
         require(sources.isNotEmpty()) { "请至少选择一个图片或 PDF 文件进行离线 OCR" }
         val totalPages = countTotalInputPages(sources).coerceAtLeast(1)
         require(totalPages <= MAX_OCR_PAGES) {
             "单次离线 OCR 最多支持 $MAX_OCR_PAGES 页（当前共 $totalPages 页），请先用「PDF 拆分提取」分段处理"
         }
-        val pages = mutableListOf<OcrLayoutBuilder.OcrPageResult>()
+        val grouped = mutableListOf<Pair<String, List<OcrLayoutBuilder.OcrPageResult>>>()
         var processedPages = 0
 
-        for ((file, format) in sources) {
+        for ((sourceIdx, entry) in sources.withIndex()) {
+            val (file, format) = entry
             currentCoroutineContext().ensureActive()
+            val sourcePages = mutableListOf<OcrLayoutBuilder.OcrPageResult>()
             if (format == FileFormat.PDF) {
                 openPdfRendererSafely(file) { renderer ->
                     val count = renderer.pageCount
@@ -358,7 +371,7 @@ class OfflineOcrEngine @Inject constructor(
                             try {
                                 bmp.eraseColor(Color.WHITE)
                                 pdfPage.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                pages += recognizeBitmap(bmp, pageIndex = processedPages, script = script)
+                                sourcePages += recognizeBitmap(bmp, pageIndex = processedPages, script = script)
                             } finally {
                                 bmp.recycle()
                             }
@@ -376,15 +389,16 @@ class OfflineOcrEngine @Inject constructor(
                     maxSideOverride = MAX_OCR_LONGEST_SIDE_PX
                 )
                 try {
-                    pages += recognizeBitmap(bmp, pageIndex = processedPages, script = script)
+                    sourcePages += recognizeBitmap(bmp, pageIndex = processedPages, script = script)
                 } finally {
                     if (!bmp.isRecycled) bmp.recycle()
                 }
                 processedPages++
                 onProgress(0.08f + 0.80f * (processedPages.toFloat() / totalPages))
             }
+            grouped += resolveSourceDisplayTitle(file, sourceIdx) to sourcePages
         }
-        pages
+        grouped
     }
 
     /**
@@ -399,11 +413,11 @@ class OfflineOcrEngine @Inject constructor(
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
         try {
-            val pages = recognizeSources(sources, script = script, onPageProgress = onPageProgress, onProgress = onProgress)
+            val grouped = recognizeSourcesGrouped(sources, script = script, onPageProgress = onPageProgress, onProgress = onProgress)
             currentCoroutineContext().ensureActive()
             val content = when (targetFormat) {
-                FileFormat.MARKDOWN -> OcrLayoutBuilder.buildMarkdown(pages)
-                else -> OcrLayoutBuilder.buildPlainText(pages)
+                FileFormat.MARKDOWN -> buildMultiSourceMarkdown(grouped)
+                else -> OcrLayoutBuilder.buildPlainText(grouped.flatMap { it.second })
             }
             if (content.isBlank()) {
                 throw IllegalStateException("未在图片或文档中识别到可读文字（请确认画面清晰并选择对应识别语言）")
@@ -426,9 +440,9 @@ class OfflineOcrEngine @Inject constructor(
         onProgress: (Float) -> Unit
     ): List<OfficeDocumentEngine.DocxBlock> = withContext(Dispatchers.IO) {
         try {
-            val pages = recognizeSources(sources, script = script, onPageProgress = onPageProgress, onProgress = onProgress)
+            val grouped = recognizeSourcesGrouped(sources, script = script, onPageProgress = onPageProgress, onProgress = onProgress)
             currentCoroutineContext().ensureActive()
-            val blocks = OcrLayoutBuilder.buildDocxBlocks(pages)
+            val blocks = buildMultiSourceDocxBlocks(grouped)
             if (blocks.isEmpty()) {
                 throw IllegalStateException("未在图片或文档中识别到可读文字（请确认画面清晰并选择对应识别语言）")
             }
@@ -544,8 +558,9 @@ class OfflineOcrEngine @Inject constructor(
                 val (font, openResource) = loadTrueTypeFontForPdfBox(pdDoc, ttfCandidate)
                 collectionToClose = openResource
                 var pageCounter = 0
+                val sourceAnchors = mutableListOf<Pair<String, PDPage>>()
 
-                forEachRenderedSourcePage(sources, visualMaxSide, pdfRenderScale) { pageBmp, origWidthPt, origHeightPt ->
+                forEachRenderedSourcePage(sources, visualMaxSide, pdfRenderScale) { pageBmp, origWidthPt, origHeightPt, sourceIndex, pageInSourceIndex ->
                     currentCoroutineContext().ensureActive()
                     onPageProgress?.invoke(pageCounter + 1, totalPages)
                     val ocrResult = recognizeBitmap(pageBmp, pageIndex = pageCounter, allowAutoOrientation = true, enableDeskew = false, script = script)
@@ -566,6 +581,9 @@ class OfflineOcrEngine @Inject constructor(
                         val (pageW, pageH) = resolveTargetPdfPagePt(visualBmp.width, visualBmp.height, adjOrigW, adjOrigH)
                         val pdPage = PDPage(PDRectangle(pageW, pageH))
                         pdDoc.addPage(pdPage)
+                        if (sources.size > 1 && pageInSourceIndex == 0) {
+                            sourceAnchors += resolveSourceDisplayTitle(sources[sourceIndex].first, sourceIndex) to pdPage
+                        }
 
                         val opaqueBmp = if (visualBmp.hasAlpha()) flattenAlphaToWhite(visualBmp) else visualBmp
                         val ownsOpaque = opaqueBmp !== visualBmp
@@ -623,6 +641,9 @@ class OfflineOcrEngine @Inject constructor(
                     onProgress(0.08f + 0.84f * (pageCounter.toFloat() / totalPages))
                 }
 
+                if (sources.size > 1) {
+                    attachSourceDocumentOutline(pdDoc, sourceAnchors)
+                }
                 pdDoc.save(outputFile)
             }
         } finally {
@@ -648,11 +669,15 @@ class OfflineOcrEngine @Inject constructor(
         }
         val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         var pageCounter = 0
+        val sourcePageAnchors = mutableListOf<Pair<String, Int>>()
 
         try {
-            forEachRenderedSourcePage(sources, visualMaxSide, pdfRenderScale) { pageBmp, origWidthPt, origHeightPt ->
+            forEachRenderedSourcePage(sources, visualMaxSide, pdfRenderScale) { pageBmp, origWidthPt, origHeightPt, sourceIndex, pageInSourceIndex ->
                 currentCoroutineContext().ensureActive()
                 onPageProgress?.invoke(pageCounter + 1, totalPages)
+                if (sources.size > 1 && pageInSourceIndex == 0) {
+                    sourcePageAnchors += resolveSourceDisplayTitle(sources[sourceIndex].first, sourceIndex) to pageCounter
+                }
                 val ocrResult = recognizeBitmap(pageBmp, pageIndex = pageCounter, allowAutoOrientation = true, enableDeskew = false, script = script)
                 val orderedLines = OcrLayoutBuilder.sortLinesInReadingOrder(ocrResult.lines, ocrResult.widthPx, stripHalfWidthKatakana = script != OcrScript.JAPANESE)
 
@@ -741,7 +766,7 @@ class OfflineOcrEngine @Inject constructor(
         } finally {
             pdfDocument.close()
         }
-        optimizeSearchablePdfStreams(outputFile, jpegQuality)
+        optimizeSearchablePdfStreams(outputFile, jpegQuality, sourcePageAnchors)
     }
 
     /**
@@ -751,8 +776,13 @@ class OfflineOcrEngine @Inject constructor(
      *    even in PDF layer inspectors or when extracting/hiding the image layer.
      * 2. Recompresses Flate-encoded raster page images into compact DCT/JPEG streams when smaller,
      *    leaving Skia's subsetted CFF/TTF CJK fonts & `/ToUnicode` CMaps 100% intact.
+     * 3. Attaches per-source document outline bookmarks when merging multiple input sources.
      */
-    private suspend fun optimizeSearchablePdfStreams(pdfFile: File, jpegQuality: Float) {
+    private suspend fun optimizeSearchablePdfStreams(
+        pdfFile: File,
+        jpegQuality: Float,
+        sourcePageAnchors: List<Pair<String, Int>> = emptyList()
+    ) {
         if (!pdfFile.exists() || pdfFile.length() < 300L) return
         val optimizedTmp = File(pdfFile.parentFile, "${pdfFile.name}.opt3tr.tmp")
         try {
@@ -789,6 +819,18 @@ class OfflineOcrEngine @Inject constructor(
                                 if (!bmp.isRecycled) bmp.recycle()
                             }
                         }
+                    }
+                }
+                if (sourcePageAnchors.size > 1) {
+                    val pdAnchors = sourcePageAnchors.mapNotNull { (title, pageIdx) ->
+                        if (pageIdx in 0 until doc.numberOfPages) {
+                            title to doc.getPage(pageIdx)
+                        } else {
+                            null
+                        }
+                    }
+                    if (attachSourceDocumentOutline(doc, pdAnchors) != null) {
+                        modifiedAny = true
                     }
                 }
                 if (modifiedAny) {
@@ -870,9 +912,16 @@ class OfflineOcrEngine @Inject constructor(
         sources: List<Pair<File, FileFormat>>,
         visualMaxSide: Int,
         pdfRenderScale: Float,
-        block: suspend (bitmap: Bitmap, origWidthPt: Float?, origHeightPt: Float?) -> Unit
+        block: suspend (
+            bitmap: Bitmap,
+            origWidthPt: Float?,
+            origHeightPt: Float?,
+            sourceIndex: Int,
+            pageInSourceIndex: Int
+        ) -> Unit
     ) {
-        for ((file, format) in sources) {
+        for ((sourceIndex, entry) in sources.withIndex()) {
+            val (file, format) = entry
             currentCoroutineContext().ensureActive()
             if (format == FileFormat.PDF) {
                 openPdfRendererSafely(file) { renderer ->
@@ -887,7 +936,7 @@ class OfflineOcrEngine @Inject constructor(
                             try {
                                 bmp.eraseColor(Color.WHITE)
                                 pdfPage.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                block(bmp, origW, origH)
+                                block(bmp, origW, origH, sourceIndex, idx)
                             } finally {
                                 bmp.recycle()
                             }
@@ -902,7 +951,7 @@ class OfflineOcrEngine @Inject constructor(
                     maxSideOverride = visualMaxSide
                 )
                 try {
-                    block(bmp, null, null)
+                    block(bmp, null, null, sourceIndex, 0)
                 } finally {
                     if (!bmp.isRecycled) bmp.recycle()
                 }
@@ -1112,6 +1161,8 @@ class OfflineOcrEngine @Inject constructor(
         private const val TARGET_UPSCALE_SIDE_PX = 1440
         private const val MAX_OCR_LONGEST_SIDE_PX = 2400
         private const val PDF_OCR_RENDER_SCALE = 2.2f
+        private val UUID_PREFIX_REGEX =
+            Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}_+")
 
         internal fun computeWeightedMedianAngle(lines: List<OcrLayoutBuilder.OcrLine>): Float {
             if (lines.isEmpty()) return 0f
@@ -1150,6 +1201,97 @@ class OfflineOcrEngine @Inject constructor(
                 }
             }
             return score
+        }
+
+        internal fun resolveSourceDisplayTitle(file: File, index: Int): String {
+            val strippedName = UUID_PREFIX_REGEX.replaceFirst(file.name, "")
+            val hadUuidPrefix = strippedName != file.name
+            val stem = strippedName.substringBeforeLast('.', missingDelimiterValue = strippedName)
+            val raw = if (hadUuidPrefix) stem else stem.ifBlank { strippedName }
+            return sanitizeSectionTitle(raw, index)
+        }
+
+        private fun sanitizeSectionTitle(raw: String, index: Int): String {
+            val sanitized = DocumentConverter.sanitizeXmlText(raw)
+                .replace(Regex("[\\r\\n\\t]+"), " ")
+                .trim()
+                .take(120)
+            return sanitized.ifBlank { "Document ${index + 1}" }
+        }
+
+        /**
+         * Attaches a PDF document outline bookmark per source file's landing page.
+         * Only creates the outline when merging multiple sources (`entries.size > 1`)
+         * to keep single-image searchable PDFs free of redundant bookmarks.
+         */
+        internal fun attachSourceDocumentOutline(
+            document: PDDocument,
+            entries: List<Pair<String, PDPage>>
+        ): PDDocumentOutline? {
+            if (entries.size <= 1) return null
+            val outline = PDDocumentOutline()
+            entries.forEachIndexed { idx, (rawTitle, page) ->
+                val destination = PDPageXYZDestination().apply {
+                    setPage(page)
+                    page.mediaBox?.let {
+                        if (it.upperRightY.isFinite()) top = it.upperRightY.roundToInt()
+                    }
+                }
+                val item = PDOutlineItem().apply {
+                    title = sanitizeSectionTitle(rawTitle, idx)
+                    setDestination(destination)
+                }
+                outline.addLast(item)
+            }
+            outline.openNode()
+            document.documentCatalog.documentOutline = outline
+            return outline
+        }
+
+        /**
+         * Renders Markdown output for one or more OCR sources, inserting H1 section headings
+         * with each source display name only when merging multiple sources.
+         */
+        internal fun buildMultiSourceMarkdown(
+            groupedPages: List<Pair<String, List<OcrLayoutBuilder.OcrPageResult>>>
+        ): String {
+            if (groupedPages.size <= 1) {
+                return OcrLayoutBuilder.buildMarkdown(groupedPages.flatMap { it.second })
+            }
+            val sections = mutableListOf<String>()
+            groupedPages.forEachIndexed { idx, (rawTitle, pages) ->
+                val body = OcrLayoutBuilder.buildMarkdown(pages)
+                if (body.isBlank()) return@forEachIndexed
+                val heading = "# ${sanitizeSectionTitle(rawTitle, idx)}"
+                sections += "$heading\n\n$body"
+            }
+            return sections.joinToString("\n\n---\n\n")
+        }
+
+        /**
+         * Builds DOCX blocks for one or more OCR sources, inserting H1 section headings
+         * (with page breaks between sources) only when merging multiple sources.
+         */
+        internal fun buildMultiSourceDocxBlocks(
+            groupedPages: List<Pair<String, List<OcrLayoutBuilder.OcrPageResult>>>
+        ): List<OfficeDocumentEngine.DocxBlock> {
+            if (groupedPages.size <= 1) {
+                return OcrLayoutBuilder.buildDocxBlocks(groupedPages.flatMap { it.second })
+            }
+            val out = mutableListOf<OfficeDocumentEngine.DocxBlock>()
+            groupedPages.forEachIndexed { idx, (rawTitle, pages) ->
+                val bodyBlocks = OcrLayoutBuilder.buildDocxBlocks(pages, pageBreakBeforeFirst = false)
+                if (bodyBlocks.isEmpty()) return@forEachIndexed
+                out += OfficeDocumentEngine.DocxBlock(
+                    text = sanitizeSectionTitle(rawTitle, idx),
+                    headingLevel = 1,
+                    isBold = true,
+                    keepNext = true,
+                    pageBreakBefore = out.isNotEmpty()
+                )
+                out.addAll(bodyBlocks)
+            }
+            return out
         }
 
         internal fun resolveTargetPdfPagePt(

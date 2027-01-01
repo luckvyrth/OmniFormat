@@ -16,6 +16,8 @@
 | `work/ConversionWorker.kt` | 前台串行转换 Worker、进度节流通知、失败任务缓存保留（供 A3 重试）、对比原图留存 |
 | `work/ConversionWorkScheduler.kt` | 唯一串行队列调度、孤儿任务对账与取消 |
 | `work/ConversionNotifier.kt` | 进度与汇总通知构建 |
+| `app/src/main/baseline-prof.txt` | `v1.3.0` ART 热点预编译配置文件（原生打包为 `assets/dexopt/baseline.prof`） |
+| `app/src/androidTest/.../V130ComposeUiFlowInstrumentedTest.kt` | `v1.3.0` BOM 托管 Compose UI 核心流真机自动化测试 |
 
 ---
 
@@ -27,6 +29,7 @@
 | `domain/model/ToolWorkspace.kt` | 37 项 `ToolWorkspaceId`（8 大分类 + 29 项定向专项工具）与能力声明 `ToolWorkspaceSpec` |
 | `domain/model/ConversionRecipe.kt` | 4 组内置精选配方与用户自建全参数一键配方模型 |
 | `domain/model/ConversionPipeline.kt` | `v1.2.0` 5 域 26 步多步串联自动化流程模型（2–5 步、`PDF_LOCKED` 终端锁、旧 `"MEDIA"` 迁移）、4 组内置精选与强类型格式契约校验器 `PipelineValidator` |
+| `domain/model/ConversionError.kt` | `v1.3.0` 强类型转换失败语义错误码模型（`ConversionError` / `ConversionException`） |
 | `domain/model/AppearanceSettings.kt` | `ThemeMode`、`AccentPreset`、`ColorStyle`、16 组 `DuotonePreset`、`TileStyle`、`SliderStyle`、`LiquidGlassLevel`、`AppLanguage` |
 | `domain/routing/FormatRouter.kt` | 93 格式全部合法目标路由表 |
 | `domain/routing/RoutePlanner.kt` | 单跳 / 多跳最短高保真转换路径规划（含 `HTML` 图文枢纽权重） |
@@ -45,10 +48,12 @@
 | `DocumentConverter.kt` / `PdfLayoutExtractor.kt` | 72pt 排版渲染引擎、双坐标 PDF→DOCX 提取、矢量图/表格分离、居中与制表位还原 |
 | `OfficeDocumentEngine.kt` / `LegacyOle2Container.kt` / `LegacyDocParser.kt` / `LegacyOfficeBinaryReaders.kt` | DOCX/XLSX/PPTX 富文本与原生表格、PDF→XLSX 表格直出、纯离线旧版 `.doc/.xls/.ppt` |
 | `SpecializedDocumentEngine.kt` | OFD/EPUB/FB2/CBZ/RTF/ODT/ODS/ODP/EML/MHTML 互转 |
-| `PdfToolbox.kt` | PDF 合并/拆分/压缩/转长图/抽图/抽字/页面管理/AES-128 加解密/斜纹水印/批量页码/电子签章 |
+| `PdfToolbox.kt` | PDF 合并/拆分/压缩/转长图/抽图/抽字/页面管理/AES-256 加密与 AES-128/256 解密/斜纹水印/批量页码/电子签章 |
+| `SafeParsingGuards.kt` | 64 KB 分块重叠窗口 XML 实体膨胀预检与不信任 `ZipEntry.size` 的有界流读写守卫 |
 | `OfflineOcrEngine.kt` / `OcrLayoutBuilder.kt` | 中/日/韩离线 ML Kit OCR、自动旋正与倾斜纠偏、表格识别、`3 Tr` 双层可搜索 PDF |
 | `DocumentSuiteEngine.kt` | 拍照文档扫描增强（纯 Kotlin 光照白平衡 + 4 点单应性透视拉平）、1:1 物理毫米 A4 证件/发票合拼、照片透明抠章 |
-| `PrivacySecurityEngine.kt` | 图片/PDF 隐私马赛克/模糊/纯色打码（PDF 涂抹页真栅格化毁字）、12 格式元数据清零与隐私体检报告 |
+| `PrivacySecurityEngine.kt` | 图片/PDF 隐私马赛克/模糊/纯色打码（PDF 涂抹页真栅格化毁字）、全格式元数据清零（含 OOXML 无损与 GIF 流式清注释）与隐私体检报告 |
+| `MediaFileInspector.kt` | `v1.3.0` 纯离线只读媒体/PDF/OOXML/归档/字体技术体检引擎（零新增依赖） |
 | `ArchiveConverter.kt` | ZIP(AES-256/GBK)/7Z/RAR/TAR/TBZ2/TXZ 打包、目录浏览、免解压速览、按需勾选解压、双层 Zip-Slip 拦截 |
 | `FontConverter.kt` / `BrotliLiteEncoder.kt` | 纯 Kotlin RFC 7932 Brotli + W3C WOFF 2.0 双向无损字体转换（TTF/OTF/WOFF/WOFF2/TTC） |
 | `SubtitleConverter.kt` / `DataConverter.kt` | 字幕与歌词互转；JSON/YAML/TOML/XML/CSV/TSV/INI/PROPERTIES/VCF/ICS 数据互转 |
@@ -71,7 +76,11 @@
 
 ## 5. 四大核心 UI 文件快速分区坐标（不拆分，按区直达）
 
-### A. `ui/home/HomeViewModel.kt`（状态中枢）
+### A. `ui/home/HomeViewModel.kt`（状态中枢 + 4 域协同控制器，已瘦身至 `2,574` 行）
+- `HomeSavedStateBridge.kt`：进程恢复桥接，仅读写非敏感导航与表单枚举状态（严禁落盘密码与文件路径）
+- `SettingsAppearanceController.kt`：主题/双色极性/语言/圆角/卡片滑块皮肤/子目录与小组件隐私开关控制器
+- `PipelineFlowController.kt`：流水线运行器、编辑器、自定义流程增删与运行控制器
+- `HistoryTaskController.kt`：取消、重试、删除、重命名、产物继续处理及 `MediaFileInspector` 文件体检控制器
 - `HomeUiState` 与状态互斥纯函数（`applyDuotonePreset` / `applySwitchToSingleColorMode` 等）：文件前段（~L68–270）
 - 任务观察、启动孤儿清扫与统计汇总（`observeTasks` / `retainedTaskSourcePaths`）：~L320–465
 - 首页文件导入与常规转换（`importUris` / `startConversion`）：~L470–855 & L2090+
@@ -97,6 +106,9 @@
 
 ## 6. 独立小组件文件（遵循新功能独立建文件原则）
 - `ui/components/OmniBrandIcons.kt`：全站 37 枚 `I2` 建筑单线图标 + `T1` 底栏四宫格双态图标 + 加粗圆润无框操作矢量（`ActionChevronRight`/`ActionChevronLeft`/`ActionChevronDown`/`ActionChevronUp`/`ActionArrowForward`/`ActionArrowUp`/`ActionArrowDown`/`ActionClose`/`ActionPlus`）与流程域/节点图标映射
+- `ui/components/OmniUiIcons.kt`：`v1.3.0` 50 枚手绘圆润无框通用 UI 矢量（含底栏 `HomeFilled`/`SettingsFilled` 实心选中态与 `Info` 图标，彻底移除 `material-icons-extended`）
+- `ui/components/FileInspectionDialog.kt`：`v1.3.0` 同心超椭圆 5 语言文件体检详情弹窗（含一键复制摘要）
+- `ui/theme/ConversionErrorFormatter.kt`：`v1.3.0` 5 语种错误码本地化映射引擎（零跨语言简体中文泄漏）
 - `ui/theme/OmniStrings.kt` & `OmniStrings{ZhCn,ZhTw,En,Ko,Ja}.kt`：11 组 `@Immutable` 字符串类定义与 5 语种无损拆分模块（共享单例缓存）
 - `ui/components/ContinueProcessingSheet.kt`：`A1` 历史产物一键继续处理底抽屉（格式路由表 + 兼容流程直达）
 - `ui/components/QuickShareOverlaySheet.kt`：`v1.1.0` 外部分享极速快转轻浮层（智能置顶目标格 + 兼容一键配方/流程直达 + 无缝切高级配置）

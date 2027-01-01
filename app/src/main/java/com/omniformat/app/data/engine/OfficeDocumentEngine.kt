@@ -9,6 +9,7 @@ import org.json.JSONObject
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
 import java.util.zip.Deflater
@@ -17,7 +18,7 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
-import javax.xml.parsers.DocumentBuilderFactory
+import kotlin.math.min
 
 /**
  * Pure offline OOXML Office document engine (`DOCX`, `XLSX`, `PPTX`) using standard `ZipFile` +
@@ -763,8 +764,15 @@ class OfficeDocumentEngine @Inject constructor(
             fun emitImageRef(ref: ParsedDocxImageRef, defaultAlign: Int, pageBreak: Boolean): Boolean {
                 val zipPath = relMap[ref.relId] ?: return false
                 val imgEntry = zip.getEntry(zipPath) ?: return false
-                if (imgEntry.size !in 1..(24L * 1024L * 1024L)) return false
-                val bytes = runCatching { zip.getInputStream(imgEntry).use { it.readBytes() } }.getOrNull() ?: return false
+                val bytes = try {
+                    zip.getInputStream(imgEntry).use {
+                        BoundedStreamReader.readBoundedBytes(it, MAX_DOCX_IMAGE_BYTES, "DOCX 图片 $zipPath")
+                    }
+                } catch (e: IllegalArgumentException) {
+                    throw e
+                } catch (_: Exception) {
+                    return false
+                }
                 if (bytes.isEmpty()) return false
                 val ext = zipPath.substringAfterLast('.', "png").lowercase()
                 val mime = extToImageMime(ext)
@@ -1113,7 +1121,13 @@ class OfficeDocumentEngine @Inject constructor(
 
     private fun parseOoxmlRels(zip: ZipFile, relsEntryPath: String, baseDir: String): Map<String, String> {
         val entry = zip.getEntry(relsEntryPath) ?: return emptyMap()
-        val dom = runCatching { zip.getInputStream(entry).use { parseXml(it) } }.getOrNull() ?: return emptyMap()
+        val dom = try {
+            zip.getInputStream(entry).use { parseXml(it) }
+        } catch (e: IllegalArgumentException) {
+            throw e
+        } catch (_: Exception) {
+            return emptyMap()
+        }
         val map = mutableMapOf<String, String>()
         val children = dom.documentElement.childNodes
         for (i in 0 until children.length) {
@@ -1164,8 +1178,13 @@ class OfficeDocumentEngine @Inject constructor(
 
     private fun parseDocxStyles(zip: ZipFile): Pair<DocxStyleDef, Map<String, DocxStyleDef>> {
         val entry = zip.getEntry("word/styles.xml") ?: return DocxStyleDef() to emptyMap()
-        val dom = runCatching { zip.getInputStream(entry).use { parseXml(it) } }.getOrNull()
-            ?: return DocxStyleDef() to emptyMap()
+        val dom = try {
+            zip.getInputStream(entry).use { parseXml(it) }
+        } catch (e: IllegalArgumentException) {
+            throw e
+        } catch (_: Exception) {
+            return DocxStyleDef() to emptyMap()
+        }
 
         fun attr(el: Element, localAttr: String = "val"): String {
             val attrs = el.attributes
@@ -1362,7 +1381,7 @@ class OfficeDocumentEngine @Inject constructor(
         ZipFile(file).use { zip ->
             val presRelMap = parseOoxmlRels(zip, "ppt/_rels/presentation.xml.rels", "ppt")
             val orderedSlidePaths = zip.getEntry("ppt/presentation.xml")?.let { presEntry ->
-                runCatching {
+                try {
                     val presDom = zip.getInputStream(presEntry).use { parseXml(it) }
                     val sldIdLst = findFirstChildByLocalName(presDom.documentElement, "sldIdLst")
                     sldIdLst?.let { lst ->
@@ -1374,7 +1393,11 @@ class OfficeDocumentEngine @Inject constructor(
                             rId?.let { presRelMap[it] }?.takeIf { path -> zip.getEntry(path) != null }
                         }
                     }
-                }.getOrNull()
+                } catch (e: IllegalArgumentException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
             }.orEmpty()
 
             val slideEntries = if (orderedSlidePaths.isNotEmpty()) {
@@ -1426,8 +1449,16 @@ class OfficeDocumentEngine @Inject constructor(
                                 if (localName(a) == "embed" && a.nodeValue.isNotBlank()) {
                                     val targetPath = relMap[a.nodeValue]
                                     val imgEntry = targetPath?.let { zip.getEntry(it) }
-                                    if (imgEntry != null && imgEntry.size in 1..(16L * 1024L * 1024L)) {
-                                        val bytes = runCatching { zip.getInputStream(imgEntry).use { it.readBytes() } }.getOrNull()
+                                    if (imgEntry != null) {
+                                        val bytes = try {
+                                            zip.getInputStream(imgEntry).use {
+                                                BoundedStreamReader.readBoundedBytes(it, MAX_PPTX_IMAGE_BYTES, "PPTX 图片 $targetPath")
+                                            }
+                                        } catch (e: IllegalArgumentException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                            null
+                                        }
                                         if (bytes != null && bytes.isNotEmpty()) {
                                             val ext = targetPath.substringAfterLast('.', "png")
                                             slideImages += bytes to extToImageMime(ext)
@@ -2063,6 +2094,7 @@ class OfficeDocumentEngine @Inject constructor(
             ZipOutputStream(BufferedOutputStream(outputZip.outputStream(), 64 * 1024)).use { zos ->
                 zos.setLevel(Deflater.DEFAULT_COMPRESSION)
                 val usedNames = HashSet<String>()
+                var totalCopied = 0L
                 mediaEntries.forEachIndexed { idx, entry ->
                     val rawName = entry.name.substringAfterLast('/').ifBlank { "media_${idx + 1}" }
                     var uniqueName = rawName
@@ -2073,8 +2105,17 @@ class OfficeDocumentEngine @Inject constructor(
                     while (!usedNames.add(uniqueName.lowercase())) {
                         uniqueName = "${base}_${seq++}$ext"
                     }
+                    val remainingBudget = MAX_MEDIA_TOTAL_COPY_BYTES - totalCopied
+                    if (remainingBudget <= 0L) {
+                        throw IllegalArgumentException(
+                            "媒体总解压体积超过安全上限（${MAX_MEDIA_TOTAL_COPY_BYTES} 字节），已中止"
+                        )
+                    }
+                    val entryCap = min(MAX_MEDIA_ENTRY_COPY_BYTES, remainingBudget)
                     zos.putNextEntry(ZipEntry(uniqueName))
-                    zip.getInputStream(entry).use { it.copyTo(zos, 64 * 1024) }
+                    totalCopied += zip.getInputStream(entry).use {
+                        BoundedStreamReader.copyBounded(it, zos, entryCap, "媒体条目 ${entry.name}")
+                    }
                     zos.closeEntry()
                     onProgress(0.25f + 0.70f * ((idx + 1).toFloat() / mediaEntries.size))
                 }
@@ -2100,7 +2141,13 @@ class OfficeDocumentEngine @Inject constructor(
 
     private fun parseXlsxDateStyleIndices(zip: ZipFile): Set<Int> {
         val entry = zip.getEntry("xl/styles.xml") ?: return emptySet()
-        val dom = runCatching { zip.getInputStream(entry).use { parseXml(it) } }.getOrNull() ?: return emptySet()
+        val dom = try {
+            zip.getInputStream(entry).use { parseXml(it) }
+        } catch (e: IllegalArgumentException) {
+            throw e
+        } catch (_: Exception) {
+            return emptySet()
+        }
         val customDateFmtIds = mutableSetOf<Int>()
         val numFmts = findFirstChildByLocalName(dom.documentElement, "numFmts")
         if (numFmts != null) {
@@ -2346,10 +2393,14 @@ class OfficeDocumentEngine @Inject constructor(
 
     // ---------------------------------------------------------------- XML DOM helpers
 
-    private fun parseXml(input: InputStream) = DocumentBuilderFactory.newInstance().apply {
-        isNamespaceAware = true
-        runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
-    }.newDocumentBuilder().parse(input)
+    private fun parseXml(input: InputStream): org.w3c.dom.Document {
+        val bytes = BoundedStreamReader.readBoundedBytes(input, MAX_OOXML_XML_BYTES, "OOXML XML")
+        SafeXmlGuards.rejectEntityDeclarations(bytes)
+        return SafeXmlGuards.newSafeDocumentBuilder(
+            namespaceAware = true,
+            disallowDoctype = true
+        ).parse(ByteArrayInputStream(bytes))
+    }
 
     private fun localName(node: Node): String =
         node.localName ?: node.nodeName.substringAfter(':')
@@ -2466,6 +2517,11 @@ class OfficeDocumentEngine @Inject constructor(
     }
 
     companion object {
+        private const val MAX_OOXML_XML_BYTES = 32L * 1024L * 1024L
+        private const val MAX_DOCX_IMAGE_BYTES = 24L * 1024L * 1024L
+        private const val MAX_PPTX_IMAGE_BYTES = 16L * 1024L * 1024L
+        private const val MAX_MEDIA_ENTRY_COPY_BYTES = 64L * 1024L * 1024L
+        private const val MAX_MEDIA_TOTAL_COPY_BYTES = 256L * 1024L * 1024L
         private val STRICT_XLSX_NUMBER_REGEX = Regex("^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$")
         private val BUILTIN_EXCEL_DATE_FMT_IDS = setOf(14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47)
     }

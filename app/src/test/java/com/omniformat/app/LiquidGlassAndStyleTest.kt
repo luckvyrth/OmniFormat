@@ -93,7 +93,6 @@ class LiquidGlassAndStyleTest {
             "uniform float uCornerRadius;",
             "uniform float uBevelWidth;",
             "uniform float uRefractionPx;",
-            "uniform float uDispersionPx;",
             "uniform float uSaturation;",
             "uniform float uRimIntensity;",
             "uniform float uMagnify;",
@@ -105,6 +104,7 @@ class LiquidGlassAndStyleTest {
         for (token in requiredTokens) {
             assertTrue("AGSL source missing required token: $token", src.contains(token))
         }
+        assertFalse("AGSL source must not retain dead uDispersionPx uniform", src.contains("uDispersionPx"))
     }
 
     @Test
