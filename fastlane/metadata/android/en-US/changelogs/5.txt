@@ -1,0 +1,4 @@
+- 5-domain, 26-step offline Flows (2-5 steps, PDF_LOCKED lock, separate PDF/ZIP passwords, 2-card runner/editor & zero-capsule step picker)
+- Tools v4: Formats | Tools | Flows, state persistence, subtitle-free cards with corner watermarks & pinned ● Preset items
+- Bold rounded frameless action icons across Flows, Tools & Settings
+- Offline AES-256 encrypted backup & atomic two-phase restore (Zip-Slip & bomb guards); 0 INTERNET permission

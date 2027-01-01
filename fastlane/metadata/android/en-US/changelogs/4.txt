@@ -1,0 +1,4 @@
+- Compress images to an exact KB target budget (JPG/WebP/HEIC) with smart downscaling
+- Smart A4 PDF pagination for tall screenshots that snaps cuts to whitespace without slicing text
+- Video rotation, even-aligned aspect cropping & meeting voice noise reduction
+- Compact Quick-Convert overlay when sharing files from other apps

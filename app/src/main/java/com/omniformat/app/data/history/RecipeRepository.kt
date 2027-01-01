@@ -105,6 +105,24 @@ class RecipeRepository @Inject constructor(
         }
     }
 
+    suspend fun customRecipesSnapshot(): List<ConversionRecipe> {
+        loaded.await()
+        return writeLock.withLock { _customRecipes.value }
+    }
+
+    suspend fun replaceCustomRecipes(importedCustom: List<ConversionRecipe>) = withContext(Dispatchers.IO) {
+        loaded.await()
+        val sanitized = importedCustom
+            .filter { !it.isBuiltIn && it.id !in BUILT_IN_IDS && it.name.isNotBlank() }
+            .distinctBy { it.id }
+            .take(MAX_CUSTOM_RECIPES)
+        writeLock.withLock {
+            _customRecipes.value = sanitized
+            _allRecipes.value = sanitized + ConversionRecipe.BUILT_IN_PRESETS
+            writeToDisk(sanitized)
+        }
+    }
+
     private fun readFromDisk(): List<ConversionRecipe> {
         if (!file.exists()) return emptyList()
         return runCatching {
@@ -169,6 +187,9 @@ class RecipeRepository @Inject constructor(
             put("audioFadeInSec", recipe.audioFadeInSec.takeIf { it.isFinite() }?.toDouble() ?: 0.0)
             put("audioFadeOutSec", recipe.audioFadeOutSec.takeIf { it.isFinite() }?.toDouble() ?: 0.0)
             put("audioNormalizeLoudness", recipe.audioNormalizeLoudness)
+            put("audioDenoise", recipe.audioDenoise)
+            put("videoRotation", recipe.videoRotation.name)
+            put("videoCropAspect", recipe.videoCropAspect.name)
             put("pdfPageNumberFormat", recipe.pdfPageNumberFormat.name)
             put("pdfPageNumberPosition", recipe.pdfPageNumberPosition.name)
             put("pdfPageNumberFontSize", recipe.pdfPageNumberFontSize.takeIf { it.isFinite() }?.toDouble() ?: 11.0)
@@ -213,6 +234,8 @@ class RecipeRepository @Inject constructor(
                     put("watermarkOpacity", recipe.imageEditOptions.watermarkOpacity.takeIf { it.isFinite() }?.toDouble() ?: 0.25)
                     put("watermarkColorArgb", recipe.imageEditOptions.watermarkColorArgb)
                     put("watermarkTiled", recipe.imageEditOptions.watermarkTiled)
+                    put("targetSizeKb", recipe.imageEditOptions.targetSizeKb)
+                    put("splitLongImageToA4Pages", recipe.imageEditOptions.splitLongImageToA4Pages)
                 }
             )
         }
@@ -248,7 +271,9 @@ class RecipeRepository @Inject constructor(
                         .let { if (it.isFinite()) it else 0.25f }
                         .coerceIn(0.05f, 0.80f),
                     watermarkColorArgb = editObj.optLong("watermarkColorArgb", 0xFF1F2937L),
-                    watermarkTiled = editObj.optBoolean("watermarkTiled", true)
+                    watermarkTiled = editObj.optBoolean("watermarkTiled", true),
+                    targetSizeKb = editObj.optInt("targetSizeKb", 0).coerceIn(0, 20_480),
+                    splitLongImageToA4Pages = editObj.optBoolean("splitLongImageToA4Pages", false)
                 )
             } else {
                 ImageEditOptions()
@@ -281,6 +306,13 @@ class RecipeRepository @Inject constructor(
                 audioFadeInSec = safeFloat("audioFadeInSec", 0f, 0f, 5f),
                 audioFadeOutSec = safeFloat("audioFadeOutSec", 0f, 0f, 5f),
                 audioNormalizeLoudness = obj.optBoolean("audioNormalizeLoudness", false),
+                audioDenoise = obj.optBoolean("audioDenoise", false),
+                videoRotation = runCatching {
+                    com.omniformat.app.domain.model.VideoRotationOption.valueOf(obj.optString("videoRotation", "NONE"))
+                }.getOrDefault(com.omniformat.app.domain.model.VideoRotationOption.NONE),
+                videoCropAspect = runCatching {
+                    com.omniformat.app.domain.model.VideoCropAspect.valueOf(obj.optString("videoCropAspect", "NONE"))
+                }.getOrDefault(com.omniformat.app.domain.model.VideoCropAspect.NONE),
                 pdfPageNumberFormat = runCatching {
                     com.omniformat.app.domain.model.PdfPageNumberFormat.valueOf(obj.optString("pdfPageNumberFormat", "PAGE_OF_TOTAL"))
                 }.getOrDefault(com.omniformat.app.domain.model.PdfPageNumberFormat.PAGE_OF_TOTAL),

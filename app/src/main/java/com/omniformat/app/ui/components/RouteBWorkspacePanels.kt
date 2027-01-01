@@ -38,10 +38,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.PhotoCamera
@@ -969,7 +966,7 @@ fun A4LayoutOptionsPanel(
                         },
                         enabled = clampedPreviewPage > 0
                     ) {
-                        Icon(imageVector = Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null)
+                        Icon(imageVector = OmniBrandIcons.NavBackArrow, contentDescription = null)
                     }
                     Text(
                         text = rb.a4PreviewPageBadge(clampedPreviewPage + 1, totalPreviewPages),
@@ -986,7 +983,7 @@ fun A4LayoutOptionsPanel(
                         },
                         enabled = clampedPreviewPage + 1 < totalPreviewPages
                     ) {
-                        Icon(imageVector = Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null)
+                        Icon(imageVector = OmniBrandIcons.ActionArrowForward, contentDescription = null)
                     }
                 }
             }
@@ -1411,7 +1408,7 @@ fun PdfSignOptionsPanel(
                         },
                         enabled = clampedPageIdx > 0
                     ) {
-                        Icon(imageVector = Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null)
+                        Icon(imageVector = OmniBrandIcons.NavBackArrow, contentDescription = null)
                     }
                     Text(
                         text = rb.signPageIndicator(clampedPageIdx + 1, safePageCount),
@@ -1428,7 +1425,7 @@ fun PdfSignOptionsPanel(
                         },
                         enabled = clampedPageIdx + 1 < safePageCount
                     ) {
-                        Icon(imageVector = Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null)
+                        Icon(imageVector = OmniBrandIcons.ActionArrowForward, contentDescription = null)
                     }
                 }
             }
@@ -1613,7 +1610,7 @@ private fun SavedSignatureTile(
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = Icons.Rounded.Close,
+                imageVector = OmniBrandIcons.ActionClose,
                 contentDescription = deleteDesc,
                 tint = Color.White,
                 modifier = Modifier.size(12.dp)

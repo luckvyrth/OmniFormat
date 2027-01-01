@@ -84,7 +84,15 @@ class ImageConverter @Inject constructor(
         }
 
         if (targetFormat == FileFormat.PDF) {
-            if (editOptions.hasAnyTransform) {
+            val hasPixelEdits = editOptions.grayscale ||
+                editOptions.trimTransparent ||
+                editOptions.hasScaleChange ||
+                editOptions.rotation != ImageRotationOption.NONE ||
+                editOptions.flipHorizontal ||
+                editOptions.flipVertical ||
+                editOptions.cropAspect != ImageCropAspect.NONE ||
+                editOptions.watermarkText.isNotBlank()
+            if (hasPixelEdits) {
                 val pdfMaxSide = when (quality) {
                     QualityPreset.FAST_COMPRESS -> 1240
                     QualityPreset.RECOMMENDED -> 1654
@@ -101,7 +109,25 @@ class ImageConverter @Inject constructor(
                 if (edited !== decoded && !decoded.isRecycled) decoded.recycle()
                 onProgress(0.70f)
                 try {
-                    writeSingleBitmapToPdf(edited, outputFile)
+                    if (editOptions.splitLongImageToA4Pages && LongImagePdfEngine.isLongImage(edited.width, edited.height)) {
+                        val pdfDocument = PdfDocument()
+                        try {
+                            LongImagePdfEngine.writeBitmapAsPaginatedA4Pdf(
+                                bitmap = edited,
+                                pdfDocument = pdfDocument,
+                                startPageNumber = 1,
+                                onProgress = { p -> onProgress(0.70f + 0.24f * p) }
+                            )
+                            outputFile.outputStream().use { out ->
+                                pdfDocument.writeTo(out)
+                                out.flush()
+                            }
+                        } finally {
+                            pdfDocument.close()
+                        }
+                    } else {
+                        writeSingleBitmapToPdf(edited, outputFile)
+                    }
                     onProgress(0.95f)
                 } finally {
                     if (!edited.isRecycled) edited.recycle()
@@ -112,6 +138,7 @@ class ImageConverter @Inject constructor(
                 sources = listOf(sourceFile to sourceFormat),
                 quality = quality,
                 outputFile = outputFile,
+                splitLongImages = editOptions.splitLongImageToA4Pages,
                 onProgress = onProgress
             )
             return@withContext ImageExportResult(outputFile)
@@ -127,6 +154,7 @@ class ImageConverter @Inject constructor(
             !editOptions.flipVertical &&
             editOptions.cropAspect == ImageCropAspect.NONE &&
             editOptions.imageQualityPercent == 100 &&
+            editOptions.targetSizeKb <= 0 &&
             editOptions.watermarkText.isBlank()
         if (pureExifStrip && imagePrivacyAndLivePhotoEngine.stripExifLossless(sourceFile, outputFile, sourceFormat)) {
             onProgress(0.95f)
@@ -153,15 +181,25 @@ class ImageConverter @Inject constructor(
                 edited
             }
             try {
-                compressBitmap(
-                    bitmap = bitmapToWrite,
-                    targetFormat = targetFormat,
-                    quality = quality,
-                    outputFile = outputFile,
-                    imageQualityPercent = editOptions.imageQualityPercent,
-                    multiSizeIco = editOptions.multiSizeIco
-                )
-                onProgress(0.92f)
+                if (editOptions.targetSizeKb > 0 && ImageTargetSizeEngine.supportsTargetSizeKb(targetFormat)) {
+                    ImageTargetSizeEngine.compressToTargetKb(
+                        bitmap = bitmapToWrite,
+                        targetFormat = targetFormat,
+                        targetSizeKb = editOptions.targetSizeKb,
+                        outputFile = outputFile,
+                        onProgress = onProgress
+                    )
+                } else {
+                    compressBitmap(
+                        bitmap = bitmapToWrite,
+                        targetFormat = targetFormat,
+                        quality = quality,
+                        outputFile = outputFile,
+                        imageQualityPercent = editOptions.imageQualityPercent,
+                        multiSizeIco = editOptions.multiSizeIco
+                    )
+                    onProgress(0.92f)
+                }
             } finally {
                 if (bitmapToWrite !== edited) {
                     bitmapToWrite.recycle()
@@ -306,6 +344,52 @@ class ImageConverter @Inject constructor(
         } catch (t: Throwable) {
             zipFile.delete()
             throw t
+        } finally {
+            if (!decoded.isRecycled) decoded.recycle()
+        }
+    }
+
+    /**
+     * Slices a raster image into individual grid tile files inside [outputDir] (for multi-step
+     * pipelines so downstream image steps can watermark/compress each tile before packing).
+     */
+    internal suspend fun splitImageToGridFiles(
+        sourceFile: File,
+        sourceFormat: FileFormat,
+        targetFormat: FileFormat,
+        gridMode: com.omniformat.app.domain.model.ImageGridMode,
+        quality: QualityPreset,
+        outputDir: File,
+        baseNamePrefix: String = "grid",
+        onProgress: (Float) -> Unit
+    ): List<Pair<File, FileFormat>> = withContext(Dispatchers.IO) {
+        onProgress(0.10f)
+        val decoded = decodeBitmapSafely(sourceFile, sourceFormat, quality)
+        val rects = computeGridTileRects(decoded.width, decoded.height, gridMode.cols, gridMode.rows)
+        val outputs = mutableListOf<Pair<File, FileFormat>>()
+        try {
+            rects.forEachIndexed { idx, rect ->
+                currentCoroutineContext().ensureActive()
+                val tile = Bitmap.createBitmap(decoded, rect[0], rect[1], rect[2], rect[3])
+                try {
+                    val toWrite = if ((targetFormat == FileFormat.JPG || targetFormat == FileFormat.HEIC) && tile.hasAlpha()) {
+                        flattenAlphaWithColor(tile, Color.WHITE)
+                    } else {
+                        tile
+                    }
+                    try {
+                        val out = File(outputDir, String.format(java.util.Locale.US, "%s_%02d.%s", baseNamePrefix, idx + 1, targetFormat.extension))
+                        compressBitmap(toWrite, targetFormat, quality, out)
+                        outputs += out to targetFormat
+                    } finally {
+                        if (toWrite !== tile && !toWrite.isRecycled) toWrite.recycle()
+                    }
+                } finally {
+                    if (!tile.isRecycled) tile.recycle()
+                }
+                onProgress(0.20f + 0.76f * ((idx + 1).toFloat() / rects.size.coerceAtLeast(1)))
+            }
+            outputs
         } finally {
             if (!decoded.isRecycled) decoded.recycle()
         }
@@ -465,6 +549,7 @@ class ImageConverter @Inject constructor(
         sources: List<Pair<File, FileFormat>>,
         quality: QualityPreset,
         outputFile: File,
+        splitLongImages: Boolean = false,
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
         require(sources.isNotEmpty()) { "至少需要一张图片来生成 PDF" }
@@ -472,8 +557,27 @@ class ImageConverter @Inject constructor(
         val filterPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         try {
             val total = sources.size.toFloat()
+            var nextPageNumber = 1
             sources.forEachIndexed { index, (file, format) ->
                 ensureActive()
+                val baseProgress = 0.12f + 0.78f * (index / total)
+                val spanProgress = 0.78f / total
+
+                if (splitLongImages) {
+                    val streamedNextPage = LongImagePdfEngine.tryAppendLongFileViaRegionDecoder(
+                        sourceFile = file,
+                        sourceFormat = format,
+                        quality = quality,
+                        pdfDocument = pdfDocument,
+                        startPageNumber = nextPageNumber,
+                        onProgress = { p -> onProgress(baseProgress + spanProgress * p) }
+                    )
+                    if (streamedNextPage != null) {
+                        nextPageNumber = streamedNextPage
+                        return@forEachIndexed
+                    }
+                }
+
                 val pdfMaxSide = when (quality) {
                     QualityPreset.FAST_COMPRESS -> 1240
                     QualityPreset.RECOMMENDED -> 1654
@@ -481,31 +585,41 @@ class ImageConverter @Inject constructor(
                 }
                 val bitmap = decodeBitmapSafely(file, format, quality, maxSideOverride = pdfMaxSide)
                 try {
-                    val isLandscape = bitmap.width > bitmap.height * 1.15f
-                    val pageWidth = if (isLandscape) A4_HEIGHT_PT else A4_WIDTH_PT
-                    val pageHeight = if (isLandscape) A4_WIDTH_PT else A4_HEIGHT_PT
-                    val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, index + 1).create()
-                    val page = pdfDocument.startPage(pageInfo)
+                    if (splitLongImages && LongImagePdfEngine.isLongImage(bitmap.width, bitmap.height)) {
+                        nextPageNumber = LongImagePdfEngine.writeBitmapAsPaginatedA4Pdf(
+                            bitmap = bitmap,
+                            pdfDocument = pdfDocument,
+                            startPageNumber = nextPageNumber,
+                            onProgress = { p -> onProgress(baseProgress + spanProgress * p) }
+                        )
+                    } else {
+                        val isLandscape = bitmap.width > bitmap.height * 1.15f
+                        val pageWidth = if (isLandscape) A4_HEIGHT_PT else A4_WIDTH_PT
+                        val pageHeight = if (isLandscape) A4_WIDTH_PT else A4_HEIGHT_PT
+                        val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, nextPageNumber).create()
+                        val page = pdfDocument.startPage(pageInfo)
 
-                    val canvas = page.canvas
-                    canvas.drawColor(Color.WHITE)
+                        val canvas = page.canvas
+                        canvas.drawColor(Color.WHITE)
 
-                    val margin = 20f
-                    val availW = pageWidth - margin * 2f
-                    val availH = pageHeight - margin * 2f
-                    val scale = min(availW / bitmap.width.toFloat(), availH / bitmap.height.toFloat())
-                    val drawW = bitmap.width * scale
-                    val drawH = bitmap.height * scale
-                    val left = (pageWidth - drawW) / 2f
-                    val top = (pageHeight - drawH) / 2f
-                    val dest = RectF(left, top, left + drawW, top + drawH)
+                        val margin = 20f
+                        val availW = pageWidth - margin * 2f
+                        val availH = pageHeight - margin * 2f
+                        val scale = min(availW / bitmap.width.toFloat(), availH / bitmap.height.toFloat())
+                        val drawW = bitmap.width * scale
+                        val drawH = bitmap.height * scale
+                        val left = (pageWidth - drawW) / 2f
+                        val top = (pageHeight - drawH) / 2f
+                        val dest = RectF(left, top, left + drawW, top + drawH)
 
-                    canvas.drawBitmap(bitmap, null, dest, filterPaint)
-                    pdfDocument.finishPage(page)
+                        canvas.drawBitmap(bitmap, null, dest, filterPaint)
+                        pdfDocument.finishPage(page)
+                        nextPageNumber++
+                    }
                 } finally {
                     bitmap.recycle()
                 }
-                onProgress(0.15f + 0.72f * ((index + 1) / total))
+                onProgress(baseProgress + spanProgress)
             }
 
             outputFile.outputStream().use { out ->
@@ -692,6 +806,45 @@ class ImageConverter @Inject constructor(
                 )
             }
         }
+    }
+
+    /**
+     * Renders PDF pages to individual image files inside [outputDir] (capped at [maxPages] for OOM/disk safety)
+     * so multi-step pipelines can run downstream image watermarking, compression, or stitching.
+     */
+    internal suspend fun renderPdfToImageFiles(
+        pdfFile: File,
+        targetFormat: FileFormat,
+        quality: QualityPreset,
+        outputDir: File,
+        baseNamePrefix: String = "page",
+        maxPages: Int = 150,
+        onProgress: (Float) -> Unit
+    ): List<Pair<File, FileFormat>> = withContext(Dispatchers.IO) {
+        val scale = when (quality) {
+            QualityPreset.FAST_COMPRESS -> 1.5f
+            QualityPreset.RECOMMENDED -> 2.0f
+            QualityPreset.LOSSLESS -> 2.8f
+        }
+        val outputs = mutableListOf<Pair<File, FileFormat>>()
+        val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+        pfd.use { descriptor ->
+            PdfRenderer(descriptor).use { renderer ->
+                val pageCount = renderer.pageCount
+                require(pageCount > 0) { "PDF 文件不包含任何页面" }
+                require(pageCount <= maxPages) { "PDF 页数（$pageCount）超过单次流水线安全上限（$maxPages 页）" }
+                for (index in 0 until pageCount) {
+                    currentCoroutineContext().ensureActive()
+                    val out = File(outputDir, String.format(java.util.Locale.US, "%s_%03d.%s", baseNamePrefix, index + 1, targetFormat.extension))
+                    renderPdfPage(renderer, index, scale) { bitmap ->
+                        compressBitmap(bitmap, targetFormat, quality, out)
+                    }
+                    outputs += out to targetFormat
+                    onProgress(0.08f + 0.88f * ((index + 1).toFloat() / pageCount))
+                }
+            }
+        }
+        outputs
     }
 
     private inline fun renderPdfPage(

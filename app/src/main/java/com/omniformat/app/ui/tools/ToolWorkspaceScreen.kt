@@ -34,12 +34,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -237,6 +233,11 @@ fun ToolWorkspaceContent(
     audioFadeInSec: Float = 0f,
     audioFadeOutSec: Float = 0f,
     audioNormalizeLoudness: Boolean = false,
+    audioDenoise: Boolean = false,
+    videoRotation: com.omniformat.app.domain.model.VideoRotationOption =
+        com.omniformat.app.domain.model.VideoRotationOption.NONE,
+    videoCropAspect: com.omniformat.app.domain.model.VideoCropAspect =
+        com.omniformat.app.domain.model.VideoCropAspect.NONE,
     pdfPageNumberFormat: com.omniformat.app.domain.model.PdfPageNumberFormat =
         com.omniformat.app.domain.model.PdfPageNumberFormat.PAGE_OF_TOTAL,
     pdfPageNumberPosition: com.omniformat.app.domain.model.PdfPageNumberPosition =
@@ -309,6 +310,9 @@ fun ToolWorkspaceContent(
     onChangeAudioFadeIn: (Float) -> Unit = {},
     onChangeAudioFadeOut: (Float) -> Unit = {},
     onToggleAudioNormalizeLoudness: (Boolean) -> Unit = {},
+    onToggleAudioDenoise: (Boolean) -> Unit = {},
+    onSelectVideoRotation: (com.omniformat.app.domain.model.VideoRotationOption) -> Unit = {},
+    onSelectVideoCropAspect: (com.omniformat.app.domain.model.VideoCropAspect) -> Unit = {},
     onSelectPdfPageNumberFormat: (com.omniformat.app.domain.model.PdfPageNumberFormat) -> Unit = {},
     onSelectPdfPageNumberPosition: (com.omniformat.app.domain.model.PdfPageNumberPosition) -> Unit = {},
     onChangePdfPageNumberFontSize: (Float) -> Unit = {},
@@ -484,7 +488,7 @@ fun ToolWorkspaceContent(
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Add,
+                                        imageVector = OmniBrandIcons.ActionPlus,
                                         contentDescription = null,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -651,7 +655,7 @@ fun ToolWorkspaceContent(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Add,
+                                        imageVector = OmniBrandIcons.ActionPlus,
                                         contentDescription = null,
                                         tint = primary,
                                         modifier = Modifier.size(15.dp)
@@ -1152,12 +1156,29 @@ fun ToolWorkspaceContent(
                                     onChangeSpeed = onChangeMediaSpeed,
                                     onChangeVolume = onChangeMediaVolume,
                                     showAudioEnhancements = showAudioEnhancements,
+                                    showAudioDenoise = true,
                                     fadeInSec = audioFadeInSec,
                                     fadeOutSec = audioFadeOutSec,
                                     normalizeLoudness = audioNormalizeLoudness,
+                                    audioDenoise = audioDenoise,
                                     onChangeFadeIn = onChangeAudioFadeIn,
                                     onChangeFadeOut = onChangeAudioFadeOut,
-                                    onToggleNormalizeLoudness = onToggleAudioNormalizeLoudness
+                                    onToggleNormalizeLoudness = onToggleAudioNormalizeLoudness,
+                                    onToggleAudioDenoise = onToggleAudioDenoise
+                                )
+                            }
+
+                            val showVideoTransform = (toolId == ToolWorkspaceId.CATEGORY_VIDEO ||
+                                toolId == ToolWorkspaceId.WORKFLOW_VIDEO_COMPRESS ||
+                                spec.isMediaTrimWorkspace) &&
+                                selectedTarget?.category == MediaCategory.VIDEO
+                            if (showVideoTransform) {
+                                Spacer(modifier = Modifier.height(14.dp))
+                                com.omniformat.app.ui.components.VideoTransformOptionsPanel(
+                                    rotation = videoRotation,
+                                    cropAspect = videoCropAspect,
+                                    onSelectRotation = onSelectVideoRotation,
+                                    onSelectCropAspect = onSelectVideoCropAspect
                                 )
                             }
 
@@ -1420,6 +1441,20 @@ fun ToolWorkspaceContent(
                                 )
                             }
 
+                            val showStandaloneLongPdfSwitch = !showImageSlider &&
+                                selectedTarget == FileFormat.PDF &&
+                                (toolId == ToolWorkspaceId.WORKFLOW_MERGE_PDF ||
+                                    (toolId == ToolWorkspaceId.CATEGORY_IMAGE && stagedFiles.size > 1))
+                            if (showStandaloneLongPdfSwitch) {
+                                Spacer(modifier = Modifier.height(16.dp))
+                                com.omniformat.app.ui.components.LongImagePdfSplitSwitchRow(
+                                    checked = imageEditOptions.splitLongImageToA4Pages,
+                                    onCheckedChange = { checked ->
+                                        onUpdateImageEditOptions { it.copy(splitLongImageToA4Pages = checked) }
+                                    }
+                                )
+                            }
+
                             val showArchivePassword = when {
                                 spec.isArchiveExtractWorkspace ->
                                     stagedFiles.isEmpty() || stagedFiles.any {
@@ -1548,6 +1583,9 @@ fun ToolWorkspaceContent(
                                 audioFadeInSec < 0.05f &&
                                 audioFadeOutSec < 0.05f &&
                                 !audioNormalizeLoudness &&
+                                !audioDenoise &&
+                                videoRotation == com.omniformat.app.domain.model.VideoRotationOption.NONE &&
+                                videoCropAspect == com.omniformat.app.domain.model.VideoCropAspect.NONE &&
                                 (stagedFiles.isEmpty() || stagedFiles.firstOrNull()?.format == selectedTarget)
                             val qualityUiMode = when {
                                 isLosslessWorkflow || isSoftMuxSub || isOcrTextExport || isFastLosslessTrim ->
@@ -1829,7 +1867,7 @@ private fun StagedWorkspaceFileCard(
                     modifier = Modifier.size(32.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ArrowUpward,
+                        imageVector = OmniBrandIcons.ActionArrowUp,
                         contentDescription = strings.toolWsMoveUpDesc,
                         tint = if (index > 0) primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
                         modifier = Modifier.size(18.dp)
@@ -1844,7 +1882,7 @@ private fun StagedWorkspaceFileCard(
                     modifier = Modifier.size(32.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ArrowDownward,
+                        imageVector = OmniBrandIcons.ActionArrowDown,
                         contentDescription = strings.toolWsMoveDownDesc,
                         tint = if (index < totalCount - 1) primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
                         modifier = Modifier.size(18.dp)
@@ -1860,7 +1898,7 @@ private fun StagedWorkspaceFileCard(
                 modifier = Modifier.size(32.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Close,
+                    imageVector = OmniBrandIcons.ActionClose,
                     contentDescription = strings.toolWsRemoveFileDesc,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)

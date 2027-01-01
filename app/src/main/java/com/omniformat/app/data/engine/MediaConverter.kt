@@ -11,6 +11,8 @@ import com.arthenica.ffmpegkit.StatisticsCallback
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.MediaCategory
 import com.omniformat.app.domain.model.QualityPreset
+import com.omniformat.app.domain.model.VideoCropAspect
+import com.omniformat.app.domain.model.VideoRotationOption
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -69,6 +71,9 @@ class MediaConverter @Inject constructor() {
         audioFadeInSec: Float = 0f,
         audioFadeOutSec: Float = 0f,
         audioNormalizeLoudness: Boolean = false,
+        audioDenoise: Boolean = false,
+        videoRotation: VideoRotationOption = VideoRotationOption.NONE,
+        videoCropAspect: VideoCropAspect = VideoCropAspect.NONE,
         onProgress: (Float) -> Unit
     ): String = withContext(Dispatchers.IO) {
         onProgress(0.03f)
@@ -128,6 +133,9 @@ class MediaConverter @Inject constructor() {
             audioFadeInSec = audioFadeInSec,
             audioFadeOutSec = audioFadeOutSec,
             audioNormalizeLoudness = audioNormalizeLoudness,
+            audioDenoise = audioDenoise,
+            videoRotation = videoRotation,
+            videoCropAspect = videoCropAspect,
             expectedOutputDurationMs = effectiveDurationMs,
             hasAudioStream = probed.hasAudioStream != false
         )
@@ -182,9 +190,10 @@ class MediaConverter @Inject constructor() {
 
     /**
      * Builds the unified audio DSP filter chain in optimal studio order:
-     * `atempo` (time stretch first) -> `loudnorm` (EBU R128 loudness leveling before fades!) ->
-     * `volume` (user gain) -> `afade=in` -> `afade=out` (clamped dynamically to <= 45% of duration
-     * so short clips never trigger negative start times in FFmpeg).
+     * `atempo` (time stretch) -> `highpass/lowpass/afftdn` (meeting voice denoise BEFORE leveling!)
+     * -> `loudnorm` (EBU R128 loudness leveling before fades!) -> `volume` (user gain) ->
+     * `afade=in` -> `afade=out` (clamped dynamically to <= 45% of duration so short clips never
+     * trigger negative start times in FFmpeg).
      */
     internal fun buildAudioSpeedVolumeFilter(
         speed: Float,
@@ -192,6 +201,7 @@ class MediaConverter @Inject constructor() {
         fadeInSec: Float = 0f,
         fadeOutSec: Float = 0f,
         normalizeLoudness: Boolean = false,
+        denoise: Boolean = false,
         expectedOutputDurationMs: Long = -1L
     ): String? {
         val clampedSpeed = speed.coerceIn(0.5f, 2.0f)
@@ -201,6 +211,10 @@ class MediaConverter @Inject constructor() {
         val parts = mutableListOf<String>()
         if (kotlin.math.abs(clampedSpeed - 1.0f) >= 0.01f) {
             parts += String.format(java.util.Locale.US, "atempo=%.3f", clampedSpeed)
+        }
+        if (denoise) {
+            // Cut <85 Hz AC hum/rumble and >7.8 kHz hiss, then run FFT adaptive noise reduction
+            parts += "highpass=f=85,lowpass=f=7800,afftdn=nr=14:nf=-25:tn=1"
         }
         if (normalizeLoudness) {
             parts += "loudnorm=I=-16:TP=-1.5:LRA=11"
@@ -230,6 +244,30 @@ class MediaConverter @Inject constructor() {
         return parts.takeIf { it.isNotEmpty() }?.joinToString(",")
     }
 
+    /**
+     * Builds video rotation + centered even-aligned aspect-ratio crop filter chain.
+     * Rotation always runs BEFORE aspect crop so rotated portrait/landscape clips crop to the
+     * visually intended aspect ratio, and `trunc(.../2)*2` guarantees even dimensions for H.264.
+     */
+    internal fun buildVideoTransformFilter(
+        rotation: VideoRotationOption,
+        cropAspect: VideoCropAspect
+    ): String? {
+        val parts = mutableListOf<String>()
+        when (rotation) {
+            VideoRotationOption.NONE -> Unit
+            VideoRotationOption.ROTATE_90_CW -> parts += "transpose=1"
+            VideoRotationOption.ROTATE_90_CCW -> parts += "transpose=2"
+            VideoRotationOption.ROTATE_180 -> parts += "transpose=1,transpose=1"
+        }
+        if (cropAspect != VideoCropAspect.NONE && cropAspect.ratioWidth > 0 && cropAspect.ratioHeight > 0) {
+            val rw = cropAspect.ratioWidth
+            val rh = cropAspect.ratioHeight
+            parts += "crop='max(2,trunc(min(iw,ih*$rw/$rh)/2)*2)':'max(2,trunc(min(ih,iw*$rh/$rw)/2)*2)'"
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(",")
+    }
+
     internal fun buildVideoSpeedFilter(speed: Float): String? {
         val clampedSpeed = speed.coerceIn(0.5f, 2.0f)
         if (kotlin.math.abs(clampedSpeed - 1.0f) < 0.01f) return null
@@ -252,6 +290,9 @@ class MediaConverter @Inject constructor() {
         audioFadeInSec: Float = 0f,
         audioFadeOutSec: Float = 0f,
         audioNormalizeLoudness: Boolean = false,
+        audioDenoise: Boolean = false,
+        videoRotation: VideoRotationOption = VideoRotationOption.NONE,
+        videoCropAspect: VideoCropAspect = VideoCropAspect.NONE,
         expectedOutputDurationMs: Long = -1L,
         hasAudioStream: Boolean = true
     ): List<CommandPlan> {
@@ -266,6 +307,7 @@ class MediaConverter @Inject constructor() {
                     fadeInSec = audioFadeInSec,
                     fadeOutSec = audioFadeOutSec,
                     normalizeLoudness = audioNormalizeLoudness,
+                    denoise = audioDenoise,
                     expectedOutputDurationMs = expectedOutputDurationMs
                 )?.let { listOf("-af", it) }.orEmpty()
                 listOf(
@@ -289,6 +331,9 @@ class MediaConverter @Inject constructor() {
                 audioFadeInSec = audioFadeInSec,
                 audioFadeOutSec = audioFadeOutSec,
                 audioNormalizeLoudness = audioNormalizeLoudness,
+                audioDenoise = audioDenoise,
+                videoRotation = videoRotation,
+                videoCropAspect = videoCropAspect,
                 expectedOutputDurationMs = expectedOutputDurationMs,
                 hasAudioStream = hasAudioStream
             )
@@ -419,12 +464,16 @@ class MediaConverter @Inject constructor() {
         audioFadeInSec: Float = 0f,
         audioFadeOutSec: Float = 0f,
         audioNormalizeLoudness: Boolean = false,
+        audioDenoise: Boolean = false,
+        videoRotation: VideoRotationOption = VideoRotationOption.NONE,
+        videoCropAspect: VideoCropAspect = VideoCropAspect.NONE,
         expectedOutputDurationMs: Long = -1L,
         hasAudioStream: Boolean = true
     ): List<CommandPlan> {
         val longestSide = quality.pick(1280, 1920, 3840)
         val bitrate = quality.pick("2500k", "6M", "16M")
         val fpsFilter = if (sourceFormat == FileFormat.GIF || sourceFormat == FileFormat.APNG) "fps=25," else ""
+        val videoTransformFilter = buildVideoTransformFilter(videoRotation, videoCropAspect)
         val videoSpeedFilter = buildVideoSpeedFilter(mediaSpeed)
         val audioFilter = if (hasAudioStream) {
             buildAudioSpeedVolumeFilter(
@@ -433,15 +482,19 @@ class MediaConverter @Inject constructor() {
                 fadeInSec = audioFadeInSec,
                 fadeOutSec = audioFadeOutSec,
                 normalizeLoudness = audioNormalizeLoudness,
+                denoise = audioDenoise,
                 expectedOutputDurationMs = expectedOutputDurationMs
             )
         } else {
             null
         }
         val audioFilterArgs = audioFilter?.let { listOf("-af", it) }.orEmpty()
-        val hasMediaEffect = videoSpeedFilter != null || audioFilter != null
+        val hasMediaEffect = videoTransformFilter != null || videoSpeedFilter != null || audioFilter != null
         val scaleFilter = buildString {
             append(fpsFilter)
+            if (videoTransformFilter != null) {
+                append(videoTransformFilter).append(',')
+            }
             if (videoSpeedFilter != null) {
                 append(videoSpeedFilter).append(',')
             }

@@ -15,10 +15,17 @@ android {
         applicationId = "com.omniformat.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.0"
+        versionCode = 5
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    dependenciesInfo {
+        // Strip Google Play encrypted dependency metadata block for clean
+        // open-source distribution (IzzyOnDroid / Obtainium).
+        includeInApk = false
+        includeInBundle = false
     }
 
     splits {

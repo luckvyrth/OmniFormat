@@ -526,6 +526,21 @@ fun ConversionConfigSheet(
                 )
             }
 
+            val showMultiImageLongPdfSwitch = !extractArchiveSelected &&
+                !showImageSlider &&
+                importedFiles.size > 1 &&
+                selectedTarget == FileFormat.PDF &&
+                importedFiles.all { it.format.category == MediaCategory.IMAGE && it.format != FileFormat.LIVP }
+            if (showMultiImageLongPdfSwitch) {
+                Spacer(modifier = Modifier.height(16.dp))
+                LongImagePdfSplitSwitchRow(
+                    checked = imageEditOptions.splitLongImageToA4Pages,
+                    onCheckedChange = { checked ->
+                        onUpdateImageEditOptions { it.copy(splitLongImageToA4Pages = checked) }
+                    }
+                )
+            }
+
             val qualityUiMode = resolveQualityUiMode(
                 selectedTarget = selectedTarget,
                 isExtractArchive = extractArchiveSelected,
@@ -775,6 +790,7 @@ fun ImageEditOptionsPanel(
             options.cropAspect != ImageCropAspect.NONE ||
             options.grayscale ||
             options.imageQualityPercent < 100 ||
+            options.targetSizeKb > 0 ||
             options.hasScaleChange ||
             options.watermarkText.isNotBlank()
         val resetView = androidx.compose.ui.platform.LocalView.current
@@ -811,6 +827,7 @@ fun ImageEditOptionsPanel(
                                     cropAspect = ImageCropAspect.NONE,
                                     grayscale = false,
                                     imageQualityPercent = 100,
+                                    targetSizeKb = 0,
                                     overallScalePercent = 100,
                                     widthScalePercent = 100,
                                     heightScalePercent = 100,
@@ -1068,51 +1085,25 @@ fun ImageEditOptionsPanel(
             )
         }
 
+        if (selectedTarget == FileFormat.PDF) {
+            HorizontalDivider(thickness = 0.5.dp, color = omniColors.hairlineDivider)
+            LongImagePdfSplitSwitchRow(
+                checked = options.splitLongImageToA4Pages,
+                onCheckedChange = { checked ->
+                    onUpdate { it.copy(splitLongImageToA4Pages = checked) }
+                }
+            )
+        }
+
         if (showQualitySlider) {
             HorizontalDivider(thickness = 0.5.dp, color = omniColors.hairlineDivider)
-
-            // 2. 图像质量单开一列，拖动期维持局部草稿，松手时再提交 ViewModel 防 120Hz 路由重算
-            var qualityDraft by remember(options.imageQualityPercent) {
-                mutableFloatStateOf(options.imageQualityPercent.toFloat())
-            }
-            val qualitySnaps = remember { listOf(75f, 85f) }
-            val displayQualityPct = qualityDraft.roundToInt().coerceIn(10, 100)
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = strings.imgOptQualityTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    SliderValueReadout(
-                        text = "$displayQualityPct%",
-                        isModified = displayQualityPct < 100,
-                        isSnapped = isValueAtDetent(displayQualityPct.toFloat(), qualitySnaps, epsilon = 0.2f),
-                        onResetToDefault = {
-                            qualityDraft = 100f
-                            onUpdate { it.copy(imageQualityPercent = 100) }
-                        }
-                    )
-                }
-                OmniSlider(
-                    value = qualityDraft,
-                    onValueChange = { raw -> qualityDraft = raw.coerceIn(10f, 100f) },
-                    onValueChangeFinished = {
-                        val pct = qualityDraft.roundToInt().coerceIn(10, 100)
-                        if (pct != options.imageQualityPercent) {
-                            onUpdate { it.copy(imageQualityPercent = pct) }
-                        }
-                    },
-                    valueRange = 10f..100f,
-                    snapPoints = qualitySnaps,
-                    strongSnapPoints = remember { listOf(85f) },
-                    snapRadius = 2.0f
-                )
-            }
+            ImageQualityOrTargetKbSection(
+                qualityPercent = options.imageQualityPercent,
+                targetSizeKb = options.targetSizeKb,
+                supportsTargetKb = com.omniformat.app.data.engine.ImageTargetSizeEngine.supportsTargetSizeKb(selectedTarget),
+                onChangeQualityPercent = { pct -> onUpdate { it.copy(imageQualityPercent = pct) } },
+                onChangeTargetSizeKb = { kb -> onUpdate { it.copy(targetSizeKb = kb) } }
+            )
         }
 
         HorizontalDivider(thickness = 0.5.dp, color = omniColors.hairlineDivider)

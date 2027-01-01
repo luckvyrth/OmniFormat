@@ -10,6 +10,8 @@ import com.arthenica.ffmpegkit.FFprobeKit
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.MediaCategory
 import com.omniformat.app.domain.model.QualityPreset
+import com.omniformat.app.domain.model.VideoCropAspect
+import com.omniformat.app.domain.model.VideoRotationOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -227,6 +229,9 @@ class VideoToolbox @Inject constructor(
         targetMaxHeight: Int,
         outputFile: File,
         targetSizeMb: Float = 0f,
+        videoRotation: VideoRotationOption = VideoRotationOption.NONE,
+        videoCropAspect: VideoCropAspect = VideoCropAspect.NONE,
+        audioDenoise: Boolean = false,
         onProgress: (Float) -> Unit
     ): String = withContext(Dispatchers.IO) {
         onProgress(0.05f)
@@ -291,11 +296,22 @@ class VideoToolbox @Inject constructor(
         val bitrate = "${cappedKbps}k"
         val maxRate = "${(cappedKbps * 1.15f).roundToInt()}k"
         val bufSize = "${cappedKbps * 2}k"
-        val scaleFilter = "scale='if(gte(iw,ih),-2,min($cappedHeight,iw))':'if(gte(iw,ih),min($cappedHeight,ih),-2)',scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1"
+        val videoTransformPrefix = mediaConverter.buildVideoTransformFilter(videoRotation, videoCropAspect)
+            ?.let { "$it," }.orEmpty()
+        val scaleFilter = "${videoTransformPrefix}scale='if(gte(iw,ih),-2,min($cappedHeight,iw))':'if(gte(iw,ih),min($cappedHeight,ih),-2)',scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1"
 
         val input = listOf("-y", "-i", sourceFile.absolutePath)
         val mapping = listOf("-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "0", "-metadata:s:v:0", "rotate=0")
-        val aacAudio = if (audioKbps > 0) listOf("-c:a", "aac", "-b:a", "${audioKbps}k") else listOf("-an")
+        val denoiseArgs = if (audioDenoise && hasAudio && audioKbps > 0) {
+            mediaConverter.buildAudioSpeedVolumeFilter(
+                speed = 1.0f,
+                volumePercent = 100,
+                denoise = true
+            )?.let { listOf("-af", it) }.orEmpty()
+        } else {
+            emptyList()
+        }
+        val aacAudio = if (audioKbps > 0) denoiseArgs + listOf("-c:a", "aac", "-b:a", "${audioKbps}k") else listOf("-an")
         val muxArgs = mediaConverter.containerMuxArgs(targetFormat)
         val out = listOf(outputFile.absolutePath)
 
@@ -454,6 +470,9 @@ class VideoToolbox @Inject constructor(
         audioFadeInSec: Float = 0f,
         audioFadeOutSec: Float = 0f,
         audioNormalizeLoudness: Boolean = false,
+        audioDenoise: Boolean = false,
+        videoRotation: VideoRotationOption = VideoRotationOption.NONE,
+        videoCropAspect: VideoCropAspect = VideoCropAspect.NONE,
         onProgress: (Float) -> Unit
     ): String = withContext(Dispatchers.IO) {
         onProgress(0.05f)
@@ -473,6 +492,11 @@ class VideoToolbox @Inject constructor(
         } else {
             clipDurationMs
         }
+        val videoTransformFilter = if (targetFormat.category == MediaCategory.VIDEO) {
+            mediaConverter.buildVideoTransformFilter(videoRotation, videoCropAspect)
+        } else {
+            null
+        }
         val videoSpeedFilter = mediaConverter.buildVideoSpeedFilter(clampedSpeed)
         val rawAudioFilter = mediaConverter.buildAudioSpeedVolumeFilter(
             speed = clampedSpeed,
@@ -480,9 +504,10 @@ class VideoToolbox @Inject constructor(
             fadeInSec = audioFadeInSec,
             fadeOutSec = audioFadeOutSec,
             normalizeLoudness = audioNormalizeLoudness,
+            denoise = audioDenoise,
             expectedOutputDurationMs = expectedOutputDurationMs
         )
-        val hasSpeedOrVolume = videoSpeedFilter != null || rawAudioFilter != null
+        val hasSpeedOrVolume = videoTransformFilter != null || videoSpeedFilter != null || rawAudioFilter != null
 
         val startArg = formatFfmpegSeconds(safeStart)
         val durArg = formatFfmpegSeconds(clipDurationMs)
@@ -538,7 +563,11 @@ class VideoToolbox @Inject constructor(
                 ?.any { it.type.equals("audio", ignoreCase = true) }
         }.getOrNull() != false
         val audioFilterArgs = if (hasAudio) rawAudioFilter?.let { listOf("-af", it) }.orEmpty() else emptyList()
-        val vfPrefix = videoSpeedFilter?.let { "$it," }.orEmpty()
+        val vfPrefix = listOfNotNull(videoTransformFilter, videoSpeedFilter)
+            .takeIf { it.isNotEmpty() }
+            ?.joinToString(",")
+            ?.let { "$it," }
+            .orEmpty()
         val aacAudio = audioFilterArgs + listOf("-c:a", "aac", "-b:a", quality.pick("128k", "160k", "256k"))
         val bitrate = quality.pick("2500k", "5M", "10M")
         val mapping = listOf("-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-metadata:s:v:0", "rotate=0")

@@ -1,0 +1,10 @@
+OmniFormat is a 100% local, offline Android file converter and document studio with zero INTERNET permission and no ads.
+
+Key features:
+- 93 formats across 8 domains: audio, video, images, documents & PDF, subtitles, structured data, archives, and fonts (including pure-Kotlin bidirectional WOFF2).
+- 29 dedicated offline workshops: target-KB image compression (JPG/WebP/HEIC), video compression by target MB, rotation, even-aligned aspect cropping, meeting voice denoising, animated GIF/APNG/WebP, lossless trim & merge, subtitle extract/burn-in, image stitching, grid split, and Live Photo extraction.
+- 26-step offline automation flows across 5 input domains (Image, PDF, Document, Video, Audio): chain 2-5 steps with 4 built-in presets, PDF_LOCKED terminal lock, independent required PDF and optional ZIP passwords, full-screen 2-card runner & editor, zero-capsule grouped step picker, and automatic intermediate cleanup.
+- High-fidelity PDF & document suite: coordinate-accurate PDF <-> DOCX/XLSX, smart A4 pagination for tall screenshots, offline Chinese/Japanese/Korean/English OCR with dual-layer searchable PDFs, 4-point perspective document scan enhancement, ID/invoice A4 physical-mm layout, electronic signing, watermarking, page numbering, and AES encryption.
+- Minimal Tools v4 & everyday speed: Formats | Tools | Flows 3-tab layout with persistent state, large-title subtitle-free cards with faint corner watermarks, pinned ● Preset items, bold rounded frameless action icons, and an external share Quick-Convert overlay.
+- Privacy first & offline migration: android.permission.INTERNET explicitly stripped, allowBackup disabled, 12-format metadata inspection & scrubbing, irreversible image/PDF redaction, selective archive preview/extraction with Zip-Slip protection, and offline AES-256 encrypted backup with two-phase atomic restore.
+- Built for 120Hz phones, foldables, and tablets in 5 languages (EN, ZH-CN, ZH-TW, KO, JA).

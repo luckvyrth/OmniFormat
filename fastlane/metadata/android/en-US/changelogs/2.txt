@@ -1,0 +1,3 @@
+- Initial GPL-3.0 public release across 93 formats and 29 dedicated offline workflows
+- High-fidelity PDF <-> DOCX/XLSX, offline CN/JP/KR/EN OCR, document scan enhancement, A4 ID/invoice layout, electronic signing & privacy redaction
+- 100% local offline execution with zero INTERNET permission and 120Hz adaptive UI

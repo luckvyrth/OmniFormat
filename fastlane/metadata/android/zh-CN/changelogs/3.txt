@@ -1,0 +1,3 @@
+- 「关于」页新增外链式检查更新入口（保持 App 本体 0 联网权限）
+- 禁用 APK dependenciesInfo 依赖签名块，适配 Obtainium 与 IzzyOnDroid 干净分发
+- 补齐 Fastlane 中英图文元数据与 CHANGELOG

@@ -299,6 +299,21 @@ enum class VideoTaskAction {
     CONCAT_MEDIA
 }
 
+enum class VideoRotationOption(val degrees: Int) {
+    NONE(0),
+    ROTATE_90_CW(90),
+    ROTATE_90_CCW(270),
+    ROTATE_180(180)
+}
+
+enum class VideoCropAspect(val ratioWidth: Int, val ratioHeight: Int) {
+    NONE(0, 0),
+    RATIO_16_9(16, 9),
+    RATIO_9_16(9, 16),
+    RATIO_4_3(4, 3),
+    SQUARE(1, 1)
+}
+
 @Immutable
 data class PdfPagePlanItem(
     val originalPageIndex: Int,
@@ -340,7 +355,9 @@ data class ImageEditOptions(
     val watermarkText: String = "",
     val watermarkOpacity: Float = 0.25f,
     val watermarkColorArgb: Long = 0xFF1F2937L,
-    val watermarkTiled: Boolean = true
+    val watermarkTiled: Boolean = true,
+    val targetSizeKb: Int = 0,
+    val splitLongImageToA4Pages: Boolean = false
 ) {
     val activeScalePercent: Int
         get() = when (scaleMode) {
@@ -356,6 +373,8 @@ data class ImageEditOptions(
         get() = grayscale ||
             trimTransparent ||
             imageQualityPercent < 100 ||
+            targetSizeKb > 0 ||
+            splitLongImageToA4Pages ||
             hasScaleChange ||
             rotation != ImageRotationOption.NONE ||
             flipHorizontal ||
@@ -434,6 +453,9 @@ data class ConversionTask(
     val audioFadeInSec: Float = 0f,
     val audioFadeOutSec: Float = 0f,
     val audioNormalizeLoudness: Boolean = false,
+    val audioDenoise: Boolean = false,
+    val videoRotation: VideoRotationOption = VideoRotationOption.NONE,
+    val videoCropAspect: VideoCropAspect = VideoCropAspect.NONE,
     val pdfPageNumberFormat: PdfPageNumberFormat = PdfPageNumberFormat.PAGE_OF_TOTAL,
     val pdfPageNumberPosition: PdfPageNumberPosition = PdfPageNumberPosition.BOTTOM_CENTER,
     val pdfPageNumberFontSize: Float = 11f,
@@ -447,6 +469,7 @@ data class ConversionTask(
     val mediaTrimEndMs: Long = 0L,
     val mediaTrimAccurate: Boolean = false,
     val archivePassword: String = "",
+    val pdfProtectPassword: String = "",
     val isOcrTask: Boolean = false,
     val enableScannedPdfOcr: Boolean = false,
     val ocrScript: OcrScript = OcrScript.CHINESE,
@@ -468,5 +491,6 @@ data class ConversionTask(
     val redactionSpec: String = "",
     val redactionStrokesSpec: String = "",
     val archiveSelectedEntries: List<String> = emptyList(),
+    val pipelineSpecJson: String = "",
     val statusDetail: String? = null
 )

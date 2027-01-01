@@ -41,14 +41,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -749,7 +746,7 @@ fun PrivacyRedactOptionsPanel(
                         enabled = safePage > 0,
                         modifier = Modifier.size(34.dp)
                     ) {
-                        Icon(imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = null)
+                        Icon(imageVector = OmniBrandIcons.ActionChevronLeft, contentDescription = null)
                     }
                     Text(
                         text = rb.signPageIndicator(safePage + 1, pageCount),
@@ -763,7 +760,7 @@ fun PrivacyRedactOptionsPanel(
                         enabled = safePage < pageCount - 1,
                         modifier = Modifier.size(34.dp)
                     ) {
-                        Icon(imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null)
+                        Icon(imageVector = OmniBrandIcons.ActionChevronRight, contentDescription = null)
                     }
                 }
             }
@@ -1196,7 +1193,7 @@ fun ArchiveEntryBrowserPanel(
                             {
                                 IconButton(onClick = { searchQuery = "" }) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Close,
+                                        imageVector = OmniBrandIcons.ActionClose,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -1342,7 +1339,7 @@ private fun ArchiveEntryPreviewDialog(
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(imageVector = Icons.Rounded.Close, contentDescription = strings.customColorCancel)
+                        Icon(imageVector = OmniBrandIcons.ActionClose, contentDescription = strings.customColorCancel)
                     }
                 }
 

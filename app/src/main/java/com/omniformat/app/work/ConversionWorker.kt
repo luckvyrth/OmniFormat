@@ -165,6 +165,7 @@ class ConversionWorker @AssistedInject constructor(
                                     timestampText = now(),
                                     errorMessage = null,
                                     archivePassword = "",
+                                    pdfProtectPassword = "",
                                     statusDetail = null
                                 )
                             }
@@ -222,11 +223,13 @@ class ConversionWorker @AssistedInject constructor(
                                     errorMessage = t.message?.takeIf { msg -> msg.isNotBlank() } ?: "Conversion failed",
                                     timestampText = now(),
                                     archivePassword = "",
+                                    pdfProtectPassword = "",
                                     statusDetail = null
                                 )
                             }
                         }
                         val requiresPassword = task.archivePassword.isNotBlank() ||
+                            task.pdfProtectPassword.isNotBlank() ||
                             task.pdfAction == com.omniformat.app.domain.model.PdfTaskAction.ENCRYPT_PDF ||
                             task.pdfAction == com.omniformat.app.domain.model.PdfTaskAction.UNLOCK_PDF
                         val stagedTotalBytes = task.sourcePaths.sumOf { p -> runCatching { File(p).length() }.getOrDefault(0L) }

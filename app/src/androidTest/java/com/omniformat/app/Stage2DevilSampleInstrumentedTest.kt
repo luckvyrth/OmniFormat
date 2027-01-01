@@ -523,6 +523,24 @@ class Stage2DevilSampleInstrumentedTest {
                     imagePrivacyEngine = ImagePrivacyAndLivePhotoEngine(),
                     imageConverter = ImageConverter()
                 ),
+                pipelineExecutor = com.omniformat.app.data.engine.PipelineExecutor(
+                    imageConverter = ImageConverter(),
+                    documentConverter = docConverter,
+                    officeDocumentEngine = office,
+                    specializedDocumentEngine = specialized,
+                    documentSuiteEngine = com.omniformat.app.data.engine.DocumentSuiteEngine(context, specialized, ocrEngine),
+                    offlineOcrEngine = ocrEngine,
+                    pdfToolbox = PdfToolbox(context),
+                    mediaConverter = MediaConverter(),
+                    videoToolbox = VideoToolbox(MediaConverter()),
+                    privacySecurityEngine = com.omniformat.app.data.engine.PrivacySecurityEngine(
+                        context = context,
+                        documentSuiteEngine = com.omniformat.app.data.engine.DocumentSuiteEngine(context, specialized, ocrEngine),
+                        imagePrivacyEngine = ImagePrivacyAndLivePhotoEngine(),
+                        imageConverter = ImageConverter()
+                    ),
+                    archiveConverter = ArchiveConverter()
+                ),
                 outputWriter = writer
             )
 

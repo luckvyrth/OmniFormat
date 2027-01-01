@@ -19,6 +19,8 @@ import com.omniformat.app.domain.model.QualityPreset
 import com.omniformat.app.domain.model.ScanEnhanceMode
 import com.omniformat.app.domain.model.StitchOrientation
 import com.omniformat.app.domain.model.TaskStatus
+import com.omniformat.app.domain.model.VideoCropAspect
+import com.omniformat.app.domain.model.VideoRotationOption
 import com.omniformat.app.domain.model.VideoTaskAction
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CompletableDeferred
@@ -136,7 +138,8 @@ class TaskRepository @Inject constructor(
                         status = TaskStatus.FAILED,
                         errorMessage = reason,
                         timestampText = timestamp,
-                        archivePassword = ""
+                        archivePassword = "",
+                        pdfProtectPassword = ""
                     )
                 } else {
                     task
@@ -309,7 +312,9 @@ class TaskRepository @Inject constructor(
                     .let { if (it.isFinite()) it else 0.25f }
                     .coerceIn(0.05f, 0.80f),
                 watermarkColorArgb = editObj.optLong("watermarkColorArgb", 0xFF1F2937L),
-                watermarkTiled = editObj.optBoolean("watermarkTiled", true)
+                watermarkTiled = editObj.optBoolean("watermarkTiled", true),
+                targetSizeKb = editObj.optInt("targetSizeKb", 0).coerceIn(0, 20_480),
+                splitLongImageToA4Pages = editObj.optBoolean("splitLongImageToA4Pages", false)
             )
         } else {
             ImageEditOptions()
@@ -343,6 +348,7 @@ class TaskRepository @Inject constructor(
             sourcePaths = paths,
             archiveEntryNames = entryNames,
             archivePassword = if (status.isActive) obj.optString("archivePassword") else "",
+            pdfProtectPassword = if (status.isActive) obj.optString("pdfProtectPassword") else "",
             outputBaseName = obj.optString("outputBaseName"),
             isMergedPdf = obj.optBoolean("isMergedPdf", false),
             isArchivePack = obj.optBoolean("isArchivePack", false),
@@ -375,6 +381,13 @@ class TaskRepository @Inject constructor(
             audioFadeOutSec = obj.optDouble("audioFadeOutSec", 0.0).toFloat()
                 .let { if (it.isFinite()) it else 0f }.coerceIn(0f, 5f),
             audioNormalizeLoudness = obj.optBoolean("audioNormalizeLoudness", false),
+            audioDenoise = obj.optBoolean("audioDenoise", false),
+            videoRotation = runCatching {
+                VideoRotationOption.valueOf(obj.optString("videoRotation", "NONE"))
+            }.getOrDefault(VideoRotationOption.NONE),
+            videoCropAspect = runCatching {
+                VideoCropAspect.valueOf(obj.optString("videoCropAspect", "NONE"))
+            }.getOrDefault(VideoCropAspect.NONE),
             pdfPageNumberFormat = runCatching {
                 PdfPageNumberFormat.valueOf(obj.optString("pdfPageNumberFormat", "PAGE_OF_TOTAL"))
             }.getOrDefault(PdfPageNumberFormat.PAGE_OF_TOTAL),
@@ -432,7 +445,8 @@ class TaskRepository @Inject constructor(
                         arr.optString(i).takeIf { it.isNotBlank() }?.let { add(it) }
                     }
                 }
-            }
+            },
+            pipelineSpecJson = obj.optString("pipelineSpecJson")
         )
     }
 
@@ -458,6 +472,7 @@ class TaskRepository @Inject constructor(
         put("archiveEntryNames", JSONArray(task.archiveEntryNames))
         // Only persist password transiently while queued/converting; never retain plaintext in completed history.
         put("archivePassword", if (task.status.isActive) task.archivePassword else "")
+        put("pdfProtectPassword", if (task.status.isActive) task.pdfProtectPassword else "")
         put("outputBaseName", task.outputBaseName)
         put("isMergedPdf", task.isMergedPdf)
         put("isArchivePack", task.isArchivePack)
@@ -489,6 +504,8 @@ class TaskRepository @Inject constructor(
                 put("watermarkOpacity", task.imageEditOptions.watermarkOpacity.toDouble())
                 put("watermarkColorArgb", task.imageEditOptions.watermarkColorArgb)
                 put("watermarkTiled", task.imageEditOptions.watermarkTiled)
+                put("targetSizeKb", task.imageEditOptions.targetSizeKb)
+                put("splitLongImageToA4Pages", task.imageEditOptions.splitLongImageToA4Pages)
             }
         )
         put("pdfAction", task.pdfAction.name)
@@ -508,6 +525,9 @@ class TaskRepository @Inject constructor(
         put("audioFadeInSec", task.audioFadeInSec.toDouble())
         put("audioFadeOutSec", task.audioFadeOutSec.toDouble())
         put("audioNormalizeLoudness", task.audioNormalizeLoudness)
+        put("audioDenoise", task.audioDenoise)
+        put("videoRotation", task.videoRotation.name)
+        put("videoCropAspect", task.videoCropAspect.name)
         put("pdfPageNumberFormat", task.pdfPageNumberFormat.name)
         put("pdfPageNumberPosition", task.pdfPageNumberPosition.name)
         put("pdfPageNumberFontSize", task.pdfPageNumberFontSize.toDouble())
@@ -541,6 +561,7 @@ class TaskRepository @Inject constructor(
         put("redactionSpec", task.redactionSpec)
         put("redactionStrokesSpec", task.redactionStrokesSpec)
         put("archiveSelectedEntries", JSONArray(task.archiveSelectedEntries))
+        put("pipelineSpecJson", task.pipelineSpecJson)
     }
 
     companion object {

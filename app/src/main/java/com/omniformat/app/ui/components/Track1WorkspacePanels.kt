@@ -25,10 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Visibility
@@ -348,7 +345,7 @@ private fun PdfPageThumbCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             PageMiniActionIcon(
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                icon = OmniBrandIcons.NavBackArrow,
                 contentDescription = strings.track1.pdfOrganizeMovePrevDesc,
                 enabled = canMovePrev,
                 tint = MaterialTheme.colorScheme.onSurface,
@@ -362,14 +359,14 @@ private fun PdfPageThumbCard(
                 onClick = onRotate
             )
             PageMiniActionIcon(
-                icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                icon = OmniBrandIcons.ActionArrowForward,
                 contentDescription = strings.track1.pdfOrganizeMoveNextDesc,
                 enabled = canMoveNext,
                 tint = MaterialTheme.colorScheme.onSurface,
                 onClick = onMoveNext
             )
             PageMiniActionIcon(
-                icon = Icons.Rounded.Close,
+                icon = OmniBrandIcons.ActionClose,
                 contentDescription = strings.track1.pdfOrganizeDeleteDesc,
                 enabled = canDelete,
                 tint = MaterialTheme.colorScheme.error,
@@ -1046,12 +1043,15 @@ fun MediaSpeedVolumePanel(
     onChangeSpeed: (Float) -> Unit,
     onChangeVolume: (Int) -> Unit,
     showAudioEnhancements: Boolean = false,
+    showAudioDenoise: Boolean = showAudioEnhancements,
     fadeInSec: Float = 0f,
     fadeOutSec: Float = 0f,
     normalizeLoudness: Boolean = false,
+    audioDenoise: Boolean = false,
     onChangeFadeIn: (Float) -> Unit = {},
     onChangeFadeOut: (Float) -> Unit = {},
     onToggleNormalizeLoudness: (Boolean) -> Unit = {},
+    onToggleAudioDenoise: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val omniColors = LocalOmniColors.current
@@ -1157,8 +1157,41 @@ fun MediaSpeedVolumePanel(
             )
         }
 
-        if (showAudioEnhancements) {
+        if (showAudioDenoise) {
             HorizontalDivider(thickness = 0.5.dp, color = omniColors.hairlineDivider)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp)
+                ) {
+                    Text(
+                        text = strings.v110.audioDenoiseTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = strings.v110.audioDenoiseDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                LiquidGlassSwitch(
+                    checked = audioDenoise,
+                    onCheckedChange = onToggleAudioDenoise
+                )
+            }
+        }
+
+        if (showAudioEnhancements) {
+            if (!showAudioDenoise) {
+                HorizontalDivider(thickness = 0.5.dp, color = omniColors.hairlineDivider)
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,

@@ -11,6 +11,8 @@ import androidx.compose.ui.graphics.vector.group
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 import com.omniformat.app.domain.model.MediaCategory
+import com.omniformat.app.domain.model.PipelineInputDomain
+import com.omniformat.app.domain.model.PipelineStepKind
 
 /**
  * Custom-crafted OmniFormat vector iconography:
@@ -33,6 +35,43 @@ object OmniBrandIcons {
         MediaCategory.DATA -> DataNodes
         MediaCategory.ARCHIVE -> ArchiveCube
         MediaCategory.FONT -> FontSpecimen
+    }
+
+    fun forPipelineDomain(domain: PipelineInputDomain): ImageVector = when (domain) {
+        PipelineInputDomain.IMAGE -> ImageFocus
+        PipelineInputDomain.PDF -> DocumentSheet
+        PipelineInputDomain.DOCUMENT -> WfPdfText
+        PipelineInputDomain.VIDEO -> VideoFilm
+        PipelineInputDomain.AUDIO -> AudioWave
+    }
+
+    fun forPipelineStep(kind: PipelineStepKind): ImageVector = when (kind) {
+        PipelineStepKind.IMAGE_CONVERT -> ImageFocus
+        PipelineStepKind.IMAGE_TRANSFORM -> WfPdfOrganize
+        PipelineStepKind.IMAGE_WATERMARK -> WfImageWatermark
+        PipelineStepKind.IMAGE_COMPRESS_KB -> WfVideoCompress
+        PipelineStepKind.IMAGE_STITCH -> WfStitchImage
+        PipelineStepKind.IMAGE_GRID_SPLIT -> WfImageGrid
+        PipelineStepKind.IMAGE_TO_PDF -> WfMergePdf
+        PipelineStepKind.A4_LAYOUT -> WfA4Layout
+        PipelineStepKind.DOC_TO_PDF -> DocumentSheet
+        PipelineStepKind.DOC_SCAN_ENHANCE -> WfDocScan
+        PipelineStepKind.OFFLINE_OCR -> WfOcr
+        PipelineStepKind.PDF_MERGE -> WfPdfMerge
+        PipelineStepKind.PDF_PAGE_NUMBER -> WfPdfPageNumber
+        PipelineStepKind.PDF_WATERMARK -> WfPdfWatermark
+        PipelineStepKind.PDF_COMPRESS -> WfVideoCompress
+        PipelineStepKind.PDF_PROTECT -> WfPdfProtect
+        PipelineStepKind.PDF_TO_IMAGES -> WfPdfImages
+        PipelineStepKind.PDF_TO_OFFICE -> WfPdfText
+        PipelineStepKind.VIDEO_TRANSFORM -> WfMediaTrim
+        PipelineStepKind.VIDEO_COMPRESS -> WfVideoCompress
+        PipelineStepKind.VIDEO_MUTE -> WfVideoMute
+        PipelineStepKind.VIDEO_TO_ANIMATED -> WfVideoGif
+        PipelineStepKind.VIDEO_EXTRACT_AUDIO -> WfExtractAudio
+        PipelineStepKind.AUDIO_ENHANCE -> AudioWave
+        PipelineStepKind.SCRUB_METADATA -> WfStripExif
+        PipelineStepKind.PACK_ARCHIVE -> ArchiveCube
     }
 
     // ==================== 8 Category Icons (I2 Monoline) ====================
@@ -757,6 +796,27 @@ object OmniBrandIcons {
         }
     }
 
+    /** I2 Release Update monoline icon for About -> Check for updates row. */
+    val ReleaseUpdate: ImageVector by lazy {
+        icon24("OmniReleaseUpdate") {
+            strokePath(width = 1.75f) {
+                // Upward release arrow inside open ring tray
+                moveTo(12.0f, 16.0f)
+                lineTo(12.0f, 5.2f)
+                moveTo(8.2f, 9.0f)
+                lineTo(12.0f, 5.2f)
+                lineTo(15.8f, 9.0f)
+                // Bottom tray cradle
+                moveTo(5.0f, 14.5f)
+                lineTo(5.0f, 17.4f)
+                quadTo(5.0f, 19.2f, 6.8f, 19.2f)
+                lineTo(17.2f, 19.2f)
+                quadTo(19.0f, 19.2f, 19.0f, 17.4f)
+                lineTo(19.0f, 14.5f)
+            }
+        }
+    }
+
     // ==================== Bottom Nav & Rail Tools Icon (T1) ====================
 
     /** T1 Bottom-Nav Tools (Selected): 3 solid rounded modules + 1 tilted 45° diamond at top-right. */
@@ -812,6 +872,108 @@ object OmniBrandIcons {
                 moveTo(11.4f, 5.8f)
                 lineTo(5.2f, 12.0f)
                 lineTo(11.4f, 18.2f)
+            }
+        }
+    }
+
+    /** Bold, softly rounded frameless forward arrow mirroring NavBackArrow. */
+    val ActionArrowForward: ImageVector by lazy {
+        icon24("OmniActionArrowForward", autoMirror = true) {
+            strokePath(width = 2.45f) {
+                hBar(4.8f, 18.2f, 12.0f)
+                moveTo(12.6f, 5.8f)
+                lineTo(18.8f, 12.0f)
+                lineTo(12.6f, 18.2f)
+            }
+        }
+    }
+
+    /** Bold, softly rounded frameless left chevron mirroring ActionChevronRight. */
+    val ActionChevronLeft: ImageVector by lazy {
+        icon24("OmniActionChevronLeft", autoMirror = true) {
+            strokePath(width = 2.45f) {
+                moveTo(14.8f, 5.8f)
+                lineTo(8.6f, 12.0f)
+                lineTo(14.8f, 18.2f)
+            }
+        }
+    }
+
+    /** Bold, softly rounded frameless right chevron matching NavBackArrow stroke weight. */
+    val ActionChevronRight: ImageVector by lazy {
+        icon24("OmniActionChevronRight", autoMirror = true) {
+            strokePath(width = 2.45f) {
+                moveTo(9.2f, 5.8f)
+                lineTo(15.4f, 12.0f)
+                lineTo(9.2f, 18.2f)
+            }
+        }
+    }
+
+    /** Bold, softly rounded frameless down chevron for dropdowns and expand toggles. */
+    val ActionChevronDown: ImageVector by lazy {
+        icon24("OmniActionChevronDown") {
+            strokePath(width = 2.45f) {
+                moveTo(5.8f, 8.9f)
+                lineTo(12.0f, 15.1f)
+                lineTo(18.2f, 8.9f)
+            }
+        }
+    }
+
+    /** Bold, softly rounded frameless up chevron for collapse toggles. */
+    val ActionChevronUp: ImageVector by lazy {
+        icon24("OmniActionChevronUp") {
+            strokePath(width = 2.45f) {
+                moveTo(5.8f, 15.1f)
+                lineTo(12.0f, 8.9f)
+                lineTo(18.2f, 15.1f)
+            }
+        }
+    }
+
+    /** Bold, softly rounded frameless up arrow for pipeline step reordering. */
+    val ActionArrowUp: ImageVector by lazy {
+        icon24("OmniActionArrowUp") {
+            strokePath(width = 2.45f) {
+                vBar(12.0f, 5.4f, 18.8f)
+                moveTo(6.4f, 11.0f)
+                lineTo(12.0f, 5.4f)
+                lineTo(17.6f, 11.0f)
+            }
+        }
+    }
+
+    /** Bold, softly rounded frameless down arrow for pipeline step reordering. */
+    val ActionArrowDown: ImageVector by lazy {
+        icon24("OmniActionArrowDown") {
+            strokePath(width = 2.45f) {
+                vBar(12.0f, 5.2f, 18.6f)
+                moveTo(6.4f, 13.0f)
+                lineTo(12.0f, 18.6f)
+                lineTo(17.6f, 13.0f)
+            }
+        }
+    }
+
+    /** Bold, softly rounded frameless close X for step removal and sheet dismissal. */
+    val ActionClose: ImageVector by lazy {
+        icon24("OmniActionClose") {
+            strokePath(width = 2.45f) {
+                moveTo(6.4f, 6.4f)
+                lineTo(17.6f, 17.6f)
+                moveTo(17.6f, 6.4f)
+                lineTo(6.4f, 17.6f)
+            }
+        }
+    }
+
+    /** Bold, softly rounded frameless plus sign for adding pipeline steps or creating flows. */
+    val ActionPlus: ImageVector by lazy {
+        icon24("OmniActionPlus") {
+            strokePath(width = 2.55f) {
+                hBar(5.4f, 18.6f, 12.0f)
+                vBar(12.0f, 5.4f, 18.6f)
             }
         }
     }

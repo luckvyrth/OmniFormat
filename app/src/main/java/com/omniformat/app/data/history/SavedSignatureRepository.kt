@@ -93,6 +93,52 @@ class SavedSignatureRepository @Inject constructor(
         }
     }
 
+    suspend fun signaturesSnapshot(): List<SavedSignatureItem> = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val current = scanDisk()
+            _signatures.value = current
+            current
+        }
+    }
+
+    /**
+     * Atomically replaces the saved signature library with pre-validated PNG files.
+     * Existing signatures are only removed after all new files have been copied safely.
+     */
+    suspend fun replaceAllFromFiles(validatedPngs: List<Pair<String, File>>): Int = withContext(Dispatchers.IO) {
+        val safeRegex = Regex("^[A-Za-z0-9_-]{1,48}$")
+        val capped = validatedPngs
+            .filter { (id, f) -> safeRegex.matches(id) && f.exists() && f.length() > 0L }
+            .take(MAX_SAVED_SIGNATURES)
+        lock.withLock {
+            val existingBefore = dir.listFiles()?.toList().orEmpty()
+            val writtenFiles = mutableSetOf<String>()
+            capped.forEach { (id, src) ->
+                val dest = File(dir, "$id.png")
+                val tmp = File(dir, "$id.png.tmp")
+                src.inputStream().use { inp ->
+                    tmp.outputStream().buffered().use { out ->
+                        inp.copyTo(out, 32 * 1024)
+                    }
+                }
+                if (dest.exists()) dest.delete()
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+                writtenFiles += dest.name
+            }
+            existingBefore.forEach { old ->
+                if (old.isFile && old.name !in writtenFiles) {
+                    runCatching { old.delete() }
+                }
+            }
+            val updated = scanDisk()
+            _signatures.value = updated
+            updated.size
+        }
+    }
+
     private fun scanDisk(): List<SavedSignatureItem> {
         val files = dir.listFiles { f -> f.isFile && f.extension.equals("png", ignoreCase = true) && f.length() > 0L }
             ?: return emptyList()

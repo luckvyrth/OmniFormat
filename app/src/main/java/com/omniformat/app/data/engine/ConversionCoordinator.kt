@@ -42,6 +42,7 @@ class ConversionCoordinator @Inject constructor(
     private val fontConverter: FontConverter,
     private val documentSuiteEngine: DocumentSuiteEngine,
     private val privacySecurityEngine: PrivacySecurityEngine,
+    private val pipelineExecutor: PipelineExecutor,
     private val outputWriter: MediaStoreOutputWriter
 ) {
     /**
@@ -71,7 +72,8 @@ class ConversionCoordinator @Inject constructor(
         val intermediateFiles = mutableListOf<File>()
 
         try {
-            val isStandardSingle = task.pdfAction == PdfTaskAction.NONE &&
+            val isStandardSingle = task.pipelineSpecJson.isBlank() &&
+                task.pdfAction == PdfTaskAction.NONE &&
                 task.videoAction == VideoTaskAction.NONE &&
                 !task.isOcrTask &&
                 !task.isMetadataScrub &&
@@ -91,7 +93,25 @@ class ConversionCoordinator @Inject constructor(
                 emptyList()
             }
 
-            if (plannedRoute.size > 2) {
+            if (task.pipelineSpecJson.isNotBlank()) {
+                val parsedPipeline = com.omniformat.app.domain.model.ConversionPipeline.fromJson(
+                    org.json.JSONObject(task.pipelineSpecJson)
+                ) ?: throw IllegalArgumentException("自动化流水线配置无效或步骤格式不兼容")
+                val outcome = pipelineExecutor.execute(
+                    sources = sources.map { it to detectFormat(it) },
+                    pipeline = parsedPipeline,
+                    quality = task.quality,
+                    outputFile = tempOut,
+                    archivePassword = task.archivePassword,
+                    pdfPassword = task.pdfProtectPassword,
+                    defaultWatermarkText = task.pdfWatermarkText.ifBlank { "OmniFormat" },
+                    onStatusDetail = onStatusDetail,
+                    onProgress = progress
+                )
+                exportFile = outcome.outputFile
+                extensionOverride = outcome.extensionOverride
+                mimeTypeOverride = outcome.mimeTypeOverride
+            } else if (plannedRoute.size > 2) {
                 var currentFile = sources.first()
                 var imageEditsApplied = false
                 val hopCount = plannedRoute.size - 1
@@ -179,6 +199,7 @@ class ConversionCoordinator @Inject constructor(
                     sources = sources.map { it to detectFormat(it) },
                     quality = task.quality,
                     outputFile = tempOut,
+                    splitLongImages = task.imageEditOptions.splitLongImageToA4Pages,
                     onProgress = progress
                 )
 
@@ -390,6 +411,9 @@ class ConversionCoordinator @Inject constructor(
                             targetMaxHeight = task.videoTargetHeight,
                             outputFile = tempOut,
                             targetSizeMb = task.videoTargetSizeMb,
+                            videoRotation = task.videoRotation,
+                            videoCropAspect = task.videoCropAspect,
+                            audioDenoise = task.audioDenoise,
                             onProgress = progress
                         )
                         VideoTaskAction.MERGE_SUBTITLE -> {
@@ -422,6 +446,9 @@ class ConversionCoordinator @Inject constructor(
                             audioFadeInSec = task.audioFadeInSec,
                             audioFadeOutSec = task.audioFadeOutSec,
                             audioNormalizeLoudness = task.audioNormalizeLoudness,
+                            audioDenoise = task.audioDenoise,
+                            videoRotation = task.videoRotation,
+                            videoCropAspect = task.videoCropAspect,
                             onProgress = progress
                         )
                         VideoTaskAction.CONCAT_MEDIA -> videoToolbox.concatMedia(
@@ -491,6 +518,9 @@ class ConversionCoordinator @Inject constructor(
                     audioFadeInSec = task.audioFadeInSec,
                     audioFadeOutSec = task.audioFadeOutSec,
                     audioNormalizeLoudness = task.audioNormalizeLoudness,
+                    audioDenoise = task.audioDenoise,
+                    videoRotation = task.videoRotation,
+                    videoCropAspect = task.videoCropAspect,
                     onProgress = progress
                 )
 
@@ -645,6 +675,9 @@ class ConversionCoordinator @Inject constructor(
                 audioFadeInSec = task.audioFadeInSec,
                 audioFadeOutSec = task.audioFadeOutSec,
                 audioNormalizeLoudness = task.audioNormalizeLoudness,
+                audioDenoise = task.audioDenoise,
+                videoRotation = task.videoRotation,
+                videoCropAspect = task.videoCropAspect,
                 onProgress = onProgress
             )
             Engine.IMAGE -> return imageConverter.convertSingleImage(

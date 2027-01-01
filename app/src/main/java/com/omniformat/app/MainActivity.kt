@@ -44,9 +44,10 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var userPreferencesRepository: UserPreferencesRepository
 
+    private enum class PickerTarget { HOME, TOOL, PIPELINE }
     private val viewModel: HomeViewModel by viewModels()
     private val pendingQuickImportTrigger = mutableStateOf(0)
-    private var pendingPickerForTool: Boolean = false
+    private var pendingPickerTarget: PickerTarget = PickerTarget.HOME
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,12 +63,14 @@ class MainActivity : ComponentActivity() {
             val safPickerLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenMultipleDocuments()
             ) { uris ->
-                val forTool = pendingPickerForTool && viewModel.uiState.value.activeToolWorkspace != null
-                pendingPickerForTool = false
-                if (forTool) {
-                    viewModel.appendToolUris(uris)
-                } else {
-                    viewModel.importUris(uris)
+                val target = pendingPickerTarget
+                pendingPickerTarget = PickerTarget.HOME
+                when {
+                    target == PickerTarget.PIPELINE && viewModel.uiState.value.activePipelineForRun != null ->
+                        viewModel.stagePipelineUris(uris)
+                    target == PickerTarget.TOOL && viewModel.uiState.value.activeToolWorkspace != null ->
+                        viewModel.appendToolUris(uris)
+                    else -> viewModel.importUris(uris)
                 }
             }
 
@@ -75,7 +78,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(quickImportSignal) {
                 if (quickImportSignal > 0) {
                     pendingQuickImportTrigger.value = 0
-                    pendingPickerForTool = false
+                    pendingPickerTarget = PickerTarget.HOME
                     viewModel.setPendingPreferredTarget(null)
                     safPickerLauncher.launch(arrayOf("*/*"))
                 }
@@ -94,6 +97,14 @@ class MainActivity : ComponentActivity() {
             ) { uri ->
                 if (uri != null) {
                     viewModel.importSignaturePhoto(uri)
+                }
+            }
+
+            val backupImportPickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) {
+                    viewModel.importOfflineBackupUri(uri)
                 }
             }
 
@@ -155,12 +166,12 @@ class MainActivity : ComponentActivity() {
                 OmniFormatHomeHost(
                     viewModel = viewModel,
                     onImportClick = {
-                        pendingPickerForTool = false
+                        pendingPickerTarget = PickerTarget.HOME
                         viewModel.setPendingPreferredTarget(null)
                         safPickerLauncher.launch(arrayOf("*/*"))
                     },
                     onImportWithMimeTypes = { mimes, preferredTarget ->
-                        pendingPickerForTool = false
+                        pendingPickerTarget = PickerTarget.HOME
                         viewModel.setPendingPreferredTarget(preferredTarget)
                         safPickerLauncher.launch(mimes)
                     },
@@ -168,7 +179,11 @@ class MainActivity : ComponentActivity() {
                     onShareTask = ::shareConvertedTask,
                     onOpenTask = ::openConvertedTask,
                     onPickToolFiles = { mimes ->
-                        pendingPickerForTool = true
+                        pendingPickerTarget = PickerTarget.TOOL
+                        safPickerLauncher.launch(mimes)
+                    },
+                    onPickPipelineFiles = { mimes ->
+                        pendingPickerTarget = PickerTarget.PIPELINE
                         safPickerLauncher.launch(mimes)
                     },
                     onPickToolFolder = {
@@ -180,6 +195,9 @@ class MainActivity : ComponentActivity() {
                     },
                     onPickToolSignaturePhoto = {
                         signaturePhotoPickerLauncher.launch(arrayOf("image/*"))
+                    },
+                    onPickBackupImport = {
+                        backupImportPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
                     }
                 )
             }
@@ -195,8 +213,10 @@ class MainActivity : ComponentActivity() {
         onShareTask: (ConversionTask) -> Unit,
         onOpenTask: (ConversionTask) -> Unit,
         onPickToolFiles: (Array<String>) -> Unit,
+        onPickPipelineFiles: (Array<String>) -> Unit,
         onPickToolFolder: () -> Unit,
-        onPickToolSignaturePhoto: () -> Unit
+        onPickToolSignaturePhoto: () -> Unit,
+        onPickBackupImport: () -> Unit
     ) {
         val uiState by viewModel.uiState.collectAsStateWithLifecycle()
         HomeScreen(
@@ -232,6 +252,9 @@ class MainActivity : ComponentActivity() {
             onSelectQuality = viewModel::selectQuality,
             onStartConversion = onStartConversion,
             onDismissConfigSheet = viewModel::dismissConfigSheet,
+            onExpandQuickShareToFullConfig = viewModel::expandQuickShareToFullConfig,
+            onApplyQuickShareRecipe = viewModel::openPendingQuickShareInRecipe,
+            onApplyQuickSharePipeline = viewModel::applyQuickSharePipeline,
             onDeleteTask = viewModel::deleteHistoryTask,
             onBatchDeleteTasks = viewModel::deleteHistoryTasks,
             onBatchShareTasks = ::shareConvertedTasksBatch,
@@ -243,11 +266,27 @@ class MainActivity : ComponentActivity() {
             onRetryTask = viewModel::retryFailedTask,
             onContinueTaskGeneral = viewModel::continueTaskToGeneralConvert,
             onContinueTaskWorkspace = viewModel::continueTaskToWorkspace,
+            onContinueTaskPipeline = viewModel::continueTaskToPipeline,
             onBannerShown = viewModel::clearBannerMessage,
             onOpenToolWorkspace = viewModel::openToolWorkspace,
             onOpenRecipe = viewModel::openRecipe,
             onDeleteRecipe = viewModel::deleteCustomRecipe,
             onSaveWorkspaceAsRecipe = viewModel::saveCurrentWorkspaceAsRecipe,
+            onOpenPipeline = viewModel::openPipelineRunner,
+            onDeletePipeline = viewModel::deleteCustomPipeline,
+            onOpenPipelineBuilder = viewModel::openPipelineBuilder,
+            onDismissPipelineBuilder = viewModel::dismissPipelineBuilder,
+            onSaveCustomPipeline = viewModel::saveCustomPipeline,
+            onDismissPipelineRunner = viewModel::dismissPipelineRunner,
+            onPickPipelineFiles = onPickPipelineFiles,
+            onRemovePipelineStagedFile = viewModel::removePipelineStagedFile,
+            onRunActivePipeline = viewModel::runActivePipeline,
+            onOpenBackupExport = viewModel::openBackupExportSheet,
+            onDismissBackupExport = viewModel::dismissBackupExportSheet,
+            onConfirmBackupExport = viewModel::exportOfflineBackup,
+            onPickBackupImport = onPickBackupImport,
+            onConfirmBackupPassword = viewModel::confirmEncryptedBackupRestore,
+            onDismissBackupPassword = viewModel::dismissBackupPasswordDialog,
             onCloseToolWorkspace = viewModel::closeToolWorkspace,
             onPickToolFiles = onPickToolFiles,
             onPickToolFolder = onPickToolFolder,
@@ -281,6 +320,9 @@ class MainActivity : ComponentActivity() {
             onChangeToolAudioFadeIn = viewModel::updateToolAudioFadeInSec,
             onChangeToolAudioFadeOut = viewModel::updateToolAudioFadeOutSec,
             onToggleToolAudioNormalizeLoudness = viewModel::toggleToolAudioNormalizeLoudness,
+            onToggleToolAudioDenoise = viewModel::toggleToolAudioDenoise,
+            onSelectToolVideoRotation = viewModel::selectToolVideoRotation,
+            onSelectToolVideoCropAspect = viewModel::selectToolVideoCropAspect,
             onSelectToolPdfPageNumberFormat = viewModel::selectToolPdfPageNumberFormat,
             onSelectToolPdfPageNumberPosition = viewModel::selectToolPdfPageNumberPosition,
             onChangeToolPdfPageNumberFontSize = viewModel::updateToolPdfPageNumberFontSize,
@@ -373,7 +415,7 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra(Intent.EXTRA_STREAM)
             intent.clipData = null
             setIntent(Intent(Intent.ACTION_MAIN))
-            viewModel.importUris(sharedUris, fromExternalShare = true)
+            viewModel.importUris(sharedUris, fromExternalShare = true, useQuickShareOverlay = true)
         }
     }
 

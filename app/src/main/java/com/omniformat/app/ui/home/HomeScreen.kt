@@ -78,6 +78,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -177,6 +178,9 @@ fun HomeScreen(
     onSelectQuality: (QualityPreset) -> Unit,
     onStartConversion: () -> Unit,
     onDismissConfigSheet: () -> Unit,
+    onExpandQuickShareToFullConfig: () -> Unit = {},
+    onApplyQuickShareRecipe: (com.omniformat.app.domain.model.ConversionRecipe) -> Unit = {},
+    onApplyQuickSharePipeline: (com.omniformat.app.domain.model.ConversionPipeline) -> Unit = {},
     onDeleteTask: (String) -> Unit,
     onBatchDeleteTasks: (Set<String>) -> Unit = {},
     onBatchShareTasks: (List<ConversionTask>) -> Unit = {},
@@ -188,11 +192,27 @@ fun HomeScreen(
     onRetryTask: (ConversionTask) -> Unit = {},
     onContinueTaskGeneral: (ConversionTask) -> Unit = {},
     onContinueTaskWorkspace: (ConversionTask, ToolWorkspaceId) -> Unit = { _, _ -> },
+    onContinueTaskPipeline: (ConversionTask, com.omniformat.app.domain.model.ConversionPipeline) -> Unit = { _, _ -> },
     onBannerShown: () -> Unit,
     onOpenToolWorkspace: (ToolWorkspaceId) -> Unit,
     onOpenRecipe: (com.omniformat.app.domain.model.ConversionRecipe) -> Unit = {},
     onDeleteRecipe: (String) -> Unit = {},
     onSaveWorkspaceAsRecipe: (String) -> Unit = {},
+    onOpenPipeline: (com.omniformat.app.domain.model.ConversionPipeline) -> Unit = {},
+    onDeletePipeline: (String) -> Unit = {},
+    onOpenPipelineBuilder: (com.omniformat.app.domain.model.ConversionPipeline?, Boolean) -> Unit = { _, _ -> },
+    onDismissPipelineBuilder: () -> Unit = {},
+    onSaveCustomPipeline: (com.omniformat.app.domain.model.ConversionPipeline) -> Unit = {},
+    onDismissPipelineRunner: () -> Unit = {},
+    onPickPipelineFiles: (Array<String>) -> Unit = {},
+    onRemovePipelineStagedFile: (Int) -> Unit = {},
+    onRunActivePipeline: (String, String, String) -> Unit = { _, _, _ -> },
+    onOpenBackupExport: () -> Unit = {},
+    onDismissBackupExport: () -> Unit = {},
+    onConfirmBackupExport: (String, Boolean) -> Unit = { _, _ -> },
+    onPickBackupImport: () -> Unit = {},
+    onConfirmBackupPassword: (String) -> Unit = {},
+    onDismissBackupPassword: () -> Unit = {},
     onCloseToolWorkspace: () -> Unit,
     onPickToolFiles: (Array<String>) -> Unit,
     onPickToolFolder: () -> Unit,
@@ -226,6 +246,9 @@ fun HomeScreen(
     onChangeToolAudioFadeIn: (Float) -> Unit = {},
     onChangeToolAudioFadeOut: (Float) -> Unit = {},
     onToggleToolAudioNormalizeLoudness: (Boolean) -> Unit = {},
+    onToggleToolAudioDenoise: (Boolean) -> Unit = {},
+    onSelectToolVideoRotation: (com.omniformat.app.domain.model.VideoRotationOption) -> Unit = {},
+    onSelectToolVideoCropAspect: (com.omniformat.app.domain.model.VideoCropAspect) -> Unit = {},
     onSelectToolPdfPageNumberFormat: (com.omniformat.app.domain.model.PdfPageNumberFormat) -> Unit = {},
     onSelectToolPdfPageNumberPosition: (com.omniformat.app.domain.model.PdfPageNumberPosition) -> Unit = {},
     onChangeToolPdfPageNumberFontSize: (Float) -> Unit = {},
@@ -282,11 +305,16 @@ fun HomeScreen(
     val activeTool = uiState.activeToolWorkspace
     val isToolVisible = activeTool != null && (!isExpandedTablet || uiState.selectedTab == OmniTab.TOOLS)
     val topContentPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 74.dp
-    // Hoist per-tab scroll states outside AnimatedContent so tab switching preserves scroll position.
+    // Hoist per-tab scroll states & Tools sub-tab state outside AnimatedContent so entering/leaving
+    // any Level-2 workspace or switching tabs preserves exact tab, group, search & scroll position.
     val homeListState = rememberLazyListState()
     val toolsListState = rememberLazyListState()
     val settingsListState = rememberLazyListState()
     val aboutListState = rememberLazyListState()
+    var toolsTopTabIdx by rememberSaveable { mutableIntStateOf(0) }
+    var toolsWorkflowGroupIdx by rememberSaveable { mutableIntStateOf(0) }
+    var toolsSearchQuery by rememberSaveable { mutableStateOf("") }
+    var toolsMatrixCategoryIdx by rememberSaveable { mutableIntStateOf(0) }
     var showAboutPage by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(uiState.selectedTab, activeTool) {
         if (uiState.selectedTab != OmniTab.SETTINGS || activeTool != null) {
@@ -387,6 +415,9 @@ fun HomeScreen(
             audioFadeInSec = uiState.toolAudioFadeInSec,
             audioFadeOutSec = uiState.toolAudioFadeOutSec,
             audioNormalizeLoudness = uiState.toolAudioNormalizeLoudness,
+            audioDenoise = uiState.toolAudioDenoise,
+            videoRotation = uiState.toolVideoRotation,
+            videoCropAspect = uiState.toolVideoCropAspect,
             pdfPageNumberFormat = uiState.toolPdfPageNumberFormat,
             pdfPageNumberPosition = uiState.toolPdfPageNumberPosition,
             pdfPageNumberFontSize = uiState.toolPdfPageNumberFontSize,
@@ -429,13 +460,25 @@ fun HomeScreen(
         null
     }
 
-    BackHandler(enabled = isAboutVisible) {
+    BackHandler(enabled = uiState.showPipelineBuilder) {
+        onDismissPipelineBuilder()
+    }
+    BackHandler(enabled = uiState.activePipelineForRun != null && !uiState.showPipelineBuilder) {
+        onDismissPipelineRunner()
+    }
+    BackHandler(enabled = isAboutVisible && !uiState.showPipelineBuilder && uiState.activePipelineForRun == null) {
         showAboutPage = false
     }
-    BackHandler(enabled = isToolVisible) {
+    BackHandler(enabled = isToolVisible && !uiState.showPipelineBuilder && uiState.activePipelineForRun == null) {
         onCloseToolWorkspace()
     }
-    BackHandler(enabled = !isToolVisible && !isAboutVisible && uiState.selectedTab != OmniTab.HOME) {
+    BackHandler(
+        enabled = !isToolVisible &&
+            !isAboutVisible &&
+            !uiState.showPipelineBuilder &&
+            uiState.activePipelineForRun == null &&
+            uiState.selectedTab != OmniTab.HOME
+    ) {
         onSelectTab(OmniTab.HOME)
     }
 
@@ -450,61 +493,7 @@ fun HomeScreen(
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            snackbarHost = {
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .navigationBarsPadding()
-                        .padding(
-                            start = if (isExpandedTablet) 114.dp else 20.dp,
-                            end = 20.dp,
-                            bottom = when {
-                                isExpandedTablet -> if (isToolVisible) 84.dp else 20.dp
-                                isAboutVisible -> 24.dp
-                                activeTool == null -> 92.dp
-                                else -> 84.dp
-                            }
-                        )
-                ) { data ->
-                    val toastShape = squircleShape(omniColors.cardCornerRadiusDp.coerceAtLeast(22f))
-                    Surface(
-                        shape = toastShape,
-                        color = if (omniColors.isDark || omniColors.isDuotoneTheme) omniColors.sheetCardBackground else Color.White.copy(alpha = 0.96f),
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        border = BorderStroke(0.9.dp, omniColors.sheetBorderTop),
-                        shadowElevation = 6.dp,
-                        tonalElevation = 0.dp,
-                        modifier = if (isExpandedTablet) {
-                            Modifier.widthIn(max = 520.dp).fillMaxWidth()
-                        } else {
-                            Modifier.fillMaxWidth()
-                        }
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = data.visuals.message,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-            }
+            contentWindowInsets = WindowInsets(0, 0, 0, 0)
         ) { _ ->
             val bgColor = MaterialTheme.colorScheme.background
             val primaryGlow = MaterialTheme.colorScheme.primary
@@ -662,6 +651,9 @@ fun HomeScreen(
                                 audioFadeInSec = uiState.toolAudioFadeInSec,
                                 audioFadeOutSec = uiState.toolAudioFadeOutSec,
                                 audioNormalizeLoudness = uiState.toolAudioNormalizeLoudness,
+                                audioDenoise = uiState.toolAudioDenoise,
+                                videoRotation = uiState.toolVideoRotation,
+                                videoCropAspect = uiState.toolVideoCropAspect,
                                 pdfPageNumberFormat = uiState.toolPdfPageNumberFormat,
                                 pdfPageNumberPosition = uiState.toolPdfPageNumberPosition,
                                 pdfPageNumberFontSize = uiState.toolPdfPageNumberFontSize,
@@ -729,6 +721,9 @@ fun HomeScreen(
                                 audioFadeInSec = snap.audioFadeInSec,
                                 audioFadeOutSec = snap.audioFadeOutSec,
                                 audioNormalizeLoudness = snap.audioNormalizeLoudness,
+                                audioDenoise = snap.audioDenoise,
+                                videoRotation = snap.videoRotation,
+                                videoCropAspect = snap.videoCropAspect,
                                 pdfPageNumberFormat = snap.pdfPageNumberFormat,
                                 pdfPageNumberPosition = snap.pdfPageNumberPosition,
                                 pdfPageNumberFontSize = snap.pdfPageNumberFontSize,
@@ -799,6 +794,9 @@ fun HomeScreen(
                                 onChangeAudioFadeIn = onChangeToolAudioFadeIn,
                                 onChangeAudioFadeOut = onChangeToolAudioFadeOut,
                                 onToggleAudioNormalizeLoudness = onToggleToolAudioNormalizeLoudness,
+                                onToggleAudioDenoise = onToggleToolAudioDenoise,
+                                onSelectVideoRotation = onSelectToolVideoRotation,
+                                onSelectVideoCropAspect = onSelectToolVideoCropAspect,
                                 onSelectPdfPageNumberFormat = onSelectToolPdfPageNumberFormat,
                                 onSelectPdfPageNumberPosition = onSelectToolPdfPageNumberPosition,
                                 onChangePdfPageNumberFontSize = onChangeToolPdfPageNumberFontSize,
@@ -949,6 +947,17 @@ fun HomeScreen(
                                         recipes = uiState.recipes,
                                         onOpenRecipe = onOpenRecipe,
                                         onDeleteRecipe = onDeleteRecipe,
+                                        pipelines = uiState.pipelines,
+                                        onOpenPipeline = onOpenPipeline,
+                                        onCreatePipeline = { onOpenPipelineBuilder(null, false) },
+                                        selectedTopTabIdx = toolsTopTabIdx,
+                                        onSelectTopTabIdx = { toolsTopTabIdx = it },
+                                        selectedWorkflowGroupIdx = toolsWorkflowGroupIdx,
+                                        onSelectWorkflowGroupIdx = { toolsWorkflowGroupIdx = it },
+                                        searchQuery = toolsSearchQuery,
+                                        onSearchQueryChange = { toolsSearchQuery = it },
+                                        selectedMatrixCategoryIdx = toolsMatrixCategoryIdx,
+                                        onSelectMatrixCategoryIdx = { toolsMatrixCategoryIdx = it },
                                         selectedToolId = activeTool,
                                         categoryColumns = adaptiveCategoryColumns,
                                         hasBottomNav = false,
@@ -1001,6 +1010,9 @@ fun HomeScreen(
                                                 audioFadeInSec = tabletSnap.audioFadeInSec,
                                                 audioFadeOutSec = tabletSnap.audioFadeOutSec,
                                                 audioNormalizeLoudness = tabletSnap.audioNormalizeLoudness,
+                                                audioDenoise = tabletSnap.audioDenoise,
+                                                videoRotation = tabletSnap.videoRotation,
+                                                videoCropAspect = tabletSnap.videoCropAspect,
                                                 pdfPageNumberFormat = tabletSnap.pdfPageNumberFormat,
                                                 pdfPageNumberPosition = tabletSnap.pdfPageNumberPosition,
                                                 pdfPageNumberFontSize = tabletSnap.pdfPageNumberFontSize,
@@ -1071,6 +1083,9 @@ fun HomeScreen(
                                                 onChangeAudioFadeIn = onChangeToolAudioFadeIn,
                                                 onChangeAudioFadeOut = onChangeToolAudioFadeOut,
                                                 onToggleAudioNormalizeLoudness = onToggleToolAudioNormalizeLoudness,
+                                                onToggleAudioDenoise = onToggleToolAudioDenoise,
+                                                onSelectVideoRotation = onSelectToolVideoRotation,
+                                                onSelectVideoCropAspect = onSelectToolVideoCropAspect,
                                                 onSelectPdfPageNumberFormat = onSelectToolPdfPageNumberFormat,
                                                 onSelectPdfPageNumberPosition = onSelectToolPdfPageNumberPosition,
                                                 onChangePdfPageNumberFontSize = onChangeToolPdfPageNumberFontSize,
@@ -1138,6 +1153,17 @@ fun HomeScreen(
                                         recipes = uiState.recipes,
                                         onOpenRecipe = onOpenRecipe,
                                         onDeleteRecipe = onDeleteRecipe,
+                                        pipelines = uiState.pipelines,
+                                        onOpenPipeline = onOpenPipeline,
+                                        onCreatePipeline = { onOpenPipelineBuilder(null, false) },
+                                        selectedTopTabIdx = toolsTopTabIdx,
+                                        onSelectTopTabIdx = { toolsTopTabIdx = it },
+                                        selectedWorkflowGroupIdx = toolsWorkflowGroupIdx,
+                                        onSelectWorkflowGroupIdx = { toolsWorkflowGroupIdx = it },
+                                        searchQuery = toolsSearchQuery,
+                                        onSearchQueryChange = { toolsSearchQuery = it },
+                                        selectedMatrixCategoryIdx = toolsMatrixCategoryIdx,
+                                        onSelectMatrixCategoryIdx = { toolsMatrixCategoryIdx = it },
                                         categoryColumns = adaptiveCategoryColumns,
                                         topContentPadding = topContentPadding,
                                         listState = toolsListState
@@ -1197,6 +1223,8 @@ fun HomeScreen(
                                     onClearHistory = onClearHistory,
                                     lifetimeConvertedCount = uiState.lifetimeConvertedCount,
                                     lifetimeSavedBytes = uiState.lifetimeSavedBytes,
+                                    onOpenBackupExport = onOpenBackupExport,
+                                    onPickBackupImport = onPickBackupImport,
                                     onOpenAbout = { showAboutPage = true },
                                     topContentPadding = topContentPadding,
                                     listState = settingsListState
@@ -1261,7 +1289,7 @@ fun HomeScreen(
             )
         } else {
             AnimatedVisibility(
-                visible = activeTool == null && !isAboutVisible,
+                visible = activeTool == null && !isAboutVisible && uiState.activePipelineForRun == null && !uiState.showPipelineBuilder,
                 enter = slideInVertically(tween(220)) { it } + fadeIn(tween(180)),
                 exit = slideOutVertically(tween(180)) { it } + fadeOut(tween(140)),
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -1273,6 +1301,134 @@ fun HomeScreen(
                 )
             }
         }
+
+        val activePipe = uiState.activePipelineForRun
+        AnimatedVisibility(
+            visible = activePipe != null && !uiState.showPipelineBuilder,
+            enter = slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(180)),
+            exit = slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(140)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            if (activePipe != null) {
+                com.omniformat.app.ui.components.PipelineRunnerScreen(
+                    pipeline = activePipe,
+                    stagedFiles = uiState.pipelineStagedFiles,
+                    onPickFiles = onPickPipelineFiles,
+                    onRemoveFile = onRemovePipelineStagedFile,
+                    onRunPipeline = onRunActivePipeline,
+                    onEditPipeline = { onOpenPipelineBuilder(activePipe, false) },
+                    onForkPipeline = { onOpenPipelineBuilder(activePipe, true) },
+                    onDeletePipeline = { onDeletePipeline(activePipe.id) },
+                    onBack = onDismissPipelineRunner
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = uiState.showPipelineBuilder,
+            enter = slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(180)),
+            exit = slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(140)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            com.omniformat.app.ui.components.PipelineEditorScreen(
+                initialPipeline = uiState.editingPipeline,
+                isForking = uiState.isForkingPipeline,
+                onSavePipeline = onSaveCustomPipeline,
+                onBack = onDismissPipelineBuilder
+            )
+        }
+
+        // Top-most toast banner host so feedback stays visible across ALL screens including Level-2 Flows
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(
+                    start = if (isExpandedTablet && uiState.activePipelineForRun == null && !uiState.showPipelineBuilder) 114.dp else 20.dp,
+                    end = 20.dp,
+                    bottom = when {
+                        uiState.activePipelineForRun != null -> 88.dp
+                        uiState.showPipelineBuilder -> 24.dp
+                        isExpandedTablet -> if (isToolVisible) 84.dp else 20.dp
+                        isAboutVisible -> 24.dp
+                        activeTool == null -> 92.dp
+                        else -> 84.dp
+                    }
+                )
+        ) { data ->
+            val toastShape = squircleShape(omniColors.cardCornerRadiusDp.coerceAtLeast(22f))
+            Surface(
+                shape = toastShape,
+                color = if (omniColors.isDark || omniColors.isDuotoneTheme) omniColors.sheetCardBackground else Color.White.copy(alpha = 0.96f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(0.9.dp, omniColors.sheetBorderTop),
+                shadowElevation = 6.dp,
+                tonalElevation = 0.dp,
+                modifier = if (isExpandedTablet) {
+                    Modifier.widthIn(max = 520.dp).fillMaxWidth()
+                } else {
+                    Modifier.fillMaxWidth()
+                }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = data.visuals.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+
+    if (uiState.showQuickShareSheet) {
+        com.omniformat.app.ui.components.QuickShareOverlaySheet(
+            importedFiles = uiState.pendingImportFiles,
+            availableTargets = uiState.availableTargetFormats,
+            selectedTarget = uiState.selectedTargetFormat,
+            extractArchiveSelected = uiState.extractArchiveSelected,
+            recipes = uiState.recipes,
+            pipelines = uiState.pipelines,
+            onSelectTarget = onSelectTargetFormat,
+            onSelectExtractArchive = onSelectExtractArchive,
+            onStartQuickConvert = onStartConversion,
+            onApplyRecipe = onApplyQuickShareRecipe,
+            onApplyPipeline = onApplyQuickSharePipeline,
+            onExpandFullConfig = onExpandQuickShareToFullConfig,
+            onDismiss = onDismissConfigSheet
+        )
+    }
+
+    if (uiState.showBackupExportSheet) {
+        com.omniformat.app.ui.components.OfflineBackupExportSheet(
+            isBusy = uiState.isBackupBusy,
+            onConfirmExport = onConfirmBackupExport,
+            onDismiss = onDismissBackupExport
+        )
+    }
+
+    if (uiState.pendingBackupRestorePath != null) {
+        com.omniformat.app.ui.components.OfflineBackupPasswordDialog(
+            errorMessage = uiState.backupPasswordError,
+            isBusy = uiState.isBackupBusy,
+            onConfirmPassword = onConfirmBackupPassword,
+            onDismiss = onDismissBackupPassword
+        )
     }
 
     if (uiState.showConfigSheet) {
@@ -1448,9 +1604,11 @@ fun HomeScreen(
     if (pendingContinue != null) {
         ContinueProcessingSheet(
             task = pendingContinue,
+            pipelines = uiState.pipelines,
             onDismiss = { continueTargetTask.value = null },
             onContinueGeneralConvert = onContinueTaskGeneral,
-            onContinueToWorkspace = onContinueTaskWorkspace
+            onContinueToWorkspace = onContinueTaskWorkspace,
+            onContinueToPipeline = onContinueTaskPipeline
         )
     }
 }
@@ -2224,6 +2382,11 @@ private data class ToolWorkspaceSnapshot(
     val audioFadeInSec: Float = 0f,
     val audioFadeOutSec: Float = 0f,
     val audioNormalizeLoudness: Boolean = false,
+    val audioDenoise: Boolean = false,
+    val videoRotation: com.omniformat.app.domain.model.VideoRotationOption =
+        com.omniformat.app.domain.model.VideoRotationOption.NONE,
+    val videoCropAspect: com.omniformat.app.domain.model.VideoCropAspect =
+        com.omniformat.app.domain.model.VideoCropAspect.NONE,
     val pdfPageNumberFormat: com.omniformat.app.domain.model.PdfPageNumberFormat =
         com.omniformat.app.domain.model.PdfPageNumberFormat.PAGE_OF_TOTAL,
     val pdfPageNumberPosition: com.omniformat.app.domain.model.PdfPageNumberPosition =

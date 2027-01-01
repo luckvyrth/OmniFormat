@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -37,9 +36,11 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.omniformat.app.domain.model.ConversionPipeline
 import com.omniformat.app.domain.model.ConversionTask
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.MediaCategory
+import com.omniformat.app.domain.model.PipelineInputDomain
 import com.omniformat.app.domain.model.ToolWorkspaceId
 import com.omniformat.app.domain.model.spec
 import com.omniformat.app.ui.theme.LocalOmniColors
@@ -99,17 +100,42 @@ fun resolveNextWorkflowsForFormat(format: FileFormat): List<ToolWorkspaceId> {
 }
 
 /**
+ * Pure helper: selects compatible follow-up multi-step pipelines for a completed output format,
+ * prioritizing user-created pipelines before built-in templates, deduplicated by id.
+ */
+fun resolveNextPipelinesForFormat(
+    format: FileFormat,
+    pipelines: List<ConversionPipeline>,
+    maxCount: Int = 4
+): List<ConversionPipeline> {
+    if (pipelines.isEmpty() || maxCount <= 0) return emptyList()
+    val compatible = pipelines.filter { it.acceptsInitialFormat(format) }
+    val customFirst = compatible.filter { !it.isBuiltIn } + compatible.filter { it.isBuiltIn }
+    return customFirst.distinctBy { it.id }.take(maxCount)
+}
+
+private fun PipelineInputDomain.toBadgeCategory(): MediaCategory = when (this) {
+    PipelineInputDomain.IMAGE -> MediaCategory.IMAGE
+    PipelineInputDomain.PDF, PipelineInputDomain.DOCUMENT -> MediaCategory.DOCUMENT
+    PipelineInputDomain.VIDEO -> MediaCategory.VIDEO
+    PipelineInputDomain.AUDIO -> MediaCategory.AUDIO
+}
+
+/**
  * A1 Seamless Output Handoff Sheet:
- * Lets the user send any completed conversion output straight into General Format Conversion
- * or a context-aware specialized tool workspace without re-picking from the file manager.
+ * Lets the user send any completed conversion output straight into General Format Conversion,
+ * a context-aware specialized tool workspace, or a compatible multi-step pipeline without
+ * re-picking from the file manager.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ContinueProcessingSheet(
     task: ConversionTask,
+    pipelines: List<ConversionPipeline> = emptyList(),
     onDismiss: () -> Unit,
     onContinueGeneralConvert: (ConversionTask) -> Unit,
-    onContinueToWorkspace: (ConversionTask, ToolWorkspaceId) -> Unit
+    onContinueToWorkspace: (ConversionTask, ToolWorkspaceId) -> Unit,
+    onContinueToPipeline: (ConversionTask, ConversionPipeline) -> Unit = { _, _ -> }
 ) {
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
@@ -132,6 +158,10 @@ fun ContinueProcessingSheet(
         resolveNextWorkflowsForFormat(task.targetFormat)
     }
     val workflowRows = remember(nextWorkflows) { nextWorkflows.chunked(2) }
+    val nextPipelines = remember(task.targetFormat, pipelines) {
+        resolveNextPipelinesForFormat(task.targetFormat, pipelines, maxCount = 4)
+    }
+    val pipelineRows = remember(nextPipelines) { nextPipelines.chunked(2) }
     val accent = if (omniColors.isDuotoneTheme) {
         MaterialTheme.colorScheme.onPrimaryContainer
     } else {
@@ -227,7 +257,7 @@ fun ContinueProcessingSheet(
                     )
                 }
                 Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    imageVector = OmniBrandIcons.ActionChevronRight,
                     contentDescription = null,
                     tint = accent,
                     modifier = Modifier.size(18.dp)
@@ -284,6 +314,83 @@ fun ContinueProcessingSheet(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        if (row.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
+            // Context-aware compatible multi-step pipelines (2-col equal-width squircle cards)
+            if (pipelineRows.isNotEmpty()) {
+                Text(
+                    text = strings.v120.pipelineSectionTitle,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 2.dp, top = 2.dp)
+                )
+                pipelineRows.forEach { row ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        row.forEach { pipeline ->
+                            val title = if (pipeline.isBuiltIn) {
+                                strings.v120.builtInPipelineName(pipeline.builtInKey.orEmpty())
+                            } else {
+                                pipeline.name
+                            }
+                            val tileInteraction = remember(pipeline.id) { MutableInteractionSource() }
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .liquidPressScale(tileInteraction, pressedScaleX = 0.96f, pressedScaleY = 0.96f)
+                                    .clip(tileShape)
+                                    .background(omniColors.sheetCardBackground)
+                                    .border(0.75.dp, omniColors.hairlineDivider, tileShape)
+                                    .clickable(interactionSource = tileInteraction, indication = null) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onDismiss()
+                                        onContinueToPipeline(task, pipeline)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                DomainIconBadge(
+                                    icon = OmniBrandIcons.forPipelineDomain(pipeline.inputDomain),
+                                    category = pipeline.inputDomain.toBadgeCategory(),
+                                    contentDescription = title,
+                                    iconSize = 21.dp
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = strings.v120.pipelineStepsBadge(pipeline.steps.size),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = OmniBrandIcons.ActionChevronRight,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }

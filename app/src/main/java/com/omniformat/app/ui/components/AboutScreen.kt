@@ -30,9 +30,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -67,6 +69,31 @@ object OmniAboutConfig {
     const val APP_DISPLAY_NAME = "OmniFormat"
     const val LICENSE_BADGE = "GPL-3.0"
     const val GITHUB_REPO_URL = "https://github.com/luckvyrth/OmniFormat"
+    const val GITHUB_RELEASES_URL = "$GITHUB_REPO_URL/releases/latest"
+
+    fun isSafeExternalHttpsUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        return trimmed.startsWith("https://") && trimmed.length > "https://".length && !trimmed.any { it.isWhitespace() }
+    }
+
+    /**
+     * Launches an external HTTPS link via Android's ACTION_VIEW intent without
+     * requiring any INTERNET permission inside the app.
+     */
+    fun openExternalUrl(context: Context, url: String): Boolean {
+        val trimmed = url.trim()
+        if (!isSafeExternalHttpsUrl(trimmed)) return false
+        val uri = Uri.parse(trimmed)
+        val browsable = Intent(Intent.ACTION_VIEW, uri)
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(browsable); true }.getOrDefault(false)) {
+            return true
+        }
+        val fallback = Intent(Intent.ACTION_VIEW, uri)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { context.startActivity(fallback); true }.getOrDefault(false)
+    }
 
     fun resolveVersionLabel(context: Context): String {
         val raw = runCatching {
@@ -141,7 +168,7 @@ fun OmniBrandV8Icon(
 /**
  * Clean, airy Level-2 About screen inspired by prism_ui / FlClash:
  * - Centered full-bleed V8 icon, app name, version + license badges, concise 2-line tagline
- * - Single "More" card with the "Project" repository row (no check-for-updates until GitHub release)
+ * - Single "More" card with "Project" and external "Check for updates" rows (0 INTERNET permission)
  */
 @Composable
 fun AboutScreenContent(
@@ -257,7 +284,7 @@ fun AboutScreenContent(
             }
         }
 
-        // 2. "More" section -> Single clean "Project" row
+        // 2. "More" section -> "Project" + external "Check for updates" rows (0 INTERNET permission)
         item(key = "about_more_section") {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -271,79 +298,116 @@ fun AboutScreenContent(
                     modifier = Modifier.padding(start = 6.dp, bottom = 2.dp)
                 )
 
-                val rowInteraction = remember { MutableInteractionSource() }
+                val releasesUrl = OmniAboutConfig.GITHUB_RELEASES_URL.trim()
                 OmniCard(
                     shape = cardShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .liquidPressScale(rowInteraction, pressedScaleX = 0.98f, pressedScaleY = 0.98f)
-                        .clip(cardShape)
-                        .pressSurfaceGlow(
-                            interactionSource = rowInteraction,
-                            glowColor = MaterialTheme.colorScheme.onSurface,
-                            maxAlpha = 0.06f
-                        )
-                        .clickable(
-                            interactionSource = rowInteraction,
-                            indication = null
-                        ) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (repoUrl.isNotEmpty()) {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse(repoUrl))
-                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    )
-                                }.onFailure {
-                                    onShowMessage(strings.mediaExtras.aboutProjectComingSoonBanner)
-                                }
-                            } else {
-                                onShowMessage(strings.mediaExtras.aboutProjectComingSoonBanner)
-                            }
-                        }
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 15.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            .clip(cardShape)
                     ) {
-                        Icon(
-                            imageVector = OmniBrandIcons.CodeSlash,
-                            contentDescription = strings.mediaExtras.aboutProjectTitle,
-                            tint = accentInk,
-                            modifier = Modifier.size(24.dp)
+                        AboutExternalLinkRow(
+                            icon = OmniBrandIcons.CodeSlash,
+                            iconTint = accentInk,
+                            title = strings.mediaExtras.aboutProjectTitle,
+                            subtitle = repoSubtitle,
+                            enabled = repoUrl.isNotEmpty(),
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (repoUrl.isEmpty()) {
+                                    onShowMessage(strings.mediaExtras.aboutProjectComingSoonBanner)
+                                } else if (!OmniAboutConfig.openExternalUrl(context, repoUrl)) {
+                                    onShowMessage(strings.mediaExtras.aboutNoBrowserBanner)
+                                }
+                            }
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = strings.mediaExtras.aboutProjectTitle,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = repoSubtitle,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                alpha = if (repoUrl.isNotEmpty()) 0.85f else 0.45f
-                            ),
-                            modifier = Modifier.size(20.dp)
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 54.dp, end = 16.dp),
+                            thickness = 0.67.dp,
+                            color = omniColors.hairlineDivider
+                        )
+                        AboutExternalLinkRow(
+                            icon = OmniBrandIcons.ReleaseUpdate,
+                            iconTint = accentInk,
+                            title = strings.mediaExtras.aboutCheckUpdateTitle,
+                            subtitle = strings.mediaExtras.aboutCheckUpdateSub,
+                            enabled = releasesUrl.isNotEmpty(),
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (releasesUrl.isEmpty()) {
+                                    onShowMessage(strings.mediaExtras.aboutProjectComingSoonBanner)
+                                } else if (!OmniAboutConfig.openExternalUrl(context, releasesUrl)) {
+                                    onShowMessage(strings.mediaExtras.aboutNoBrowserBanner)
+                                }
+                            }
                         )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AboutExternalLinkRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val rowInteraction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressSurfaceGlow(
+                interactionSource = rowInteraction,
+                glowColor = MaterialTheme.colorScheme.onSurface,
+                maxAlpha = 0.06f
+            )
+            .clickable(
+                interactionSource = rowInteraction,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 16.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = title,
+            tint = iconTint,
+            modifier = Modifier.size(24.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                alpha = if (enabled) 0.85f else 0.45f
+            ),
+            modifier = Modifier.size(20.dp)
+        )
     }
 }

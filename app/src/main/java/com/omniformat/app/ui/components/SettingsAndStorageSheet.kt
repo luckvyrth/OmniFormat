@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
@@ -41,9 +42,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Button
@@ -179,6 +178,8 @@ fun SettingsCardsColumn(
     onClearHistory: () -> Unit,
     lifetimeConvertedCount: Long = 0L,
     lifetimeSavedBytes: Long = 0L,
+    onOpenBackupExport: () -> Unit = {},
+    onPickBackupImport: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
     topContentPadding: Dp = 0.dp,
     listState: LazyListState = rememberLazyListState(),
@@ -276,7 +277,7 @@ fun SettingsCardsColumn(
                                         color = accentContent
                                     )
                                     Icon(
-                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        imageVector = OmniBrandIcons.ActionChevronDown,
                                         contentDescription = strings.settingsLanguageTitle,
                                         tint = accentContent,
                                         modifier = Modifier.size(17.dp)
@@ -1149,6 +1150,64 @@ fun SettingsCardsColumn(
                                 }
                             )
                         }
+
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            thickness = 0.5.dp,
+                            color = omniColors.hairlineDivider
+                        )
+
+                        // Offline Device Migration Backup & Restore (0 INTERNET permission)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column {
+                                Text(
+                                    text = strings.v120.backupSectionTitle,
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = strings.v120.backupSectionSubtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                SettingsPillActionButton(
+                                    label = strings.v120.backupExportAction,
+                                    enabled = true,
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = if (omniColors.isDuotoneTheme) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenBackupExport()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SettingsPillActionButton(
+                                    label = strings.v120.backupImportAction,
+                                    enabled = true,
+                                    containerColor = omniColors.secondaryCardBackground,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onPickBackupImport()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1185,20 +1244,22 @@ fun SettingsCardsColumn(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 15.dp),
+                            .heightIn(min = 68.dp)
+                            .padding(horizontal = 20.dp, vertical = 20.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
                             text = strings.mediaExtras.settingsAboutTitle,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                            fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            imageVector = OmniBrandIcons.ActionChevronRight,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp)
@@ -1641,7 +1702,8 @@ private fun SettingsPillActionButton(
     onClick: () -> Unit,
     enabled: Boolean = true,
     disabledContainerColor: Color = containerColor,
-    disabledContentColor: Color = contentColor
+    disabledContentColor: Color = contentColor,
+    modifier: Modifier = Modifier
 ) {
     val interaction = remember { MutableInteractionSource() }
     val omniColors = LocalOmniColors.current
@@ -1656,7 +1718,7 @@ private fun SettingsPillActionButton(
         interactionSource = interaction,
         shape = actionShape,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-        modifier = Modifier
+        modifier = modifier
             .defaultMinSize(minWidth = 84.dp, minHeight = 40.dp)
             .height(40.dp)
             .liquidPressScale(

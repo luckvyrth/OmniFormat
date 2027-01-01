@@ -19,10 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -511,14 +507,14 @@ fun CompactSpecFormatGrid(
                                     softWrap = false
                                 )
                                 Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    imageVector = OmniBrandIcons.ActionChevronDown,
                                     contentDescription = null,
                                     tint = accentInk,
                                     modifier = Modifier.size(14.dp)
                                 )
                             } else {
                                 Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                                    imageVector = OmniBrandIcons.ActionChevronUp,
                                     contentDescription = null,
                                     tint = accentInk,
                                     modifier = Modifier.size(16.dp)

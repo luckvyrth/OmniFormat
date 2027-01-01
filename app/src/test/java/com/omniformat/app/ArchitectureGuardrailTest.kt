@@ -5,6 +5,7 @@ import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.ToolWorkspaceId
 import com.omniformat.app.domain.model.spec
 import com.omniformat.app.domain.routing.FormatRouter
+import com.omniformat.app.ui.components.OmniAboutConfig
 import com.omniformat.app.ui.components.OmniBrandIcons
 import com.omniformat.app.ui.components.resolveNextWorkflowsForFormat
 import com.omniformat.app.ui.theme.stringsForLanguage
@@ -63,7 +64,9 @@ class ArchitectureGuardrailTest {
                 "Track1ToolkitStrings" to root.track1,
                 "Track2FlowStrings" to root.track2,
                 "RouteBDocSuiteStrings" to root.routeB,
-                "RouteCPrivacyStrings" to root.routeC
+                "RouteCPrivacyStrings" to root.routeC,
+                "V110FeatureStrings" to root.v110,
+                "V120FeatureStrings" to root.v120
             )
             for ((groupName, obj) in containers) {
                 var checkedFields = 0
@@ -149,5 +152,29 @@ class ArchitectureGuardrailTest {
         assertFalse("Legacy SwapHoriz path must not remain in ic_stat_omniformat.xml", statIcon.contains("M6.99,11L3,15"))
         val adaptiveIcon = resolveProjectFile("src/main/res/mipmap-anydpi-v26/ic_launcher.xml").readText(Charsets.UTF_8)
         assertTrue("ic_launcher.xml must declare <monochrome> themed layer", adaptiveIcon.contains("ic_launcher_monochrome"))
+    }
+
+    @Test
+    fun guardrail5_openSourceDistributionHygiene() {
+        val gradle = resolveProjectFile("build.gradle.kts").readText(Charsets.UTF_8)
+        assertTrue(
+            "build.gradle.kts must disable APK dependenciesInfo block for clean open-source distribution",
+            gradle.contains("includeInApk = false") && gradle.contains("includeInBundle = false")
+        )
+        assertTrue(
+            "OmniAboutConfig.GITHUB_REPO_URL must be a valid HTTPS URL",
+            OmniAboutConfig.GITHUB_REPO_URL.startsWith("https://github.com/")
+        )
+        assertTrue(
+            "OmniAboutConfig.GITHUB_RELEASES_URL must point to GitHub latest release",
+            OmniAboutConfig.GITHUB_RELEASES_URL == "${OmniAboutConfig.GITHUB_REPO_URL}/releases/latest"
+        )
+        assertTrue(OmniAboutConfig.isSafeExternalHttpsUrl(OmniAboutConfig.GITHUB_REPO_URL))
+        assertTrue(OmniAboutConfig.isSafeExternalHttpsUrl(OmniAboutConfig.GITHUB_RELEASES_URL))
+        assertFalse(OmniAboutConfig.isSafeExternalHttpsUrl("http://example.com"))
+        assertFalse(OmniAboutConfig.isSafeExternalHttpsUrl("javascript:alert(1)"))
+        assertFalse(OmniAboutConfig.isSafeExternalHttpsUrl("file:///etc/passwd"))
+        assertFalse(OmniAboutConfig.isSafeExternalHttpsUrl("https://github.com/a b"))
+        assertTrue("OmniBrandIcons.ReleaseUpdate must be non-empty", OmniBrandIcons.ReleaseUpdate.root.size > 0)
     }
 }
