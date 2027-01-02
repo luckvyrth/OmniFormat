@@ -352,7 +352,9 @@ data class RouteBDocSuiteStrings(
     val signDeleteSavedDesc: String,
     val signDateStampLabel: String,
     val signDateNone: String,
-    val signDateCjkLabel: String
+    val signDateCjkLabel: String,
+    val prevPageDesc: String,
+    val nextPageDesc: String
 )
 
 @Immutable
@@ -708,7 +710,37 @@ data class V140FeatureStrings(
     val barcodeScanEmptyHint: String,
     val barcodeScanNotFound: String,
     val barcodeScanCopyAction: String,
-    val barcodeGenerateStartAction: String
+    val barcodeGenerateStartAction: String,
+    val rangeSliderStartDesc: String,
+    val rangeSliderEndDesc: String,
+    val rangeSliderDecreaseStart: String,
+    val rangeSliderIncreaseStart: String,
+    val rangeSliderDecreaseEnd: String,
+    val rangeSliderIncreaseEnd: String
+)
+
+@Immutable
+data class V150Strings(
+    val pipelineErrTooFewSteps: (Int) -> String,
+    val pipelineErrTooManySteps: (Int) -> String,
+    val pipelineErrInputMismatch: (String) -> String,
+    val pipelineErrAfterPdfProtect: (Int) -> String,
+    val pipelineErrStepIncompatible: (Int, String) -> String,
+    val pipelineErrArchiveNotLast: String,
+    val pipelineErrDuplicateStep: String,
+    val pipelineErrInvalidTarget: (Int, String) -> String,
+    val pipelineWarnCompressBeforeReencode: (Int) -> String,
+    val pipelineWarnScrubBeforeReencode: String,
+    val pipelineWarnScanPdfBeforeOcr: String,
+    val pipelineDiscardTitle: String,
+    val pipelineDiscardBody: String,
+    val pipelineDiscardConfirm: String,
+    val pipelineDiscardCancel: String,
+    val backupTruncatedNotice: (Int, Int) -> String,
+    val uriInvalidTreeNotice: String,
+    val uriForbiddenTreeNotice: String,
+    val storageInsufficientShort: (String) -> String,
+    val storageInsufficientDetail: (String, String, String) -> String
 )
 
 @Immutable
@@ -850,6 +882,7 @@ class OmniStrings(
     val toolWsVideoFramesDesc: String,
     val videoTargetHeightLabel: String,
     val appUpdate: AppUpdateStrings,
+    val v150: V150Strings,
     val mediaExtras: MediaToolExtraStrings,
     val ocr: OcrToolStrings,
     val workflowExtras: WorkflowExtraStrings,
@@ -1110,6 +1143,38 @@ class OmniStrings(
         com.omniformat.app.domain.model.SliderStyle.PRISM_CAPSULE -> workflowExtras.sliderStylePrismCapsule
         com.omniformat.app.domain.model.SliderStyle.SEA_WAVE -> workflowExtras.sliderStyleSeaWave
     }
+
+    fun formatPipelineValidationError(
+        error: com.omniformat.app.domain.model.PipelineValidationError
+    ): String = when (error) {
+        is com.omniformat.app.domain.model.PipelineValidationError.TooFewSteps ->
+            v150.pipelineErrTooFewSteps(error.minSteps)
+        is com.omniformat.app.domain.model.PipelineValidationError.TooManySteps ->
+            v150.pipelineErrTooManySteps(error.maxSteps)
+        is com.omniformat.app.domain.model.PipelineValidationError.InputDomainMismatch ->
+            v150.pipelineErrInputMismatch(error.formatLabel)
+        is com.omniformat.app.domain.model.PipelineValidationError.StepAfterPdfProtect ->
+            v150.pipelineErrAfterPdfProtect(error.stepNumber)
+        is com.omniformat.app.domain.model.PipelineValidationError.StepInputIncompatible ->
+            v150.pipelineErrStepIncompatible(error.stepNumber, error.formatLabel)
+        com.omniformat.app.domain.model.PipelineValidationError.ArchiveMustBeLast ->
+            v150.pipelineErrArchiveNotLast
+        com.omniformat.app.domain.model.PipelineValidationError.DuplicateAdjacentStep ->
+            v150.pipelineErrDuplicateStep
+        is com.omniformat.app.domain.model.PipelineValidationError.InvalidTargetFormat ->
+            v150.pipelineErrInvalidTarget(error.stepNumber, error.formatLabel)
+    }
+
+    fun formatPipelineValidationWarning(
+        warning: com.omniformat.app.domain.model.PipelineValidationWarning
+    ): String = when (warning) {
+        is com.omniformat.app.domain.model.PipelineValidationWarning.CompressBeforeReencode ->
+            v150.pipelineWarnCompressBeforeReencode(warning.targetSizeKb)
+        com.omniformat.app.domain.model.PipelineValidationWarning.ScrubBeforeReencode ->
+            v150.pipelineWarnScrubBeforeReencode
+        com.omniformat.app.domain.model.PipelineValidationWarning.ScanPdfBeforeOcr ->
+            v150.pipelineWarnScanPdfBeforeOcr
+    }
 }
 
 private fun buildStringsForLanguage(language: AppLanguage): OmniStrings = when (language) {
@@ -1120,11 +1185,15 @@ private fun buildStringsForLanguage(language: AppLanguage): OmniStrings = when (
     AppLanguage.JA -> buildJaStrings()
 }
 
-private val cachedStringsByLanguage: Map<AppLanguage, OmniStrings> =
-    AppLanguage.entries.associateWith(::buildStringsForLanguage)
+private val cachedStringsByLanguage =
+    java.util.concurrent.ConcurrentHashMap<AppLanguage, OmniStrings>()
 
 fun stringsForLanguage(language: AppLanguage): OmniStrings =
-    cachedStringsByLanguage.getValue(language)
+    cachedStringsByLanguage.computeIfAbsent(language, ::buildStringsForLanguage)
+
+val LocalAppLanguage = staticCompositionLocalOf {
+    AppLanguage.ZH_CN
+}
 
 val LocalOmniStrings = staticCompositionLocalOf {
     stringsForLanguage(AppLanguage.ZH_CN)

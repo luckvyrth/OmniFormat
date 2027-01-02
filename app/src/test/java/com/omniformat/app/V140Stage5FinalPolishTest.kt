@@ -107,29 +107,42 @@ class V140Stage5FinalPolishTest {
     fun archiveConverter_repackToTarIgnoresSpoofedEntrySize() = runBlocking {
         val dir = Files.createTempDirectory("omni_spoof_tar_").toFile()
         try {
-            val zipFile = File(dir, "spoofed.zip")
+            val spoofedTar = File(dir, "spoofed.tar")
             val outTar = File(dir, "out.tar")
             val actualPayload = "hello-world!".toByteArray(Charsets.UTF_8)
-            ZipOutputStream(zipFile.outputStream()).use { zos ->
-                zos.setLevel(Deflater.NO_COMPRESSION)
-                val entry = ZipEntry("tiny.txt").apply {
-                    size = actualPayload.size.toLong()
-                }
-                zos.putNextEntry(entry)
-                zos.write(actualPayload)
-                zos.closeEntry()
+            val spoofedSize = 256L * 1024L * 1024L
+
+            // Build a real POSIX ustar header whose size field is tampered to 256 MB with a valid checksum,
+            // followed immediately by only 12 bytes of actual payload and EOF.
+            val header = ByteArray(512)
+            "tiny.txt".toByteArray(Charsets.US_ASCII).copyInto(header, 0)
+            "0000644\u0000".toByteArray(Charsets.US_ASCII).copyInto(header, 100)
+            "0000000\u0000".toByteArray(Charsets.US_ASCII).copyInto(header, 108)
+            "0000000\u0000".toByteArray(Charsets.US_ASCII).copyInto(header, 116)
+            val octalSize = spoofedSize.toString(8).padStart(11, '0') + "\u0000"
+            octalSize.toByteArray(Charsets.US_ASCII).copyInto(header, 124)
+            "00000000000\u0000".toByteArray(Charsets.US_ASCII).copyInto(header, 136)
+            java.util.Arrays.fill(header, 148, 156, ' '.code.toByte())
+            header[156] = '0'.code.toByte()
+            "ustar\u000000".toByteArray(Charsets.US_ASCII).copyInto(header, 257)
+            var sum = 0
+            for (b in header) sum += (b.toInt() and 0xFF)
+            val checksum = String.format(java.util.Locale.ROOT, "%06o\u0000 ", sum).toByteArray(Charsets.US_ASCII)
+            checksum.copyInto(header, 148)
+
+            spoofedTar.outputStream().use { fos ->
+                fos.write(header)
+                fos.write(actualPayload)
             }
-            // Corrupt both local and central header declared uncompressed size to 256 MB?
-            // Even without CRC mismatch on STORED entries, verify normal repack writes exact bytes
-            // and direct TarArchiveWriter rejects short reads if any header claims larger size.
+
             val converter = ArchiveConverter()
             converter.repackArchive(
-                sourceFile = zipFile,
-                sourceFormat = FileFormat.ZIP,
+                sourceFile = spoofedTar,
+                sourceFormat = FileFormat.TAR,
                 targetFormat = FileFormat.TAR,
                 quality = QualityPreset.RECOMMENDED,
                 outputFile = outTar,
-                sourceDisplayName = "spoofed.zip",
+                sourceDisplayName = "spoofed.tar",
                 password = "",
                 onProgress = {}
             )

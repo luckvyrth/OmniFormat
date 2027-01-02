@@ -69,8 +69,9 @@ internal class PipelineFlowController(
 
     private fun notifyOcrUnavailable() {
         uiState.update {
-            it.copy(
-                bannerEvent = newBanner(
+            BannerQueue.enqueue(
+                it,
+                newBanner(
                     ConversionErrorFormatter.format(ConversionError.FeatureUnavailableInFoss("OCR"), currentLanguage()),
                     BannerSeverity.INFO,
                     null
@@ -84,17 +85,31 @@ internal class PipelineFlowController(
         uiState.update { state ->
             droppedPaths = emptyList()
             val filteredRoutes = state.secondaryRoutes.filterNot { route ->
-                if (route is OmniRoute.PipelineRunner) {
-                    val matched = list.firstOrNull { it.id == route.pipelineId }
-                    shouldRemovePipelineRunnerRoute(matched, isLoaded)
-                } else {
-                    false
+                when (route) {
+                    is OmniRoute.PipelineRunner -> {
+                        val matched = list.firstOrNull { it.id == route.pipelineId }
+                        shouldRemovePipelineRunnerRoute(matched, isLoaded)
+                    }
+                    is OmniRoute.PipelineEditor -> {
+                        val editId = route.editingPipelineId
+                        if (editId == null) {
+                            false
+                        } else {
+                            val matched = list.firstOrNull { it.id == editId }
+                            shouldRemovePipelineRunnerRoute(matched, isLoaded)
+                        }
+                    }
+                    else -> false
                 }
             }
             val topRunnerRoute = filteredRoutes.lastOrNull { it is OmniRoute.PipelineRunner } as? OmniRoute.PipelineRunner
             val hydratedActive = topRunnerRoute?.let { runner ->
                 list.firstOrNull { it.id == runner.pipelineId }
             }
+            val topEditorRoute = filteredRoutes.lastOrNull { it is OmniRoute.PipelineEditor } as? OmniRoute.PipelineEditor
+            val hydratedEditor = topEditorRoute?.editingPipelineId?.let { editId ->
+                list.firstOrNull { it.id == editId }
+            } ?: if (topEditorRoute != null) state.pipeline.editingPipeline else null
             val keepPendingCustomStaged = !isLoaded && topRunnerRoute != null && hydratedActive == null
             droppedPaths = if (hydratedActive == null && !keepPendingCustomStaged && state.pipeline.pipelineStagedFiles.isNotEmpty()) {
                 state.pipeline.pipelineStagedFiles.mapNotNull { it.cachedPath }
@@ -107,7 +122,10 @@ internal class PipelineFlowController(
                     pipelines = list,
                     pipelinesLoaded = isLoaded,
                     activePipelineForRun = hydratedActive,
-                    pipelineStagedFiles = if (hydratedActive == null && !keepPendingCustomStaged) emptyList() else state.pipeline.pipelineStagedFiles
+                    pipelineStagedFiles = if (hydratedActive == null && !keepPendingCustomStaged) emptyList() else state.pipeline.pipelineStagedFiles,
+                    showPipelineBuilder = topEditorRoute != null,
+                    editingPipeline = hydratedEditor,
+                    isForkingPipeline = topEditorRoute?.isForking ?: false
                 )
             )
         }
@@ -165,37 +183,37 @@ internal class PipelineFlowController(
             return
         }
         pipelineSessionId.incrementAndGet()
-        var dropped: List<String> = emptyList()
         uiState.update { state ->
-            dropped = state.pipeline.pipelineStagedFiles.mapNotNull { f -> f.cachedPath }
             state.copy(
                 secondaryRoutes = OmniBackStack.push(
-                    state.secondaryRoutes.filterNot {
-                        it is OmniRoute.PipelineRunner || it is OmniRoute.PipelineEditor
-                    },
+                    state.secondaryRoutes.filterNot { it is OmniRoute.PipelineEditor },
                     OmniRoute.PipelineEditor(
                         editingPipelineId = initialPipeline?.id,
                         isForking = fork
                     )
                 ),
                 pipeline = state.pipeline.copy(
-                    activePipelineForRun = null,
-                    pipelineStagedFiles = emptyList(),
                     showPipelineBuilder = true,
                     editingPipeline = initialPipeline,
                     isForkingPipeline = fork
                 )
             )
         }
-        deleteUnreferencedStaged(dropped)
         onSavedStateChanged()
     }
 
     fun dismissPipelineBuilder() {
         uiState.update { state ->
+            val nextRoutes = state.secondaryRoutes.filterNot { it is OmniRoute.PipelineEditor }
+            val topRunner = nextRoutes.lastOrNull { it is OmniRoute.PipelineRunner } as? OmniRoute.PipelineRunner
+            val hydratedActive = topRunner?.let { runner ->
+                state.pipeline.pipelines.firstOrNull { it.id == runner.pipelineId }
+                    ?: state.pipeline.activePipelineForRun?.takeIf { it.id == runner.pipelineId }
+            }
             state.copy(
-                secondaryRoutes = state.secondaryRoutes.filterNot { it is OmniRoute.PipelineEditor },
+                secondaryRoutes = nextRoutes,
                 pipeline = state.pipeline.copy(
+                    activePipelineForRun = hydratedActive,
                     showPipelineBuilder = false,
                     editingPipeline = null,
                     isForkingPipeline = false
@@ -218,20 +236,51 @@ internal class PipelineFlowController(
             )
             return
         }
+        val wasForking = uiState.value.pipeline.isForkingPipeline
         scope.launch {
             runCatching { pipelineRepository.saveCustomPipeline(pipeline) }
                 .onSuccess {
+                    var droppedPaths: List<String> = emptyList()
                     uiState.update { state ->
-                        state.copy(
-                            secondaryRoutes = state.secondaryRoutes.filterNot { it is OmniRoute.PipelineEditor },
-                            pipeline = state.pipeline.copy(
-                                showPipelineBuilder = false,
-                                editingPipeline = null,
-                                isForkingPipeline = false
+                        droppedPaths = emptyList()
+                        val withoutEditor = state.secondaryRoutes.filterNot { it is OmniRoute.PipelineEditor }
+                        val underlyingRunner = withoutEditor.lastOrNull {
+                            it is OmniRoute.PipelineRunner
+                        } as? OmniRoute.PipelineRunner
+                        val updatedRoutes = when {
+                            underlyingRunner == null -> withoutEditor
+                            wasForking -> withoutEditor.map { route ->
+                                if (route is OmniRoute.PipelineRunner) OmniRoute.PipelineRunner(pipeline.id) else route
+                            }
+                            else -> withoutEditor
+                        }
+                        val nextActive = when {
+                            underlyingRunner == null -> null
+                            wasForking || underlyingRunner.pipelineId == pipeline.id -> pipeline
+                            else -> state.pipeline.pipelines.firstOrNull { it.id == underlyingRunner.pipelineId }
+                                ?: state.pipeline.activePipelineForRun
+                        }
+                        val keepStaged = nextActive != null && state.pipeline.pipelineStagedFiles.all {
+                            nextActive.inputDomain.accepts(it.format)
+                        }
+                        if (!keepStaged && state.pipeline.pipelineStagedFiles.isNotEmpty()) {
+                            droppedPaths = state.pipeline.pipelineStagedFiles.mapNotNull { it.cachedPath }
+                        }
+                        BannerQueue.enqueue(
+                            state.copy(
+                                secondaryRoutes = updatedRoutes,
+                                pipeline = state.pipeline.copy(
+                                    activePipelineForRun = nextActive,
+                                    pipelineStagedFiles = if (keepStaged) state.pipeline.pipelineStagedFiles else emptyList(),
+                                    showPipelineBuilder = false,
+                                    editingPipeline = null,
+                                    isForkingPipeline = false
+                                )
                             ),
-                            bannerEvent = newBanner(strings().v120.pipelineSavedBanner, BannerSeverity.SUCCESS, null)
+                            newBanner(strings().v120.pipelineSavedBanner, BannerSeverity.SUCCESS, null)
                         )
                     }
+                    if (droppedPaths.isNotEmpty()) deleteUnreferencedStaged(droppedPaths)
                     onSavedStateChanged()
                 }
                 .onFailure { err ->
@@ -267,16 +316,18 @@ internal class PipelineFlowController(
                     (closingActive && route is OmniRoute.PipelineRunner && route.pipelineId == pipelineId) ||
                         (closingEditor && route is OmniRoute.PipelineEditor)
                 }
-                state.copy(
-                    secondaryRoutes = nextRoutes,
-                    pipeline = p.copy(
-                        activePipelineForRun = if (closingActive) null else p.activePipelineForRun,
-                        pipelineStagedFiles = if (closingActive) emptyList() else p.pipelineStagedFiles,
-                        showPipelineBuilder = if (closingEditor) false else p.showPipelineBuilder,
-                        editingPipeline = if (closingEditor) null else p.editingPipeline,
-                        isForkingPipeline = if (closingEditor) false else p.isForkingPipeline
+                BannerQueue.enqueue(
+                    state.copy(
+                        secondaryRoutes = nextRoutes,
+                        pipeline = p.copy(
+                            activePipelineForRun = if (closingActive) null else p.activePipelineForRun,
+                            pipelineStagedFiles = if (closingActive) emptyList() else p.pipelineStagedFiles,
+                            showPipelineBuilder = if (closingEditor) false else p.showPipelineBuilder,
+                            editingPipeline = if (closingEditor) null else p.editingPipeline,
+                            isForkingPipeline = if (closingEditor) false else p.isForkingPipeline
+                        )
                     ),
-                    bannerEvent = newBanner(strings().v120.pipelineDeletedBanner, BannerSeverity.INFO, null)
+                    newBanner(strings().v120.pipelineDeletedBanner, BannerSeverity.INFO, null)
                 )
             }
             if (closedActive) pipelineSessionId.incrementAndGet()
@@ -327,8 +378,16 @@ internal class PipelineFlowController(
             }
             deleteUnreferencedStaged(rejected.mapNotNull { it.cachedPath })
             if (accepted.isEmpty()) {
-                val names = (result.unsupportedNames + rejected.map { it.displayName }).joinToString(", ")
-                showBannerMessage(strings().bannerUnsupported(names), BannerSeverity.ERROR)
+                val s = strings()
+                val msg = if (result.storageIssue != null) {
+                    s.v150.storageInsufficientShort(
+                        uriCacheRepository.formatBytesPublic(result.storageIssue.availableBytes)
+                    )
+                } else {
+                    val names = (result.unsupportedNames + rejected.map { it.displayName }).joinToString(", ")
+                    s.bannerUnsupported(names)
+                }
+                showBannerMessage(msg, BannerSeverity.ERROR)
                 return@launch
             }
             if (rejected.isNotEmpty()) {
@@ -441,14 +500,16 @@ internal class PipelineFlowController(
         )
         pipelineSessionId.incrementAndGet()
         uiState.update { current ->
-            current.copy(
-                selectedTab = OmniTab.HOME,
-                secondaryRoutes = current.secondaryRoutes.filterNot { it is OmniRoute.PipelineRunner },
-                pipeline = current.pipeline.copy(
-                    activePipelineForRun = null,
-                    pipelineStagedFiles = emptyList()
+            BannerQueue.enqueue(
+                current.copy(
+                    selectedTab = OmniTab.HOME,
+                    secondaryRoutes = current.secondaryRoutes.filterNot { it is OmniRoute.PipelineRunner },
+                    pipeline = current.pipeline.copy(
+                        activePipelineForRun = null,
+                        pipelineStagedFiles = emptyList()
+                    )
                 ),
-                bannerEvent = newBanner(s.v120.pipelineEnqueuedBanner, BannerSeverity.INFO, null)
+                newBanner(s.v120.pipelineEnqueuedBanner, BannerSeverity.INFO, null)
             )
         }
         onSavedStateChanged()
@@ -497,9 +558,9 @@ internal class PipelineFlowController(
             if (incoming.isNotEmpty() && accepted.isEmpty()) {
                 pathsToClean = rejected.mapNotNull { it.cachedPath }
                 val names = rejected.joinToString(", ") { it.displayName }
-                state.copy(
-                    quickImport = resetQuickImport,
-                    bannerEvent = newBanner(strings().bannerUnsupported(names), BannerSeverity.ERROR, null)
+                BannerQueue.enqueue(
+                    state.copy(quickImport = resetQuickImport),
+                    newBanner(strings().bannerUnsupported(names), BannerSeverity.ERROR, null)
                 )
             } else {
                 val oldPipelinePaths = state.pipeline.pipelineStagedFiles.mapNotNull { it.cachedPath }
@@ -511,24 +572,26 @@ internal class PipelineFlowController(
                         null
                     )
                 } else {
-                    state.bannerEvent
+                    null
                 }
-                state.copy(
-                    secondaryRoutes = OmniBackStack.push(
-                        state.secondaryRoutes.filterNot {
-                            it is OmniRoute.PipelineRunner || it is OmniRoute.PipelineEditor
-                        },
-                        OmniRoute.PipelineRunner(pipeline.id)
+                BannerQueue.enqueue(
+                    state.copy(
+                        secondaryRoutes = OmniBackStack.push(
+                            state.secondaryRoutes.filterNot {
+                                it is OmniRoute.PipelineRunner || it is OmniRoute.PipelineEditor
+                            },
+                            OmniRoute.PipelineRunner(pipeline.id)
+                        ),
+                        quickImport = resetQuickImport,
+                        pipeline = state.pipeline.copy(
+                            activePipelineForRun = pipeline,
+                            pipelineStagedFiles = accepted,
+                            showPipelineBuilder = false,
+                            editingPipeline = null,
+                            isForkingPipeline = false
+                        )
                     ),
-                    quickImport = resetQuickImport,
-                    pipeline = state.pipeline.copy(
-                        activePipelineForRun = pipeline,
-                        pipelineStagedFiles = accepted,
-                        showPipelineBuilder = false,
-                        editingPipeline = null,
-                        isForkingPipeline = false
-                    ),
-                    bannerEvent = skippedBanner
+                    skippedBanner
                 )
             }
         }

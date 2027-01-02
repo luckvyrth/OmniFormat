@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -106,6 +107,12 @@ fun resolveAdaptiveCategoryColumns(layout: OmniWindowLayout): Int = when (layout
     OmniWindowLayout.EXPANDED -> 2
 }
 
+internal fun resolveNavRailWidth(fontScale: Float): androidx.compose.ui.unit.Dp =
+    (72f * fontScale.coerceAtLeast(1f)).dp.coerceIn(72.dp, 104.dp)
+
+internal fun resolveNavRailReservedWidth(fontScale: Float): androidx.compose.ui.unit.Dp =
+    resolveNavRailWidth(fontScale) + 22.dp
+
 /**
  * Vertical Floating Optical Liquid Glass Navigation Rail rendered on [OmniWindowLayout.EXPANDED]
  * tablets and landscape foldables, mirroring [FloatingGlassNavBar]'s AGSL optics and droplet lens.
@@ -174,9 +181,12 @@ fun FloatingGlassNavRail(
             .padding(start = 14.dp, end = 8.dp),
         contentAlignment = Alignment.Center
     ) {
+        val railWidth = resolveNavRailWidth(density.fontScale)
+        val allowRailWrap = density.fontScale >= 1.3f
         Box(
             modifier = Modifier
-                .width(72.dp)
+                .widthIn(min = 72.dp, max = 104.dp)
+                .width(railWidth)
                 .heightIn(min = railMinHeight)
                 .shadow(
                     elevation = if (isDark) 12.dp else 10.dp,
@@ -211,7 +221,6 @@ fun FloatingGlassNavRail(
                     refraction = 3.dp,
                     magnification = 1.0f,
                     blurOverride = 16.dp,
-                    dispersionScale = 0f,
                     originProvider = { railOrigin.value },
                     modifier = Modifier.matchParentSize()
                 )
@@ -315,7 +324,8 @@ fun FloatingGlassNavRail(
                                 ) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelectTab(tab)
-                                },
+                                }
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
@@ -335,8 +345,9 @@ fun FloatingGlassNavRail(
                                     platformStyle = PlatformTextStyle(includeFontPadding = false)
                                 ),
                                 color = contentTint,
-                                maxLines = 1,
-                                softWrap = false,
+                                textAlign = TextAlign.Center,
+                                maxLines = if (allowRailWrap) 2 else 1,
+                                softWrap = allowRailWrap,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }

@@ -69,6 +69,69 @@ data class BannerEvent(
     val action: BannerAction? = null
 )
 
+/**
+ * Pure FIFO queue manager for [HomeUiState.bannerEvent] + [HomeUiState.bannerQueue].
+ * Ensures arriving notifications never cancel an active Undo Snackbar or drop concurrent completions.
+ */
+internal object BannerQueue {
+    private const val MAX_QUEUED_BANNERS = 16
+
+    fun enqueue(state: HomeUiState, event: BannerEvent?): HomeUiState {
+        if (event == null) return state
+        return if (state.bannerEvent == null) {
+            state.copy(bannerEvent = event)
+        } else {
+            val combined = state.bannerQueue + event
+            val bounded = if (combined.size > MAX_QUEUED_BANNERS) {
+                val undoItems = combined.filter { it.action is BannerAction.UndoDeleteTask }
+                val keepNormal = (MAX_QUEUED_BANNERS - undoItems.size).coerceAtLeast(0)
+                val normalItems = combined
+                    .filterNot { it.action is BannerAction.UndoDeleteTask }
+                    .takeLast(keepNormal)
+                (undoItems + normalItems).sortedBy { it.id }
+            } else {
+                combined
+            }
+            state.copy(bannerQueue = bounded)
+        }
+    }
+
+    fun enqueueAll(state: HomeUiState, events: List<BannerEvent>): HomeUiState =
+        events.fold(state) { acc, event -> enqueue(acc, event) }
+
+    fun dismiss(state: HomeUiState, bannerId: Long? = null): HomeUiState {
+        val current = state.bannerEvent
+        if (current == null) {
+            val next = state.bannerQueue.firstOrNull() ?: return state
+            return state.copy(bannerEvent = next, bannerQueue = state.bannerQueue.drop(1))
+        }
+        if (bannerId != null && current.id != bannerId) {
+            return state.copy(bannerQueue = state.bannerQueue.filterNot { it.id == bannerId })
+        }
+        val next = state.bannerQueue.firstOrNull()
+        return state.copy(
+            bannerEvent = next,
+            bannerQueue = if (next != null) state.bannerQueue.drop(1) else emptyList()
+        )
+    }
+
+    fun removeUndoForTask(state: HomeUiState, taskId: String): HomeUiState {
+        val targetAction = BannerAction.UndoDeleteTask(taskId)
+        val filteredQueue = state.bannerQueue.filterNot { it.action == targetAction }
+        return if (state.bannerEvent?.action == targetAction) {
+            val next = filteredQueue.firstOrNull()
+            state.copy(
+                bannerEvent = next,
+                bannerQueue = if (next != null) filteredQueue.drop(1) else emptyList()
+            )
+        } else if (filteredQueue.size != state.bannerQueue.size) {
+            state.copy(bannerQueue = filteredQueue)
+        } else {
+            state
+        }
+    }
+}
+
 sealed interface OmniRoute {
     data class ToolWorkspace(val toolId: ToolWorkspaceId) : OmniRoute
     data class PipelineRunner(val pipelineId: String) : OmniRoute
@@ -344,6 +407,7 @@ data class HomeUiState(
     val recipes: List<ConversionRecipe> = ConversionRecipe.BUILT_IN_PRESETS,
     val savedSignatures: List<SavedSignatureItem> = emptyList(),
     val bannerEvent: BannerEvent? = null,
+    val bannerQueue: List<BannerEvent> = emptyList(),
     val activeInspectionReport: FileInspectionReport? = null,
     val isInspectingFile: Boolean = false,
     val workspace: WorkspaceUiState = WorkspaceUiState(),
@@ -403,7 +467,7 @@ sealed interface HomeAction : OmniUiAction {
     data class ApplyQuickSharePipeline(val pipeline: ConversionPipeline) : HomeAction
     data class DeleteTask(val taskId: String) : HomeAction
     data class UndoDeleteTask(val taskId: String) : HomeAction
-    data object FinalizePendingDelete : HomeAction
+    data class FinalizePendingDelete(val taskId: String) : HomeAction
     data class BatchDeleteTasks(val ids: Set<String>) : HomeAction
     data class CancelTask(val task: ConversionTask) : HomeAction
     data object CancelAllActiveTasks : HomeAction
@@ -418,6 +482,7 @@ sealed interface HomeAction : OmniUiAction {
     data object DismissFileInspection : HomeAction
     data class ExportOcrTextCopy(val baseName: String, val text: String, val asMarkdown: Boolean) : HomeAction
     data object ClearBanner : HomeAction
+    data class DismissBanner(val bannerId: Long) : HomeAction
     data class ShowBanner(val message: String, val severity: BannerSeverity = BannerSeverity.INFO) : HomeAction
 }
 

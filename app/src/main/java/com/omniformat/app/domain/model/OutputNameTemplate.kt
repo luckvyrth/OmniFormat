@@ -24,6 +24,7 @@ object OutputNameTemplate {
 
     private val ILLEGAL_FILE_CHARS = Regex("""[\\/:*?"<>|\u0000-\u001F]""")
     private val MULTI_SPACE_REGEX = Regex("""\s+""")
+    private val TOKEN_REGEX = Regex("""\{(?:name|index|date|ext)\}""", RegexOption.IGNORE_CASE)
 
     fun stripKnownExtension(displayName: String): String {
         val trimmed = displayName.trim()
@@ -63,10 +64,16 @@ object OutputNameTemplate {
         val expanded = if (hasTemplateToken(raw)) {
             val padWidth = if (totalCount >= 100) 3 else 2
             val indexText = indexOneBased.coerceAtLeast(1).toString().padStart(padWidth, '0')
-            raw.replace(TOKEN_NAME, origBase, ignoreCase = true)
-                .replace(TOKEN_INDEX, indexText, ignoreCase = true)
-                .replace(TOKEN_DATE, dateStamp, ignoreCase = true)
-                .replace(TOKEN_EXT, targetFormat.extension.lowercase(Locale.ROOT), ignoreCase = true)
+            val extText = targetFormat.extension.lowercase(Locale.ROOT)
+            TOKEN_REGEX.replace(raw) { match ->
+                when (match.value.lowercase(Locale.ROOT)) {
+                    TOKEN_NAME -> origBase
+                    TOKEN_INDEX -> indexText
+                    TOKEN_DATE -> dateStamp
+                    TOKEN_EXT -> extText
+                    else -> match.value
+                }
+            }
         } else {
             when {
                 isExtractArchive && totalCount <= 1 -> raw

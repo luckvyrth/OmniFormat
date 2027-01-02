@@ -527,7 +527,7 @@ fun PdfProtectOptionsPanel(
                 )
             },
             trailingIcon = {
-                val appLanguage = remember(strings) { resolveInspectionAppLanguage(strings) }
+                val appLanguage = com.omniformat.app.ui.theme.LocalAppLanguage.current
                 IconButton(onClick = { showPassword = !showPassword }) {
                     Icon(
                         imageVector = if (showPassword) OmniUiIcons.VisibilityOff else OmniUiIcons.Visibility,

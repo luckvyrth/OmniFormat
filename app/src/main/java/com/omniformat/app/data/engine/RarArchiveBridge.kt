@@ -14,7 +14,7 @@ import java.io.InputStream
  * Full-flavor bridge isolating all `com.github.junrar` RAR4 parsing calls.
  */
 object RarArchiveBridge {
-    val isAvailable: Boolean = true
+    const val isAvailable: Boolean = true
 
     suspend fun listEntries(
         sourceFile: File,

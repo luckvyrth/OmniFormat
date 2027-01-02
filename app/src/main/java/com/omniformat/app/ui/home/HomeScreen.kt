@@ -73,6 +73,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
+import com.omniformat.app.ui.components.resolveNavRailReservedWidth
 import androidx.compose.ui.unit.dp
 import com.omniformat.app.data.history.SavedSignatureItem
 import com.omniformat.app.domain.model.ConversionPipeline
@@ -176,6 +177,8 @@ fun HomeScreen(
     ) { mutableStateOf(emptySet()) }
     var pendingDeletePipelineId by rememberSaveable { mutableStateOf<String?>(null) }
     var pipelineEditorCanSave by remember { mutableStateOf(false) }
+    var pipelineEditorDirty by remember { mutableStateOf(false) }
+    var showDiscardPipelineDialog by remember { mutableStateOf(false) }
     val pipelineEditorSaveRef = remember { ReferenceHolder<(() -> Unit)?>(null) }
 
     val activeListState = when {
@@ -203,9 +206,13 @@ fun HomeScreen(
     val uiScope = rememberCoroutineScope()
     var savedRenameTaskId by rememberSaveable { mutableStateOf<String?>(null) }
     var savedRenameDraft by rememberSaveable { mutableStateOf("") }
+    var savedCompareTaskId by rememberSaveable { mutableStateOf<String?>(null) }
+    var savedPreviewOcrTaskId by rememberSaveable { mutableStateOf<String?>(null) }
+    var savedContinueTaskId by rememberSaveable { mutableStateOf<String?>(null) }
     var dialogState by remember { mutableStateOf(HomeDialogState()) }
     val openOcrPreviewDialog: (ConversionTask) -> Unit = remember(appContext) {
         { taskToPreview ->
+            savedPreviewOcrTaskId = taskToPreview.id
             dialogState = dialogState.copy(
                 previewOcrTask = taskToPreview, previewOcrText = null,
                 previewOcrTruncated = false, previewOcrLoading = true
@@ -248,6 +255,16 @@ fun HomeScreen(
     LaunchedEffect(displayedSecondaryRoute, isToolVisibleOnTablet) {
         backGestureProgress = 0f
     }
+    val requestBackNavigation: () -> Unit = {
+        when {
+            displayedSecondaryRoute is OmniRoute.PipelineEditor && pipelineEditorDirty ->
+                showDiscardPipelineDialog = true
+            displayedSecondaryRoute == null && isToolVisibleOnTablet ->
+                onAction(WorkspaceAction.Close)
+            else ->
+                onAction(HomeAction.PopSecondaryRoute)
+        }
+    }
     PredictiveBackHandler(enabled = hasBackRoute) { progress: Flow<BackEventCompat> ->
         try {
             progress.collect { event ->
@@ -255,7 +272,7 @@ fun HomeScreen(
                 backGestureProgress = event.progress.coerceIn(0f, 1f)
             }
             backGestureProgress = 0f
-            onAction(HomeAction.PopSecondaryRoute)
+            requestBackNavigation()
         } catch (_: CancellationException) {
             backGestureProgress = 0f
         }
@@ -268,13 +285,21 @@ fun HomeScreen(
         if (displayedSecondaryRoute !is OmniRoute.PipelineRunner) pendingDeletePipelineId = null
         if (displayedSecondaryRoute !is OmniRoute.PipelineEditor) {
             pipelineEditorCanSave = false
+            pipelineEditorDirty = false
+            showDiscardPipelineDialog = false
             pipelineEditorSaveRef.value = null
         }
     }
 
     LaunchedEffect(uiState.bannerEvent?.id) {
         val event = uiState.bannerEvent ?: return@LaunchedEffect
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        when (event.severity) {
+            BannerSeverity.ERROR ->
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            BannerSeverity.SUCCESS ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            BannerSeverity.INFO -> Unit
+        }
         val action = event.action
         val result = snackbarHostState.showSnackbar(
             OmniSnackbarVisuals(
@@ -289,10 +314,10 @@ fun HomeScreen(
         if (action is BannerAction.UndoDeleteTask) {
             when (result) {
                 SnackbarResult.ActionPerformed -> onAction(HomeAction.UndoDeleteTask(action.taskId))
-                SnackbarResult.Dismissed -> onAction(HomeAction.FinalizePendingDelete)
+                SnackbarResult.Dismissed -> onAction(HomeAction.FinalizePendingDelete(action.taskId))
             }
         }
-        onAction(HomeAction.ClearBanner)
+        onAction(HomeAction.DismissBanner(event.id))
     }
 
     val workspacePlatformActions = remember(platformActions, onAction) {
@@ -317,6 +342,10 @@ fun HomeScreen(
             onAction(HomeAction.PopSecondaryRoute)
         }
     }
+
+    val navRailReservedWidth = if (isExpandedTablet) {
+        resolveNavRailReservedWidth(androidx.compose.ui.platform.LocalDensity.current.fontScale)
+    } else 0.dp
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -350,7 +379,7 @@ fun HomeScreen(
                         .background(canvasAmbientBrush)
                         .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.navigationBars).only(WindowInsetsSides.Horizontal))
                 ) {
-                    if (isExpandedTablet) Spacer(modifier = Modifier.width(94.dp))
+                    if (isExpandedTablet) Spacer(modifier = Modifier.width(navRailReservedWidth))
                     Box(modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
                         AnimatedContent(
                             targetState = displayedSecondaryRoute to uiState.selectedTab,
@@ -447,12 +476,17 @@ fun HomeScreen(
 
                                     is OmniRoute.PipelineEditor -> PipelineEditorScreen(
                                         initialPipeline = uiState.pipeline.editingPipeline,
+                                        routeEditingPipelineId = route.editingPipelineId,
                                         isForking = route.isForking,
+                                        pipelinesLoaded = uiState.pipeline.pipelinesLoaded,
                                         onSavePipeline = { onAction(PipelineAction.SaveCustom(it)) },
                                         topContentPadding = topContentPadding,
                                         onHeaderStateChanged = { canSave, saveAction ->
                                             if (pipelineEditorCanSave != canSave) pipelineEditorCanSave = canSave
                                             pipelineEditorSaveRef.value = saveAction
+                                        },
+                                        onDirtyStateChanged = { dirty ->
+                                            if (pipelineEditorDirty != dirty) pipelineEditorDirty = dirty
                                         }
                                     )
 
@@ -486,8 +520,14 @@ fun HomeScreen(
                                                         onSelectedTaskIdsChange = { selectedTaskIds = it },
                                                         onAction = onAction, platformActions = platformActions,
                                                         onRequestRename = openRenameDialog, onRequestOcrPreview = openOcrPreviewDialog,
-                                                        onRequestCompareImages = { dialogState = dialogState.copy(compareImageTask = it) },
-                                                        onRequestContinue = { dialogState = dialogState.copy(continueTargetTask = it) },
+                                                        onRequestCompareImages = {
+                                                            savedCompareTaskId = it.id
+                                                            dialogState = dialogState.copy(compareImageTask = it)
+                                                        },
+                                                        onRequestContinue = {
+                                                            savedContinueTaskId = it.id
+                                                            dialogState = dialogState.copy(continueTargetTask = it)
+                                                        },
                                                         showHeroCardInList = false, horizontalPadding = 0.dp, hasBottomNav = false
                                                     )
                                                 }
@@ -510,8 +550,14 @@ fun HomeScreen(
                                                     onSelectedTaskIdsChange = { selectedTaskIds = it },
                                                     onAction = onAction, platformActions = platformActions,
                                                     onRequestRename = openRenameDialog, onRequestOcrPreview = openOcrPreviewDialog,
-                                                    onRequestCompareImages = { dialogState = dialogState.copy(compareImageTask = it) },
-                                                    onRequestContinue = { dialogState = dialogState.copy(continueTargetTask = it) }
+                                                    onRequestCompareImages = {
+                                                        savedCompareTaskId = it.id
+                                                        dialogState = dialogState.copy(compareImageTask = it)
+                                                    },
+                                                    onRequestContinue = {
+                                                        savedContinueTaskId = it.id
+                                                        dialogState = dialogState.copy(continueTargetTask = it)
+                                                    }
                                                 )
                                             }
                                         }
@@ -584,15 +630,18 @@ fun HomeScreen(
                 val isEditingExisting = editing != null && !editing.isBuiltIn && !displayedSecondaryRoute.isForking
                 if (isEditingExisting) strings.v120.pipelineEditTitle else strings.v120.pipelineBuilderTitle
             }
-            null -> if (isToolVisibleOnTablet) {
-                ToolUiRegistry.title(uiState.workspace.activeToolWorkspace!!, strings)
-            } else when (uiState.selectedTab) {
-                OmniTab.HOME -> "OmniFormat"
-                OmniTab.TOOLS -> strings.tabTools
-                OmniTab.SETTINGS -> strings.tabSettings
+            null -> {
+                val activeTabletWorkspace = uiState.workspace.activeToolWorkspace
+                if (isToolVisibleOnTablet && activeTabletWorkspace != null) {
+                    ToolUiRegistry.title(activeTabletWorkspace, strings)
+                } else when (uiState.selectedTab) {
+                    OmniTab.HOME -> "OmniFormat"
+                    OmniTab.TOOLS -> strings.tabTools
+                    OmniTab.SETTINGS -> strings.tabSettings
+                }
             }
         }
-        val showSubPageBack = displayedSecondaryRoute != null
+        val showSubPageBack = displayedSecondaryRoute != null || isToolVisibleOnTablet
         val blurLayer = if (enableRealBackdropBlur) backdropLayer else null
         val topBarTrailing = buildHomeTopBarTrailing(
             displayedSecondaryRoute = displayedSecondaryRoute,
@@ -610,10 +659,10 @@ fun HomeScreen(
             isSecondaryTitle = showSubPageBack,
             showBackButton = showSubPageBack,
             backDescription = strings.navBackDesc,
-            onBackClick = { onAction(HomeAction.PopSecondaryRoute) },
+            onBackClick = requestBackNavigation,
             backdropLayer = blurLayer,
             isScrolled = isTopBarScrolled,
-            startContentPadding = if (isExpandedTablet) 114.dp else 20.dp,
+            startContentPadding = if (isExpandedTablet) navRailReservedWidth + 20.dp else 20.dp,
             modifier = Modifier.align(Alignment.TopCenter),
             trailingContent = topBarTrailing,
             compactHeight = windowMetrics.isCompactHeight
@@ -654,11 +703,27 @@ fun HomeScreen(
 
     val effectiveRenameTask = dialogState.renameTargetTask
         ?: savedRenameTaskId?.let { id -> uiState.recentTasks.find { it.id == id } }
-    val effectiveDialogState = if (effectiveRenameTask != dialogState.renameTargetTask || savedRenameDraft != dialogState.renameDraft) {
-        dialogState.copy(renameTargetTask = effectiveRenameTask, renameDraft = savedRenameDraft)
-    } else {
-        dialogState
+    val effectiveCompareTask = dialogState.compareImageTask
+        ?: savedCompareTaskId?.let { id -> uiState.recentTasks.find { it.id == id } }
+    val effectivePreviewOcrTask = dialogState.previewOcrTask
+        ?: savedPreviewOcrTaskId?.let { id -> uiState.recentTasks.find { it.id == id } }
+    val effectiveContinueTask = dialogState.continueTargetTask
+        ?: savedContinueTaskId?.let { id -> uiState.recentTasks.find { it.id == id } }
+    LaunchedEffect(savedPreviewOcrTaskId, effectivePreviewOcrTask?.id) {
+        val needsOcrReload = dialogState.previewOcrTask == null &&
+            dialogState.previewOcrText == null &&
+            !dialogState.previewOcrLoading
+        if (effectivePreviewOcrTask != null && needsOcrReload) {
+            openOcrPreviewDialog(effectivePreviewOcrTask)
+        }
     }
+    val effectiveDialogState = dialogState.copy(
+        renameTargetTask = effectiveRenameTask,
+        renameDraft = savedRenameDraft,
+        compareImageTask = effectiveCompareTask,
+        previewOcrTask = effectivePreviewOcrTask,
+        continueTargetTask = effectiveContinueTask
+    )
 
     HomeDialogsHost(
         uiState = uiState,
@@ -674,10 +739,65 @@ fun HomeScreen(
             savedRenameDraft = ""
             dialogState = dialogState.copy(renameTargetTask = null)
         },
-        onDismissCompare = { dialogState = dialogState.copy(compareImageTask = null) },
-        onDismissOcrPreview = { dialogState = dialogState.copy(previewOcrTask = null) },
-        onDismissContinue = { dialogState = dialogState.copy(continueTargetTask = null) }
+        onDismissCompare = {
+            savedCompareTaskId = null
+            dialogState = dialogState.copy(compareImageTask = null)
+        },
+        onDismissOcrPreview = {
+            savedPreviewOcrTaskId = null
+            dialogState = dialogState.copy(previewOcrTask = null)
+        },
+        onDismissContinue = {
+            savedContinueTaskId = null
+            dialogState = dialogState.copy(continueTargetTask = null)
+        }
     )
+
+    if (showDiscardPipelineDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showDiscardPipelineDialog = false },
+            shape = com.omniformat.app.ui.components.squircleShape(24f),
+            containerColor = LocalOmniColors.current.sheetCardBackground,
+            title = {
+                androidx.compose.material3.Text(
+                    text = strings.v150.pipelineDiscardTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                )
+            },
+            text = {
+                androidx.compose.material3.Text(
+                    text = strings.v150.pipelineDiscardBody,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        showDiscardPipelineDialog = false
+                        onAction(HomeAction.PopSecondaryRoute)
+                    }
+                ) {
+                    androidx.compose.material3.Text(
+                        text = strings.v150.pipelineDiscardConfirm,
+                        color = LocalOmniColors.current.dangerInk,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { showDiscardPipelineDialog = false }
+                ) {
+                    androidx.compose.material3.Text(
+                        text = strings.v150.pipelineDiscardCancel,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                    )
+                }
+            }
+        )
+    }
 }
 
 @Composable

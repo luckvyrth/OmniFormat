@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -37,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,6 +52,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -212,19 +215,24 @@ internal fun HomeTabListContent(
                 it.sourcePaths.isNotEmpty()
         }
     }
+    val latestFilterExpanded by rememberUpdatedState(onHistoryFilterExpandedChange)
+    val latestSearchQuery by rememberUpdatedState(onHistorySearchQueryChange)
+    val latestSelectFilter by rememberUpdatedState(onSelectHistoryFilter)
+    val latestSelectionMode by rememberUpdatedState(onHistorySelectionModeChange)
+    val latestSelectedTaskIds by rememberUpdatedState(onSelectedTaskIdsChange)
     val validRecentIds = remember(recentTasks) { recentTasks.mapTo(HashSet(recentTasks.size)) { it.id } }
     LaunchedEffect(recentTasks) {
         if (recentTasks.isEmpty()) {
-            onHistoryFilterExpandedChange(false)
-            onHistorySearchQueryChange("")
-            onSelectHistoryFilter(HomeHistoryFilter.ALL)
-            onHistorySelectionModeChange(false)
-            onSelectedTaskIdsChange(emptySet())
+            latestFilterExpanded(false)
+            latestSearchQuery("")
+            latestSelectFilter(HomeHistoryFilter.ALL)
+            latestSelectionMode(false)
+            latestSelectedTaskIds(emptySet())
             showClearHistoryConfirm = false
         } else if (selectedTaskIds.isNotEmpty()) {
             val pruned = selectedTaskIds.filterTo(HashSet()) { it in validRecentIds }
             if (pruned.size != selectedTaskIds.size) {
-                onSelectedTaskIdsChange(pruned)
+                latestSelectedTaskIds(pruned)
             }
         }
     }
@@ -1047,26 +1055,38 @@ private fun HomeHistoryFilterPanel(
                 onImeAction = { focusManager.clearFocus() },
                 modifier = Modifier.fillMaxWidth()
             )
-            filterOptions.chunked(4).forEach { rowItems ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    rowItems.forEach { (filter, label) ->
-                        val isSelected = filter == selectedFilter
-                        OmniSelectableTile(
-                            title = label,
-                            selected = isSelected,
-                            onClick = { if (!isSelected) onSelectFilter(filter) },
-                            compact = true,
-                            minHeight = 48.dp,
-                            titleFontSizeSp = 12f,
-                            horizontalPaddingOverride = 4.dp,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    repeat(4 - rowItems.size) {
-                        Spacer(modifier = Modifier.weight(1f))
+            val isLargeFont = LocalDensity.current.fontScale >= 1.25f
+            val hasLongFilterLabel = remember(filterOptions) {
+                filterOptions.any { it.second.length >= 6 }
+            }
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val narrowForLongLabel = hasLongFilterLabel && maxWidth < 320.dp
+                val columns = if (isLargeFont || maxWidth < 260.dp || narrowForLongLabel) 2 else 4
+                val tileFontSp = if (columns == 2) 12.5f else 11.5f
+                val tilePad = if (columns == 2) 8.dp else 4.dp
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    filterOptions.chunked(columns).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            rowItems.forEach { (filter, label) ->
+                                val isSelected = filter == selectedFilter
+                                OmniSelectableTile(
+                                    title = label,
+                                    selected = isSelected,
+                                    onClick = { if (!isSelected) onSelectFilter(filter) },
+                                    compact = true,
+                                    minHeight = 48.dp,
+                                    titleFontSizeSp = tileFontSp,
+                                    horizontalPaddingOverride = tilePad,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            repeat(columns - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
             }

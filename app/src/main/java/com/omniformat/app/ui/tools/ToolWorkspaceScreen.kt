@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,8 +119,12 @@ fun ToolWorkspaceContent(
             resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.50f, minDp = 8f, maxDp = 14f)
         )
     }
-    var showSaveRecipeDialog by remember(toolId) { mutableStateOf(false) }
-    var recipeNameDraft by remember(toolId) { mutableStateOf("") }
+    var showSaveRecipeDialog by rememberSaveable(toolId) { mutableStateOf(false) }
+    var recipeNameDraft by rememberSaveable(toolId) { mutableStateOf("") }
+    var pdfChunkInputError by remember(toolId) { mutableStateOf(false) }
+    var videoSizeInputError by remember(toolId) { mutableStateOf(false) }
+    val hasInvalidNumericInput = (spec.isPdfSplitWorkspace && state.toolPdfSplitByChunks && pdfChunkInputError) ||
+        (toolId == ToolWorkspaceId.WORKFLOW_VIDEO_COMPRESS && state.toolVideoTargetSizeMb > 0f && videoSizeInputError)
 
     Column(modifier = modifier.fillMaxSize().imePadding()) {
         LazyColumn(
@@ -165,7 +170,7 @@ fun ToolWorkspaceContent(
                         }
                         val specCols = remember(inputSpecCells) { resolveSpecGridColumns(inputSpecCells) }
                         val canFoldSpecs = inputSpecCells.size > specCols
-                        var specsExpanded by remember(toolId) { mutableStateOf(false) }
+                        var specsExpanded by rememberSaveable(toolId) { mutableStateOf(false) }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -622,7 +627,9 @@ fun ToolWorkspaceContent(
                                 hideScrubTargetGrid = hideScrubTargetGrid,
                                 inputFieldShape = inputFieldShape,
                                 onAction = onAction,
-                                platformActions = platformActions
+                                platformActions = platformActions,
+                                onPdfChunkErrorChange = { pdfChunkInputError = it },
+                                onVideoSizeErrorChange = { videoSizeInputError = it }
                             )
                         }
                     }
@@ -635,6 +642,7 @@ fun ToolWorkspaceContent(
             toolId = toolId,
             spec = spec,
             state = state,
+            hasInvalidNumericInput = hasInvalidNumericInput,
             onStartConversion = platformActions.onStartToolConversion
         )
     }

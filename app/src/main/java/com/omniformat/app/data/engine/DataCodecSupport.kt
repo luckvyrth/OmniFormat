@@ -1412,7 +1412,13 @@ internal object DataCodecSupport {
         val clean = raw.trim()
         val match = ICAL_DATE_REGEX.matchEntire(clean)
             ?: return clean
-        val (y, m, d, hh, mm, _, z) = match.destructured
+        val gv = match.groupValues
+        val y = gv[1]
+        val m = gv[2]
+        val d = gv[3]
+        val hh = gv[4]
+        val mm = gv[5]
+        val z = gv[7]
         return if (hh.isNotEmpty()) {
             val suffix = if (z.isNotEmpty()) " UTC" else ""
             "$y-$m-$d $hh:$mm$suffix"

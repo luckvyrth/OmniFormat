@@ -2194,11 +2194,7 @@ class PrivacySecurityEngine @Inject constructor(
 
     private fun renderPageFromRenderer(renderer: PdfRenderer, pageIndex: Int, maxSide: Int): Bitmap {
         return renderer.openPage(pageIndex).use { page ->
-            val pw = page.width.coerceAtLeast(1)
-            val ph = page.height.coerceAtLeast(1)
-            val scale = (maxSide.toFloat() / max(pw, ph).toFloat()).coerceIn(1.0f, 3.0f)
-            val tw = (pw * scale).roundToInt().coerceAtLeast(64)
-            val th = (ph * scale).roundToInt().coerceAtLeast(64)
+            val (tw, th) = computeSafeRedactionRenderSize(page.width, page.height, maxSide)
             val bmp = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
             bmp.eraseColor(Color.WHITE)
             page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
@@ -2504,51 +2500,22 @@ class PrivacySecurityEngine @Inject constructor(
             FileFormat.MP3 -> listOf("-write_id3v1", "0", "-id3v2_version", "0")
             else -> emptyList()
         }
-        // F-BUG-4 fix: purge BOTH container metadata AND per-stream metadata (creation_time/location/handler) + ID3v1/v2
-        val primaryArgs = listOf(
-            "-hide_banner", "-y",
-            "-i", sourceFile.absolutePath,
-            "-map", "0:v?",
-            "-map", "0:a?",
-            "-map_metadata", "-1",
-            "-map_metadata:s", "-1",
-            "-map_chapters", "-1",
-            "-fflags", "+bitexact",
-            "-flags:v", "+bitexact",
-            "-flags:a", "+bitexact",
-            "-c", "copy"
-        ) + extraFlags + outputFile.absolutePath
-
         try {
-            val primaryRc = executeFfmpegArgsCancellable(primaryArgs)
-            if (ReturnCode.isCancel(primaryRc)) {
-                outputFile.delete()
-                throw CancellationException("FFmpeg metadata scrub cancelled")
-            }
-            if (!ReturnCode.isSuccess(primaryRc) || !outputFile.exists() || outputFile.length() <= 0L) {
-                outputFile.delete()
-                ensureActive()
-                // Fallback for audio containers that embed cover art as attached_pic video stream
-                val fallbackArgs = listOf(
-                    "-hide_banner", "-y",
-                    "-i", sourceFile.absolutePath,
-                    "-vn",
-                    "-map", "0:a",
-                    "-map_metadata", "-1",
-                    "-map_metadata:s", "-1",
-                    "-fflags", "+bitexact",
-                    "-c", "copy"
-                ) + extraFlags + outputFile.absolutePath
-                val retryRc = executeFfmpegArgsCancellable(fallbackArgs)
-                if (ReturnCode.isCancel(retryRc)) {
-                    outputFile.delete()
-                    throw CancellationException("FFmpeg metadata scrub cancelled")
+            runMediaMetadataStripWithFallback(
+                sourceFile = sourceFile,
+                sourceFormat = sourceFormat,
+                outputFile = outputFile,
+                extraFlags = extraFlags,
+                execute = { args ->
+                    val rc = executeFfmpegArgsCancellable(args)
+                    when {
+                        ReturnCode.isCancel(rc) -> MetadataStripOutcome.CANCELLED
+                        ReturnCode.isSuccess(rc) && outputFile.exists() && outputFile.length() > 0L ->
+                            MetadataStripOutcome.SUCCESS
+                        else -> MetadataStripOutcome.FAILED
+                    }
                 }
-                if (!ReturnCode.isSuccess(retryRc) || !outputFile.exists() || outputFile.length() <= 0L) {
-                    outputFile.delete()
-                    throw ConversionException(ConversionError.CodecFailure("lossless metadata strip failed"))
-                }
-            }
+            )
             onProgress(0.95f)
         } catch (cancel: CancellationException) {
             outputFile.delete()
@@ -2568,6 +2535,98 @@ class PrivacySecurityEngine @Inject constructor(
         }
 
     companion object {
+        internal const val MAX_REDACTION_RENDER_PIXELS = 16_000_000L
+
+        internal enum class MetadataStripOutcome { SUCCESS, FAILED, CANCELLED }
+
+        internal fun computeSafeRedactionRenderSize(
+            pageWidth: Int,
+            pageHeight: Int,
+            maxSide: Int,
+            maxPixels: Long = MAX_REDACTION_RENDER_PIXELS
+        ): Pair<Int, Int> {
+            val pw = pageWidth.coerceAtLeast(1)
+            val ph = pageHeight.coerceAtLeast(1)
+            val safeMaxSide = maxSide.coerceAtLeast(1)
+            val safeMaxPixels = maxPixels.coerceAtLeast(1L)
+            var scale = (safeMaxSide.toFloat() / max(pw, ph).toFloat()).coerceIn(0.05f, 3.0f)
+            val basePixels = pw.toDouble() * ph.toDouble()
+            if (basePixels * scale.toDouble() * scale.toDouble() > safeMaxPixels.toDouble()) {
+                scale = min(scale, kotlin.math.sqrt(safeMaxPixels.toDouble() / basePixels).toFloat())
+            }
+            var tw = (pw.toDouble() * scale.toDouble()).roundToInt().coerceAtLeast(1)
+            var th = (ph.toDouble() * scale.toDouble()).roundToInt().coerceAtLeast(1)
+            if (tw.toLong() * th.toLong() > safeMaxPixels) {
+                val clamp = kotlin.math.sqrt(safeMaxPixels.toDouble() / (tw.toDouble() * th.toDouble()))
+                tw = (tw * clamp).toInt().coerceAtLeast(1)
+                th = (th * clamp).toInt().coerceAtLeast(1)
+            }
+            if (tw.toLong() * th.toLong() > safeMaxPixels) {
+                if (tw >= th) {
+                    tw = (safeMaxPixels / th.toLong()).coerceAtLeast(1L).toInt()
+                } else {
+                    th = (safeMaxPixels / tw.toLong()).coerceAtLeast(1L).toInt()
+                }
+            }
+            return tw to th
+        }
+
+        internal fun shouldFallbackToAudioOnlyMetadataStrip(sourceFormat: FileFormat): Boolean =
+            sourceFormat.category == MediaCategory.AUDIO
+
+        internal suspend fun runMediaMetadataStripWithFallback(
+            sourceFile: File,
+            sourceFormat: FileFormat,
+            outputFile: File,
+            extraFlags: List<String>,
+            execute: suspend (List<String>) -> MetadataStripOutcome
+        ) {
+            val primaryArgs = listOf(
+                "-hide_banner", "-y",
+                "-i", sourceFile.absolutePath,
+                "-map", "0:v?",
+                "-map", "0:a?",
+                "-map_metadata", "-1",
+                "-map_metadata:s", "-1",
+                "-map_chapters", "-1",
+                "-fflags", "+bitexact",
+                "-flags:v", "+bitexact",
+                "-flags:a", "+bitexact",
+                "-c", "copy"
+            ) + extraFlags + outputFile.absolutePath
+
+            var outcome = execute(primaryArgs)
+            if (outcome == MetadataStripOutcome.FAILED) {
+                outputFile.delete()
+                currentCoroutineContext().ensureActive()
+                if (shouldFallbackToAudioOnlyMetadataStrip(sourceFormat)) {
+                    // Fallback strictly for audio containers that embed cover art as attached_pic video stream
+                    val fallbackArgs = listOf(
+                        "-hide_banner", "-y",
+                        "-i", sourceFile.absolutePath,
+                        "-vn",
+                        "-map", "0:a",
+                        "-map_metadata", "-1",
+                        "-map_metadata:s", "-1",
+                        "-fflags", "+bitexact",
+                        "-c", "copy"
+                    ) + extraFlags + outputFile.absolutePath
+                    outcome = execute(fallbackArgs)
+                }
+            }
+            when (outcome) {
+                MetadataStripOutcome.SUCCESS -> return
+                MetadataStripOutcome.CANCELLED -> {
+                    outputFile.delete()
+                    throw CancellationException("FFmpeg metadata scrub cancelled")
+                }
+                MetadataStripOutcome.FAILED -> {
+                    outputFile.delete()
+                    throw ConversionException(ConversionError.CodecFailure("lossless metadata strip failed"))
+                }
+            }
+        }
+
         internal fun clearPdfMetadataCompletely(doc: PDDocument) {
             val info = doc.documentInformation
             info.metadataKeys.toList().forEach { key -> info.setCustomMetadataValue(key, null) }

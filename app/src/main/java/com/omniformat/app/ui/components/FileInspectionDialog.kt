@@ -52,6 +52,7 @@ import com.omniformat.app.data.io.UriCacheRepository
 import com.omniformat.app.domain.model.AppLanguage
 import com.omniformat.app.ui.theme.LocalOmniColors
 import com.omniformat.app.ui.theme.LocalOmniStrings
+import com.omniformat.app.ui.theme.LocalAppLanguage
 import com.omniformat.app.ui.theme.OmniStrings
 import com.omniformat.app.ui.theme.domainAccentFor
 import com.omniformat.app.ui.theme.stringsForLanguage
@@ -68,11 +69,8 @@ internal data class InspectionDialogCopy(
     val fileSizeLabel: String
 )
 
-internal fun resolveInspectionAppLanguage(strings: OmniStrings): AppLanguage =
-    AppLanguage.entries.firstOrNull { stringsForLanguage(it) === strings } ?: AppLanguage.ZH_CN
-
-internal fun inspectionDialogCopy(language: AppLanguage): InspectionDialogCopy {
-    val v140 = stringsForLanguage(language).v140
+internal fun inspectionDialogCopy(strings: OmniStrings): InspectionDialogCopy {
+    val v140 = strings.v140
     return InspectionDialogCopy(
         title = v140.inspectionTitle,
         emptyFields = v140.inspectionEmptyFields,
@@ -84,15 +82,21 @@ internal fun inspectionDialogCopy(language: AppLanguage): InspectionDialogCopy {
     )
 }
 
+internal fun inspectionDialogCopy(language: AppLanguage): InspectionDialogCopy =
+    inspectionDialogCopy(stringsForLanguage(language))
+
 /**
  * Forwarding wrapper backed by `OmniStrings.v140.inspectionFieldLabels` for [FileInspectionField.labelKey].
  */
-fun inspectionFieldLabel(labelKey: String, language: AppLanguage): String =
-    stringsForLanguage(language).v140.inspectionFieldLabels[labelKey] ?: fallbackFieldLabel(labelKey)
+fun inspectionFieldLabel(labelKey: String, strings: OmniStrings): String =
+    strings.v140.inspectionFieldLabels[labelKey] ?: fallbackFieldLabel(labelKey)
 
-fun inspectionFieldValue(field: FileInspectionField, language: AppLanguage): String {
+fun inspectionFieldLabel(labelKey: String, language: AppLanguage): String =
+    inspectionFieldLabel(labelKey, stringsForLanguage(language))
+
+fun inspectionFieldValue(field: FileInspectionField, strings: OmniStrings): String {
     val raw = field.value
-    val v140 = stringsForLanguage(language).v140
+    val v140 = strings.v140
     if (raw.startsWith("Blocked unsafe ")) {
         val part = raw.removePrefix("Blocked unsafe ").trim()
         if (part.isNotEmpty()) {
@@ -102,22 +106,28 @@ fun inspectionFieldValue(field: FileInspectionField, language: AppLanguage): Str
     return v140.inspectionValueLabels[raw] ?: raw
 }
 
+fun inspectionFieldValue(field: FileInspectionField, language: AppLanguage): String =
+    inspectionFieldValue(field, stringsForLanguage(language))
+
 private fun fallbackFieldLabel(labelKey: String): String =
     labelKey.split('_').filter { it.isNotBlank() }
         .joinToString(" ") { part -> part.replaceFirstChar { it.uppercaseChar() } }
         .ifBlank { labelKey }
 
-fun formatInspectionSummary(report: FileInspectionReport, language: AppLanguage): String {
-    val copy = inspectionDialogCopy(language)
+fun formatInspectionSummary(report: FileInspectionReport, strings: OmniStrings): String {
+    val copy = inspectionDialogCopy(strings)
     val lines = ArrayList<String>(report.fields.size + 3)
     lines += report.fileName
     lines += "${copy.formatLabel}: ${report.format.label}"
     lines += "${copy.fileSizeLabel}: ${UriCacheRepository.formatBytes(report.fileSizeBytes)}"
     for (field in report.fields) {
-        lines += "${inspectionFieldLabel(field.labelKey, language)}: ${inspectionFieldValue(field, language)}"
+        lines += "${inspectionFieldLabel(field.labelKey, strings)}: ${inspectionFieldValue(field, strings)}"
     }
     return lines.joinToString("\n")
 }
+
+fun formatInspectionSummary(report: FileInspectionReport, language: AppLanguage): String =
+    formatInspectionSummary(report, stringsForLanguage(language))
 
 /**
  * Clean concentric-squircle inspection report dialog displaying file header,
@@ -134,9 +144,8 @@ fun FileInspectionDialog(
     val context = LocalContext.current
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
-    val language = remember(strings) { resolveInspectionAppLanguage(strings) }
-    val copy = remember(language) { inspectionDialogCopy(language) }
-    val summaryText = remember(report, language) { formatInspectionSummary(report, language) }
+    val copy = remember(strings) { inspectionDialogCopy(strings) }
+    val summaryText = remember(report, strings) { formatInspectionSummary(report, strings) }
 
     var copied by remember(report) { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -300,7 +309,7 @@ fun FileInspectionDialog(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Text(
-                                    text = inspectionFieldLabel(field.labelKey, language),
+                                    text = inspectionFieldLabel(field.labelKey, strings),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 2,
@@ -308,7 +317,7 @@ fun FileInspectionDialog(
                                     modifier = Modifier.weight(0.42f)
                                 )
                                 Text(
-                                    text = inspectionFieldValue(field, language),
+                                    text = inspectionFieldValue(field, strings),
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontFeatureSettings = "tnum"
                                     ),

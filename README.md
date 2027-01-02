@@ -4,7 +4,7 @@
 
 # OmniFormat
 
-A 100% offline-processing Android file converter and document studio. Open source and ad-free — choose **FOSS** (0 network permissions) or **Full** (offline OCR, RAR & verified updater).
+A 100% offline-processing Android file converter and document studio. Open source and ad-free — with offline CJK/EN OCR, RAR extraction, and an isolated verified GitHub Releases updater.
 
 **English** · [简体中文](README_zh_CN.md)
 
@@ -25,13 +25,12 @@ A 100% offline-processing Android file converter and document studio. Open sourc
   </picture>
 </p>
 
-## What's New in v1.4.0
+## What's New in v1.5.0
 
-- **`full` vs `foss` dual flavors**: `foss` ships pure open-source builds with **zero `INTERNET` & zero `REQUEST_INSTALL_PACKAGES`**, and no closed-source ML Kit or `junrar`; `full` adds offline CJK/EN OCR, RAR extraction, and an isolated in-app GitHub Releases updater with mandatory SHA-256 checksum & signing-certificate pinning.
-- **Android 16 (`targetSdk 36`), Predictive Back & AGP 9 `newDsl`**: targets API 36 with `enableOnBackInvokedCallback="true"`, `PredictiveBackHandler`, Edge-to-Edge safe insets, `kotlin 2.2.10` / `ksp 2.3.6` / `hilt 2.59.2`, AGP 9 `newDsl`, and Gradle Configuration Cache.
-- **Pure-OSS PDF editing, media split/frames & QR/barcode (38 workspaces)**: adds blank A4 page insertion, cross-PDF extraction/merge & TOC outline bookmarks; multi-segment media split ZIP & precision frame extraction (`WORKFLOW_VIDEO_FRAMES`); and pure-Java ZXing QR/barcode generation & scanning (`WORKFLOW_QR_BARCODE`).
-- **WCAG 2.1 AA contrast, TalkBack & 48dp touch targets**: calibrates Monochrome & Duotone palettes to `>= 4.5:1` contrast, expands interactive controls to `>= 48dp`, adds scrollable/keyboard-friendly forms with `ImeAction` & TalkBack semantics, reduced-motion support, and Android 13+ per-app language.
-- **Stage 5 security, OOM, state, concurrency & privacy hardening**: fixes 16 exception swallows, hardens HTML/URL/OFD/OOXML/XLSX/XZ/OLE2/WOFF2/SVG bounds & `SafeBitmapDecoder` limits, moves transient passwords to in-memory `TaskPasswordVault`, adds CAS/FGS timeout & `AtomicFile` persistence guards, enforces V2+V3 signing, and validates `full` & `foss` with 384/384 dual-flavor unit tests and Android 16 instrumented suites.
+- **Single Full Edition**: ships one unified release with offline CJK/EN OCR, RAR extraction, and an isolated in-app GitHub Releases updater featuring mandatory SHA-256 checksum & signing-certificate pinning.
+- **Zero-Flicker Language Switch & Pipeline Navigation Fixes**: eliminates brief black-screen flashes when switching app languages (`locale|layoutDirection` handling), aligns Pipeline Runner top-bar Edit/Delete styling, preserves the active flow on the back stack when editing, and adds an unsaved-changes discard prompt.
+- **Security, OOM, Persistence & Privacy Hardening**: closes `v1.4.0` P0/P1 bounds across OLE2/PPT/PDF redaction/EML/HTML/URI staging, hardens widget filename privacy & lock-screen notification visibility, adds explicit `network_security_config` & `data_extraction_rules`, and enforces `AtomicFile` & `isFinite()` persistence guards.
+- **Accessibility, Compact Cards & Anti-Regression Suite**: fixes large-font nav bar clipping, dual-thumb slider & page-nav TalkBack labels, collapses empty bottom strips on completed task cards, localizes all pipeline validation messages across 5 languages, and locks quality with Detekt 2.0, Konsist AST, and 17 Roborazzi golden snapshots.
 
 ## Features
 
@@ -69,23 +68,19 @@ A 100% offline-processing Android file converter and document studio. Open sourc
 
 Get the latest APK from [GitHub Releases](https://github.com/luckvyrth/OmniFormat/releases/latest). Requires **Android 9.0 (API 28)** or later, with no Google Play Services required.
 
-| Flavor | Package | Architecture | Notes |
-| --- | --- | --- | --- |
-| **Full** | `app-full-arm64-v8a-release.apk` | ARM64 (~57.4 MB) | **Recommended** for modern Android phones/tablets; includes offline OCR, RAR & verified updater. |
-| **Full** | `app-full-universal-release.apk` | Universal (~110.8 MB) | 64-bit multi-ABI (`arm64-v8a` + `x86_64`) Full edition. |
-| **Full** | `app-full-x86_64-release.apk` | x86_64 (~65.5 MB) | For x86_64 Android emulators and Chromebooks (Full edition). |
-| **FOSS** | `app-foss-arm64-v8a-release.apk` | ARM64 (~42.7 MB) | Pure open-source build: **0 `INTERNET`**, **0 `REQUEST_INSTALL_PACKAGES`**, no ML Kit or `junrar`. |
-| **FOSS** | `app-foss-universal-release.apk` | Universal (~85.0 MB) | 64-bit multi-ABI (`arm64-v8a` + `x86_64`) FOSS edition. |
-| **FOSS** | `app-foss-x86_64-release.apk` | x86_64 (~50.2 MB) | For x86_64 Android emulators and Chromebooks (FOSS edition). |
+| Package | Architecture | Notes |
+| --- | --- | --- |
+| `app-arm64-v8a-release.apk` | ARM64 (~57.4 MB) | **Recommended** for modern Android phones and tablets; includes offline OCR, RAR & verified updater. |
+| `app-universal-release.apk` | Universal (~110.8 MB) | 64-bit multi-ABI (`arm64-v8a` + `x86_64`). |
+| `app-x86_64-release.apk` | x86_64 (~65.5 MB) | For x86_64 Android emulators and Chromebooks. |
 
-**Automatic updates via Obtainium**: Add `https://github.com/luckvyrth/OmniFormat` directly in [Obtainium](https://github.com/ImranR98/Obtainium) to track and verify signed GitHub Releases (recommended for the zero-network **FOSS** flavor).
+**Automatic updates via Obtainium**: Add `https://github.com/luckvyrth/OmniFormat` directly in [Obtainium](https://github.com/ImranR98/Obtainium) to track and verify signed GitHub Releases.
 
 ## Privacy
 
-All file conversions, offline OCR inference (`full` flavor), and PDF/media processing run 100% locally on-device with zero cloud uploads (`allowBackup="false"`, zero `datatransport` telemetry, and active passwords held only in memory via `TaskPasswordVault`).
+All file conversions, offline OCR inference, and PDF/media processing run 100% locally on-device with zero cloud uploads (`allowBackup="false"`, zero `datatransport` telemetry, and active passwords held only in memory via `TaskPasswordVault`).
 
-- **FOSS flavor (`app-foss-*`)**: explicitly strips both `INTERNET` and `REQUEST_INSTALL_PACKAGES` permissions (`app/src/foss/AndroidManifest.xml`), excludes closed-source ML Kit and `junrar`, and enforces zero network permissions in CI via `scripts/verify_release_apk.py --flavor all`.
-- **Full flavor (`app-full-*`)**: `INTERNET` and `REQUEST_INSTALL_PACKAGES` are isolated strictly to [AppUpdateManager.kt](app/src/main/java/com/omniformat/app/data/update/AppUpdateManager.kt) (verified by [ArchitectureGuardrailTest.kt](app/src/test/java/com/omniformat/app/ArchitectureGuardrailTest.kt)), connecting only to allowlisted GitHub Releases HTTPS hosts when you manually tap **Check for updates** or opt in to **Auto-check on launch**, verifying flavor match, mandatory SHA-256 checksums, and signing-certificate pinning before installing.
+`INTERNET` and `REQUEST_INSTALL_PACKAGES` are isolated strictly to [AppUpdateManager.kt](app/src/main/java/com/omniformat/app/data/update/AppUpdateManager.kt) (verified by [ArchitectureKonsistTest.kt](app/src/test/java/com/omniformat/app/ArchitectureKonsistTest.kt) and [ArchitectureGuardrailTest.kt](app/src/test/java/com/omniformat/app/ArchitectureGuardrailTest.kt)), connecting only to allowlisted GitHub Releases HTTPS hosts when you manually tap **Check for updates** or opt in to **Auto-check on launch**, verifying flavor match, mandatory SHA-256 checksums, and signing-certificate pinning before installing.
 
 ## Build from source
 
@@ -94,8 +89,8 @@ Requires **JDK 17** and **Android SDK 36**.
 ```bash
 git clone https://github.com/luckvyrth/OmniFormat.git
 cd OmniFormat
-./gradlew :app:testFullDebugUnitTest :app:testFossDebugUnitTest
-./gradlew :app:assembleFullRelease :app:assembleFossRelease
+./gradlew :app:detekt :app:testDebugUnitTest :app:verifyRoborazziDebug
+./gradlew :app:assembleRelease
 ```
 
 Release builds require a dedicated signing key configured via `keystore.properties` (ignored by Git) or environment variables. For local debug-signed release testing without a keystore, pass `-PallowDebugReleaseSign=true`.

@@ -299,7 +299,7 @@ class HomeViewModel @Inject constructor(
             is HomeAction.ApplyQuickSharePipeline -> pipelineFlowController.applyQuickSharePipeline(action.pipeline)
             is HomeAction.DeleteTask -> historyTaskController.deleteHistoryTask(action.taskId)
             is HomeAction.UndoDeleteTask -> undoDeleteHistoryTask(action.taskId)
-            HomeAction.FinalizePendingDelete -> finalizePendingDelete()
+            is HomeAction.FinalizePendingDelete -> finalizePendingDelete(action.taskId)
             is HomeAction.BatchDeleteTasks -> deleteHistoryTasks(action.ids)
             is HomeAction.CancelTask -> historyTaskController.cancelActiveTask(action.task)
             HomeAction.CancelAllActiveTasks -> historyTaskController.cancelAllActiveTasks()
@@ -314,6 +314,7 @@ class HomeViewModel @Inject constructor(
             HomeAction.DismissFileInspection -> dismissFileInspection()
             is HomeAction.ExportOcrTextCopy -> exportOcrPreviewCopy(action.baseName, action.text, action.asMarkdown)
             HomeAction.ClearBanner -> clearBannerMessage()
+            is HomeAction.DismissBanner -> _uiState.update { BannerQueue.dismiss(it, action.bannerId) }
             is HomeAction.ShowBanner -> showBannerMessage(action.message, action.severity)
         }
     }
@@ -389,27 +390,20 @@ class HomeViewModel @Inject constructor(
                 .collect { (active, recent) ->
                     _activeTasks.value = active
 
-                    val justFinished = recent.firstOrNull {
-                        it.id in seenActiveTaskIds && it.status == TaskStatus.COMPLETED
-                    }
-                    val justFailed = recent.firstOrNull {
-                        it.id in seenActiveTaskIds && it.status == TaskStatus.FAILED
-                    }
+                    val justFinished = recent.filter { it.id in seenActiveTaskIds && it.status == TaskStatus.COMPLETED }
+                    val justFailed = recent.filter { it.id in seenActiveTaskIds && it.status == TaskStatus.FAILED }
                     seenActiveTaskIds = active.mapTo(HashSet(active.size)) { it.id }
 
-                    val banner: Pair<String, BannerSeverity>? = if (justFinished != null || justFailed != null) {
+                    val banners: List<BannerEvent> = if (justFinished.isNotEmpty() || justFailed.isNotEmpty()) {
                         val subfolder = userPreferencesRepository.getOutputSubfolder()
                         val s = strings()
-                        when {
-                            justFinished != null -> s.bannerSavedTo(justFinished.sourceName, subfolder) to BannerSeverity.SUCCESS
-                            justFailed != null -> (justFailed.errorMessage ?: s.bannerFailedDefault(justFailed.sourceName)) to BannerSeverity.ERROR
-                            else -> null
-                        }
+                        justFinished.mapNotNull { newBanner(s.bannerSavedTo(it.sourceName, subfolder), BannerSeverity.SUCCESS, null) } +
+                            justFailed.mapNotNull { newBanner(it.errorMessage ?: s.bannerFailedDefault(it.sourceName), BannerSeverity.ERROR, null) }
                     } else {
-                        null
+                        emptyList()
                     }
 
-                    if (banner != null || recent != _uiState.value.recentTasks) {
+                    if (banners.isNotEmpty() || recent != _uiState.value.recentTasks) {
                         val completedRecent = recent.filter { it.status == TaskStatus.COMPLETED }
                         val historyCount = completedRecent.size.toLong()
                         val historySaved = completedRecent.sumOf { t ->
@@ -423,18 +417,20 @@ class HomeViewModel @Inject constructor(
                         val prefSaved = userPreferencesRepository.getTotalSavedBytes()
                         _uiState.update { state ->
                             val stableRecent = if (recent == state.recentTasks) state.recentTasks else recent
-                            state.copy(
-                                recentTasks = stableRecent,
-                                bannerEvent = banner?.let { (msg, sev) -> newBanner(msg, sev, null) } ?: state.bannerEvent,
-                                appearance = state.appearance.copy(
-                                    lifetimeConvertedCount = maxOf(prefCount, historyCount, state.appearance.lifetimeConvertedCount),
-                                    lifetimeSavedBytes = maxOf(prefSaved, historySaved, state.appearance.lifetimeSavedBytes)
-                                )
+                            BannerQueue.enqueueAll(
+                                state.copy(
+                                    recentTasks = stableRecent,
+                                    appearance = state.appearance.copy(
+                                        lifetimeConvertedCount = maxOf(prefCount, historyCount, state.appearance.lifetimeConvertedCount),
+                                        lifetimeSavedBytes = maxOf(prefSaved, historySaved, state.appearance.lifetimeSavedBytes)
+                                    )
+                                ),
+                                banners
                             )
                         }
                     }
 
-                    if (justFinished != null || justFailed != null) {
+                    if (banners.isNotEmpty()) {
                         refreshCacheSize()
                     }
                 }
@@ -469,8 +465,8 @@ class HomeViewModel @Inject constructor(
             try {
                 val stalePendingPaths = _uiState.value.quickImport.pendingImportFiles.mapNotNull { it.cachedPath }
                 if (stalePendingPaths.isNotEmpty()) {
-                    val activePaths = activeTaskSourcePaths()
-                    uriCacheRepository.deleteStaged(stalePendingPaths.filterNot { it in activePaths })
+                    val protectedPaths = activeTaskSourcePaths() + historyTaskController.pendingProtectedPaths()
+                    uriCacheRepository.deleteStaged(stalePendingPaths.filterNot { it in protectedPaths })
                 }
 
                 _uiState.update { it.copy(quickImport = it.quickImport.copy(isImporting = true)) }
@@ -485,14 +481,26 @@ class HomeViewModel @Inject constructor(
                 }
 
                 if (result.imported.isEmpty()) {
-                    val names = result.unsupportedNames.joinToString(", ")
+                    val s = strings()
+                    val bannerText = when {
+                        result.storageIssue != null -> s.v150.storageInsufficientShort(
+                            uriCacheRepository.formatBytesPublic(result.storageIssue.availableBytes)
+                        )
+                        result.folderTreeError == com.omniformat.app.data.io.FolderTreeError.INVALID_TREE_URI ->
+                            s.v150.uriInvalidTreeNotice
+                        result.folderTreeError == com.omniformat.app.data.io.FolderTreeError.FORBIDDEN_SYSTEM_TREE ->
+                            s.v150.uriForbiddenTreeNotice
+                        else -> s.bannerUnsupported(result.unsupportedNames.joinToString(", "))
+                    }
                     val cacheText = uriCacheRepository.getCacheSizeText()
                     if (homeImportToken.get() != token) return@launch
                     _uiState.update {
-                        it.copy(
-                            quickImport = it.quickImport.copy(isImporting = false),
-                            appearance = it.appearance.copy(cacheSizeText = cacheText),
-                            bannerEvent = newBanner(strings().bannerUnsupported(names), BannerSeverity.ERROR, null)
+                        BannerQueue.enqueue(
+                            it.copy(
+                                quickImport = it.quickImport.copy(isImporting = false, pendingImportFiles = emptyList()),
+                                appearance = it.appearance.copy(cacheSizeText = cacheText)
+                            ),
+                            newBanner(bannerText, BannerSeverity.ERROR, null)
                         )
                     }
                     return@launch
@@ -512,13 +520,9 @@ class HomeViewModel @Inject constructor(
                     val cacheText = uriCacheRepository.getCacheSizeText()
                     if (homeImportToken.get() != token) return@launch
                     _uiState.update {
-                        it.copy(
-                            quickImport = it.quickImport.copy(
-                                isImporting = false,
-                                pendingImportFiles = emptyList()
-                            ),
-                            appearance = it.appearance.copy(cacheSizeText = cacheText),
-                            bannerEvent = newBanner(strings().bannerIncompatibleBatch, BannerSeverity.ERROR, null)
+                        BannerQueue.enqueue(
+                            it.copy(quickImport = it.quickImport.copy(isImporting = false, pendingImportFiles = emptyList()), appearance = it.appearance.copy(cacheSizeText = cacheText)),
+                            newBanner(strings().bannerIncompatibleBatch, BannerSeverity.ERROR, null)
                         )
                     }
                     return@launch
@@ -547,23 +551,25 @@ class HomeViewModel @Inject constructor(
                 }
 
                 updateAndSyncSavedState {
-                    it.copy(
-                        quickImport = it.quickImport.copy(
-                            isImporting = false,
-                            pendingImportFiles = result.imported,
-                            availableTargetFormats = targets,
-                            selectedTargetFormat = defaultTarget,
-                            extractArchiveSelected = allArchives && preferredTarget == null,
-                            homeImageEditOptions = ImageEditOptions(),
-                            homeEnableScannedPdfOcr = false,
-                            customOutputName = "",
-                            homeArchivePassword = "",
-                            selectedQuality = QualityPreset.RECOMMENDED,
-                            showConfigSheet = !useQuickShareOverlay,
-                            showQuickShareSheet = useQuickShareOverlay
+                    BannerQueue.enqueue(
+                        it.copy(
+                            quickImport = it.quickImport.copy(
+                                isImporting = false,
+                                pendingImportFiles = result.imported,
+                                availableTargetFormats = targets,
+                                selectedTargetFormat = defaultTarget,
+                                extractArchiveSelected = allArchives && preferredTarget == null,
+                                homeImageEditOptions = ImageEditOptions(),
+                                homeEnableScannedPdfOcr = false,
+                                customOutputName = "",
+                                homeArchivePassword = "",
+                                selectedQuality = QualityPreset.RECOMMENDED,
+                                showConfigSheet = !useQuickShareOverlay,
+                                showQuickShareSheet = useQuickShareOverlay
+                            ),
+                            appearance = it.appearance.copy(cacheSizeText = cacheText)
                         ),
-                        appearance = it.appearance.copy(cacheSizeText = cacheText),
-                        bannerEvent = skippedNotice?.let { msg -> newBanner(msg, BannerSeverity.INFO, null) } ?: it.bannerEvent
+                        skippedNotice?.let { msg -> newBanner(msg, BannerSeverity.INFO, null) }
                     )
                 }
             } catch (cancel: CancellationException) {
@@ -712,24 +718,20 @@ class HomeViewModel @Inject constructor(
             val pendingDeletedPaths = historyTaskController.pendingProtectedPaths()
             val keepPaths = (activePaths + pendingPaths + toolPaths + pipelinePaths + pendingDeletedPaths).toSet()
             val remainingText = uriCacheRepository.clearCache(keepPaths)
+            backupAndUpdateController.syncReadyApkAfterCacheClear()
             val s = strings()
             _uiState.update {
-                it.copy(
-                    appearance = it.appearance.copy(cacheSizeText = remainingText),
-                    bannerEvent = newBanner(
-                        if (keepPaths.isEmpty()) s.bannerCacheCleared else s.bannerCacheClearedActive,
-                        BannerSeverity.SUCCESS,
-                        null
-                    )
+                BannerQueue.enqueue(
+                    it.copy(appearance = it.appearance.copy(cacheSizeText = remainingText)),
+                    newBanner(if (keepPaths.isEmpty()) s.bannerCacheCleared else s.bannerCacheClearedActive, BannerSeverity.SUCCESS, null)
                 )
             }
         }
     }
 
-    fun clearBannerMessage() = _uiState.update { it.copy(bannerEvent = null) }
-
+    fun clearBannerMessage() = _uiState.update { BannerQueue.dismiss(it, null) }
     fun showBannerMessage(message: String, severity: BannerSeverity = BannerSeverity.INFO) =
-        _uiState.update { it.copy(bannerEvent = newBanner(message, severity, null)) }
+        _uiState.update { BannerQueue.enqueue(it, newBanner(message, severity, null)) }
 
     fun exportOcrPreviewCopy(baseName: String, text: String, asMarkdown: Boolean) {
         viewModelScope.launch {
@@ -743,14 +745,10 @@ class HomeViewModel @Inject constructor(
                     asMarkdown = asMarkdown
                 )
             }.onSuccess { saved ->
-                _uiState.update {
-                    it.copy(bannerEvent = newBanner(s.v131.ocrSavedBanner(saved.displayPath), BannerSeverity.SUCCESS, null))
-                }
+                _uiState.update { BannerQueue.enqueue(it, newBanner(s.v131.ocrSavedBanner(saved.displayPath), BannerSeverity.SUCCESS, null)) }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
-                _uiState.update {
-                    it.copy(bannerEvent = newBanner(s.v131.ocrSaveFailedBanner, BannerSeverity.ERROR, null))
-                }
+                _uiState.update { BannerQueue.enqueue(it, newBanner(s.v131.ocrSaveFailedBanner, BannerSeverity.ERROR, null)) }
             }
         }
     }
@@ -771,7 +769,7 @@ class HomeViewModel @Inject constructor(
     fun importSignaturePhoto(uri: Uri) = toolWorkspaceController.importSignaturePhoto(uri)
     fun startActiveConversion() = toolWorkspaceController.startActiveConversion()
     fun undoDeleteHistoryTask(taskId: String) = historyTaskController.undoDeleteHistoryTask(taskId)
-    fun finalizePendingDelete() = historyTaskController.finalizePendingDelete()
+    fun finalizePendingDelete(taskId: String) = historyTaskController.finalizePendingDelete(taskId)
     fun clearHistoryRecords() = historyTaskController.clearHistoryRecords()
     fun deleteHistoryTasks(ids: Set<String>) = historyTaskController.deleteHistoryTasks(ids)
     fun inspectTaskFile(task: ConversionTask) = historyTaskController.inspectTaskFile(task)

@@ -966,7 +966,7 @@ fun A4LayoutOptionsPanel(
                         },
                         enabled = clampedPreviewPage > 0
                     ) {
-                        Icon(imageVector = OmniBrandIcons.NavBackArrow, contentDescription = null)
+                        Icon(imageVector = OmniBrandIcons.NavBackArrow, contentDescription = rb.prevPageDesc)
                     }
                     Text(
                         text = rb.a4PreviewPageBadge(clampedPreviewPage + 1, totalPreviewPages),
@@ -983,7 +983,7 @@ fun A4LayoutOptionsPanel(
                         },
                         enabled = clampedPreviewPage + 1 < totalPreviewPages
                     ) {
-                        Icon(imageVector = OmniBrandIcons.ActionArrowForward, contentDescription = null)
+                        Icon(imageVector = OmniBrandIcons.ActionArrowForward, contentDescription = rb.nextPageDesc)
                     }
                 }
             }
@@ -1413,7 +1413,7 @@ fun PdfSignOptionsPanel(
                         },
                         enabled = clampedPageIdx > 0
                     ) {
-                        Icon(imageVector = OmniBrandIcons.NavBackArrow, contentDescription = null)
+                        Icon(imageVector = OmniBrandIcons.NavBackArrow, contentDescription = rb.prevPageDesc)
                     }
                     Text(
                         text = rb.signPageIndicator(clampedPageIdx + 1, safePageCount),
@@ -1430,7 +1430,7 @@ fun PdfSignOptionsPanel(
                         },
                         enabled = clampedPageIdx + 1 < safePageCount
                     ) {
-                        Icon(imageVector = OmniBrandIcons.ActionArrowForward, contentDescription = null)
+                        Icon(imageVector = OmniBrandIcons.ActionArrowForward, contentDescription = rb.nextPageDesc)
                     }
                 }
             }

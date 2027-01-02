@@ -207,12 +207,18 @@ class UserPreferencesRepository @Inject constructor(
             .apply()
     }
 
-    fun getCornerRadiusDp(): Float =
-        prefs.getFloat(KEY_CORNER_RADIUS_DP, DEFAULT_CORNER_RADIUS_DP)
+    fun getCornerRadiusDp(): Float {
+        val raw = prefs.getFloat(KEY_CORNER_RADIUS_DP, DEFAULT_CORNER_RADIUS_DP)
+        return (if (raw.isFinite()) raw else DEFAULT_CORNER_RADIUS_DP)
             .coerceIn(MIN_CORNER_RADIUS_DP, MAX_CORNER_RADIUS_DP)
+    }
 
     fun setCornerRadiusDp(radiusDp: Float) {
-        val clamped = radiusDp.coerceIn(MIN_CORNER_RADIUS_DP, MAX_CORNER_RADIUS_DP)
+        val clamped = if (radiusDp.isFinite()) {
+            radiusDp.coerceIn(MIN_CORNER_RADIUS_DP, MAX_CORNER_RADIUS_DP)
+        } else {
+            DEFAULT_CORNER_RADIUS_DP
+        }
         prefs.edit().putFloat(KEY_CORNER_RADIUS_DP, clamped).apply()
     }
 
@@ -237,6 +243,9 @@ class UserPreferencesRepository @Inject constructor(
 
     fun setWidgetHideFilename(hide: Boolean) {
         prefs.edit().putBoolean(KEY_WIDGET_HIDE_FILENAME, hide).apply()
+        if (hide) {
+            OmniQuickWidgetProvider.redactStoredTaskSummary(context)
+        }
         OmniQuickWidgetProvider.requestRefresh(context)
     }
 

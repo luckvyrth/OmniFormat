@@ -27,7 +27,10 @@ internal object HomeSavedStateBridge {
     internal const val KEY_SELECTED_TAB = "omni_selected_tab"
     internal const val KEY_ACTIVE_TOOL_WORKSPACE = "omni_active_tool_workspace"
     internal const val KEY_SECONDARY_ROUTE_KIND = "omni_secondary_route_kind"
+    internal const val KEY_SECONDARY_ROUTE_STACK = "omni_secondary_route_stack"
     internal const val KEY_PIPELINE_RUNNER_ID = "omni_pipeline_runner_id"
+    internal const val KEY_PIPELINE_EDITOR_ID = "omni_pipeline_editor_id"
+    internal const val KEY_PIPELINE_EDITOR_FORKING = "omni_pipeline_editor_forking"
     internal const val KEY_SELECTED_QUALITY = "omni_selected_quality"
     internal const val KEY_TOOL_SELECTED_QUALITY = "omni_tool_selected_quality"
     internal const val KEY_TOOL_PDF_SPLIT_BY_CHUNKS = "omni_tool_pdf_split_by_chunks"
@@ -47,12 +50,16 @@ internal object HomeSavedStateBridge {
     private const val ROUTE_APPEARANCE = "APPEARANCE"
     private const val ROUTE_LICENSES = "LICENSES"
     private const val ROUTE_PIPELINE_RUNNER = "PIPELINE_RUNNER"
+    private const val ROUTE_PIPELINE_EDITOR = "PIPELINE_EDITOR"
 
     internal val ALLOWED_KEYS: Set<String> = setOf(
         KEY_SELECTED_TAB,
         KEY_ACTIVE_TOOL_WORKSPACE,
         KEY_SECONDARY_ROUTE_KIND,
+        KEY_SECONDARY_ROUTE_STACK,
         KEY_PIPELINE_RUNNER_ID,
+        KEY_PIPELINE_EDITOR_ID,
+        KEY_PIPELINE_EDITOR_FORKING,
         KEY_SELECTED_QUALITY,
         KEY_TOOL_SELECTED_QUALITY,
         KEY_TOOL_PDF_SPLIT_BY_CHUNKS,
@@ -75,26 +82,57 @@ internal object HomeSavedStateBridge {
         } else {
             handle.remove<String>(KEY_ACTIVE_TOOL_WORKSPACE)
         }
-        val restorableRoute = state.secondaryRoutes.lastOrNull { route ->
+        val restorableRoutes = state.secondaryRoutes.filter { route ->
             route is OmniRoute.About ||
                 route is OmniRoute.Appearance ||
                 route is OmniRoute.Licenses ||
-                route is OmniRoute.PipelineRunner
+                route is OmniRoute.PipelineRunner ||
+                route is OmniRoute.PipelineEditor
         }
+        val serializedStack = restorableRoutes.mapNotNull { route ->
+            when (route) {
+                OmniRoute.About -> ROUTE_ABOUT
+                OmniRoute.Appearance -> ROUTE_APPEARANCE
+                OmniRoute.Licenses -> ROUTE_LICENSES
+                is OmniRoute.PipelineRunner -> {
+                    val safeId = route.pipelineId.trim().take(MAX_PIPELINE_ID_LENGTH)
+                    if (safeId.isNotEmpty()) "$ROUTE_PIPELINE_RUNNER:$safeId" else null
+                }
+                is OmniRoute.PipelineEditor -> {
+                    val safeEditId = route.editingPipelineId?.trim()?.take(MAX_PIPELINE_ID_LENGTH).orEmpty()
+                    "$ROUTE_PIPELINE_EDITOR:${if (route.isForking) "1" else "0"}:$safeEditId"
+                }
+                else -> null
+            }
+        }
+        if (serializedStack.isNotEmpty()) {
+            handle[KEY_SECONDARY_ROUTE_STACK] = serializedStack.joinToString("\n")
+        } else {
+            handle.remove<String>(KEY_SECONDARY_ROUTE_STACK)
+        }
+        val restorableRoute = restorableRoutes.lastOrNull()
         when (restorableRoute) {
             OmniRoute.About -> {
                 handle[KEY_SECONDARY_ROUTE_KIND] = ROUTE_ABOUT
                 handle.remove<String>(KEY_PIPELINE_RUNNER_ID)
+                handle.remove<String>(KEY_PIPELINE_EDITOR_ID)
+                handle.remove<Boolean>(KEY_PIPELINE_EDITOR_FORKING)
             }
             OmniRoute.Appearance -> {
                 handle[KEY_SECONDARY_ROUTE_KIND] = ROUTE_APPEARANCE
                 handle.remove<String>(KEY_PIPELINE_RUNNER_ID)
+                handle.remove<String>(KEY_PIPELINE_EDITOR_ID)
+                handle.remove<Boolean>(KEY_PIPELINE_EDITOR_FORKING)
             }
             OmniRoute.Licenses -> {
                 handle[KEY_SECONDARY_ROUTE_KIND] = ROUTE_LICENSES
                 handle.remove<String>(KEY_PIPELINE_RUNNER_ID)
+                handle.remove<String>(KEY_PIPELINE_EDITOR_ID)
+                handle.remove<Boolean>(KEY_PIPELINE_EDITOR_FORKING)
             }
             is OmniRoute.PipelineRunner -> {
+                handle.remove<String>(KEY_PIPELINE_EDITOR_ID)
+                handle.remove<Boolean>(KEY_PIPELINE_EDITOR_FORKING)
                 val safeId = restorableRoute.pipelineId.trim().take(MAX_PIPELINE_ID_LENGTH)
                 if (safeId.isNotEmpty()) {
                     handle[KEY_SECONDARY_ROUTE_KIND] = ROUTE_PIPELINE_RUNNER
@@ -104,9 +142,22 @@ internal object HomeSavedStateBridge {
                     handle.remove<String>(KEY_PIPELINE_RUNNER_ID)
                 }
             }
+            is OmniRoute.PipelineEditor -> {
+                handle.remove<String>(KEY_PIPELINE_RUNNER_ID)
+                handle[KEY_SECONDARY_ROUTE_KIND] = ROUTE_PIPELINE_EDITOR
+                val safeEditId = restorableRoute.editingPipelineId?.trim()?.take(MAX_PIPELINE_ID_LENGTH).orEmpty()
+                if (safeEditId.isNotEmpty()) {
+                    handle[KEY_PIPELINE_EDITOR_ID] = safeEditId
+                } else {
+                    handle.remove<String>(KEY_PIPELINE_EDITOR_ID)
+                }
+                handle[KEY_PIPELINE_EDITOR_FORKING] = restorableRoute.isForking
+            }
             else -> {
                 handle.remove<String>(KEY_SECONDARY_ROUTE_KIND)
                 handle.remove<String>(KEY_PIPELINE_RUNNER_ID)
+                handle.remove<String>(KEY_PIPELINE_EDITOR_ID)
+                handle.remove<Boolean>(KEY_PIPELINE_EDITOR_FORKING)
             }
         }
         handle[KEY_SELECTED_QUALITY] = state.quickImport.selectedQuality.name
@@ -199,29 +250,96 @@ internal object HomeSavedStateBridge {
             baseWs.toolImageEditOptions
         }
 
-        val rawRouteKind = readString(handle, KEY_SECONDARY_ROUTE_KIND, "")
-        val rawPipelineId = readString(handle, KEY_PIPELINE_RUNNER_ID, "").trim().take(MAX_PIPELINE_ID_LENGTH)
-        var restoredActivePipeline = baseState.pipeline.activePipelineForRun
-        val restoredSecondaryRoute: OmniRoute? = when (rawRouteKind) {
-            ROUTE_ABOUT -> OmniRoute.About
-            ROUTE_APPEARANCE -> OmniRoute.Appearance
-            ROUTE_LICENSES -> OmniRoute.Licenses
-            ROUTE_PIPELINE_RUNNER -> if (rawPipelineId.isNotEmpty()) {
-                val matched = baseState.pipeline.pipelines.find { it.id == rawPipelineId }
-                val isBlockedOcr = !AppDistribution.hasOfflineOcr &&
-                    matched?.steps?.any { it.kind == PipelineStepKind.OFFLINE_OCR } == true
-                if (isBlockedOcr) {
-                    null
-                } else {
-                    if (matched != null) {
-                        restoredActivePipeline = matched
+        var restoredPipelineState = baseState.pipeline
+        val rawStack = readString(handle, KEY_SECONDARY_ROUTE_STACK, "")
+        val restoredSecondaryRoutes: List<OmniRoute> = if (rawStack.isNotBlank()) {
+            rawStack.split('\n').mapNotNull { token ->
+                when {
+                    token == ROUTE_ABOUT -> OmniRoute.About
+                    token == ROUTE_APPEARANCE -> OmniRoute.Appearance
+                    token == ROUTE_LICENSES -> OmniRoute.Licenses
+                    token.startsWith("$ROUTE_PIPELINE_RUNNER:") -> {
+                        val safeId = token.removePrefix("$ROUTE_PIPELINE_RUNNER:").trim().take(MAX_PIPELINE_ID_LENGTH)
+                        if (safeId.isEmpty()) {
+                            null
+                        } else {
+                            val matched = baseState.pipeline.pipelines.find { it.id == safeId }
+                            val isBlockedOcr = !AppDistribution.hasOfflineOcr &&
+                                matched?.steps?.any { it.kind == PipelineStepKind.OFFLINE_OCR } == true
+                            if (isBlockedOcr) {
+                                null
+                            } else {
+                                if (matched != null) {
+                                    restoredPipelineState = restoredPipelineState.copy(activePipelineForRun = matched)
+                                }
+                                OmniRoute.PipelineRunner(safeId)
+                            }
+                        }
                     }
-                    OmniRoute.PipelineRunner(rawPipelineId)
+                    token.startsWith("$ROUTE_PIPELINE_EDITOR:") -> {
+                        val rest = token.removePrefix("$ROUTE_PIPELINE_EDITOR:")
+                        val forkFlag = rest.substringBefore(':', "0") == "1"
+                        val editId = rest.substringAfter(':', "").trim().take(MAX_PIPELINE_ID_LENGTH).ifEmpty { null }
+                        val matched = editId?.let { id -> baseState.pipeline.pipelines.find { it.id == id } }
+                        val isBlockedOcr = !AppDistribution.hasOfflineOcr &&
+                            matched?.steps?.any { it.kind == PipelineStepKind.OFFLINE_OCR } == true
+                        if (isBlockedOcr) {
+                            null
+                        } else {
+                            restoredPipelineState = restoredPipelineState.copy(
+                                showPipelineBuilder = true,
+                                editingPipeline = matched,
+                                isForkingPipeline = forkFlag
+                            )
+                            OmniRoute.PipelineEditor(editingPipelineId = editId, isForking = forkFlag)
+                        }
+                    }
+                    else -> null
                 }
-            } else {
-                null
             }
-            else -> null
+        } else {
+            val rawRouteKind = readString(handle, KEY_SECONDARY_ROUTE_KIND, "")
+            val rawPipelineId = readString(handle, KEY_PIPELINE_RUNNER_ID, "").trim().take(MAX_PIPELINE_ID_LENGTH)
+            val rawEditorId = readString(handle, KEY_PIPELINE_EDITOR_ID, "").trim().take(MAX_PIPELINE_ID_LENGTH).ifEmpty { null }
+            val rawEditorForking = readBoolean(handle, KEY_PIPELINE_EDITOR_FORKING, false)
+            listOfNotNull(
+                when (rawRouteKind) {
+                    ROUTE_ABOUT -> OmniRoute.About
+                    ROUTE_APPEARANCE -> OmniRoute.Appearance
+                    ROUTE_LICENSES -> OmniRoute.Licenses
+                    ROUTE_PIPELINE_RUNNER -> if (rawPipelineId.isNotEmpty()) {
+                        val matched = baseState.pipeline.pipelines.find { it.id == rawPipelineId }
+                        val isBlockedOcr = !AppDistribution.hasOfflineOcr &&
+                            matched?.steps?.any { it.kind == PipelineStepKind.OFFLINE_OCR } == true
+                        if (isBlockedOcr) {
+                            null
+                        } else {
+                            if (matched != null) {
+                                restoredPipelineState = restoredPipelineState.copy(activePipelineForRun = matched)
+                            }
+                            OmniRoute.PipelineRunner(rawPipelineId)
+                        }
+                    } else {
+                        null
+                    }
+                    ROUTE_PIPELINE_EDITOR -> {
+                        val matched = rawEditorId?.let { id -> baseState.pipeline.pipelines.find { it.id == id } }
+                        val isBlockedOcr = !AppDistribution.hasOfflineOcr &&
+                            matched?.steps?.any { it.kind == PipelineStepKind.OFFLINE_OCR } == true
+                        if (isBlockedOcr) {
+                            null
+                        } else {
+                            restoredPipelineState = restoredPipelineState.copy(
+                                showPipelineBuilder = true,
+                                editingPipeline = matched,
+                                isForkingPipeline = rawEditorForking
+                            )
+                            OmniRoute.PipelineEditor(editingPipelineId = rawEditorId, isForking = rawEditorForking)
+                        }
+                    }
+                    else -> null
+                }
+            )
         }
 
         val effectiveWorkspace = restoredWorkspace ?: baseWs.activeToolWorkspace
@@ -231,20 +349,14 @@ internal object HomeSavedStateBridge {
         } else {
             baseRoutes
         }
-        val restoredRoutes = if (restoredSecondaryRoute != null) {
-            OmniBackStack.push(routesWithWorkspace, restoredSecondaryRoute)
-        } else {
-            routesWithWorkspace
+        val restoredRoutes = restoredSecondaryRoutes.fold(routesWithWorkspace) { acc, route ->
+            OmniBackStack.push(acc, route)
         }
 
         return baseState.copy(
             selectedTab = selectedTab,
             secondaryRoutes = restoredRoutes,
-            pipeline = if (restoredActivePipeline !== baseState.pipeline.activePipelineForRun) {
-                baseState.pipeline.copy(activePipelineForRun = restoredActivePipeline)
-            } else {
-                baseState.pipeline
-            },
+            pipeline = restoredPipelineState,
             quickImport = baseState.quickImport.copy(
                 selectedQuality = selectedQuality
             ),

@@ -14,8 +14,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -163,17 +165,20 @@ internal fun StagedWorkspaceFileCard(
                 } else {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .widthIn(min = 44.dp)
+                            .heightIn(min = 40.dp)
                             .clip(squircleShape(12f))
-                            .background(omniColors.accentContainer),
+                            .background(omniColors.accentContainer)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = item.format.label.take(4),
+                            text = item.format.label.take(5),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = accentInk,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
                     }

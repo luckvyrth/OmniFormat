@@ -14,6 +14,7 @@ import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
+import kotlin.math.min
 
 /**
  * Presentation (PPT/PPTX) parser and exporter extracted from [OfficeDocumentEngine].
@@ -192,6 +193,8 @@ internal class PptxDocumentEngine(
                     }
             }
 
+            var totalImageBytes = 0L
+
             return slideEntries.mapIndexed { idx, entry ->
                 val slideFileName = entry.name.substringAfterLast('/')
                 val slideNum = Regex("\\d+").find(slideFileName)?.value?.toIntOrNull() ?: (idx + 1)
@@ -232,18 +235,31 @@ internal class PptxDocumentEngine(
                                     val targetPath = relMap[a.nodeValue]
                                     val imgEntry = targetPath?.let { zip.getEntry(it) }
                                     if (imgEntry != null) {
-                                        val bytes = try {
-                                            zip.getInputStream(imgEntry).use {
-                                                BoundedStreamReader.readBoundedBytes(it, OfficeOoxmlSupport.MAX_PPTX_IMAGE_BYTES, "PPTX 图片 $targetPath")
+                                        val remainingBudget = OfficeOoxmlSupport.MAX_PPTX_TOTAL_IMAGE_BYTES - totalImageBytes
+                                        if (remainingBudget > 0L) {
+                                            val entryCap = min(OfficeOoxmlSupport.MAX_PPTX_IMAGE_BYTES, remainingBudget)
+                                            val bytes = try {
+                                                zip.getInputStream(imgEntry).use {
+                                                    BoundedStreamReader.readBoundedBytes(it, entryCap, "PPTX 图片 $targetPath")
+                                                }
+                                            } catch (e: ConversionException) {
+                                                if (e.error is ConversionError.FileSizeLimitExceeded &&
+                                                    remainingBudget < OfficeOoxmlSupport.MAX_PPTX_IMAGE_BYTES
+                                                ) {
+                                                    null
+                                                } else {
+                                                    throw e
+                                                }
+                                            } catch (_: Exception) {
+                                                null
                                             }
-                                        } catch (e: ConversionException) {
-                                            throw e
-                                        } catch (_: Exception) {
-                                            null
-                                        }
-                                        if (bytes != null && bytes.isNotEmpty()) {
-                                            val ext = targetPath.substringAfterLast('.', "png")
-                                            slideImages += bytes to OfficeOoxmlSupport.extToImageMime(ext)
+                                            if (bytes != null && bytes.isNotEmpty() &&
+                                                totalImageBytes + bytes.size.toLong() <= OfficeOoxmlSupport.MAX_PPTX_TOTAL_IMAGE_BYTES
+                                            ) {
+                                                val ext = targetPath.substringAfterLast('.', "png")
+                                                slideImages += bytes to OfficeOoxmlSupport.extToImageMime(ext)
+                                                totalImageBytes += bytes.size.toLong()
+                                            }
                                         }
                                     }
                                 }

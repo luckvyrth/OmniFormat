@@ -243,7 +243,7 @@ fun OmniSelectableTile(
     topIcon: ImageVector? = null,
     topColorSwatch: Color? = null,
     compact: Boolean = false,
-    minHeight: Dp = if (compact) 46.dp else if (subtitle != null || topIcon != null) 62.dp else if (topColorSwatch != null) 54.dp else 48.dp,
+    minHeight: Dp = if (compact) 48.dp else if (subtitle != null || topIcon != null) 62.dp else if (topColorSwatch != null) 54.dp else 48.dp,
     titleFontSizeSp: Float = if (compact) 13f else 13.5f,
     horizontalPaddingOverride: Dp? = null,
     styleOverride: TileStyle? = null,
@@ -337,7 +337,7 @@ fun OmniSelectableTile(
 
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = minHeight)
+            .defaultMinSize(minWidth = 48.dp, minHeight = minHeight.coerceAtLeast(48.dp))
             .liquidPressScale(interaction, pressedScaleX = 0.95f, pressedScaleY = 0.94f)
             .drawWithCache {
                 val isNarrowTile = size.width < 92.dp.toPx()

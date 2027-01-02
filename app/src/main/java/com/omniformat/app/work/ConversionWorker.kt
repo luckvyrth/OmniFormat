@@ -57,6 +57,7 @@ class ConversionWorker @AssistedInject constructor(
     private val notificationId: Int get() = ConversionNotifier.notificationIdForJob(jobId)
 
     override suspend fun getForegroundInfo(): ForegroundInfo {
+        taskRepository.awaitLoaded()
         val activeTasks = if (jobId.isNotBlank()) {
             taskRepository.tasks.value.filter { it.jobId == jobId && it.status.isActive }
         } else {
@@ -230,31 +231,42 @@ class ConversionWorker @AssistedInject constructor(
                             val stagedPaths = task.sourcePaths +
                                 listOfNotNull(task.pdfSignImagePath.takeIf { it.isNotBlank() })
                             if (isForegroundServiceTimeout) {
-                                // Do not requeue after Android 15+ FGS timeout to avoid an infinite retry loop.
+                                // Do not requeue after Android 15+ FGS timeout to avoid an infinite retry loop,
+                                // and fail sibling QUEUED tasks in the same batch so they never hang indefinitely.
                                 val timeoutMessage = stringsForLanguage(language).taskInterruptedReason
-                                var committedTimeoutFail = false
-                                taskRepository.update(task.id) {
-                                    committedTimeoutFail = false
-                                    if (it.status.isActive && (jobId.isBlank() || it.jobId == jobId)) {
-                                        committedTimeoutFail = true
-                                        it.copy(
-                                            status = TaskStatus.FAILED,
-                                            errorMessage = timeoutMessage,
-                                            timestampText = now(),
-                                            archivePassword = "",
-                                            pdfProtectPassword = "",
-                                            statusDetail = null
-                                        )
-                                    } else {
-                                        it
-                                    }
-                                }
-                                if (committedTimeoutFail) {
+                                val timedOutSnapshots = failBatchOnForegroundTimeout(
+                                    taskRepository = taskRepository,
+                                    jobId = jobId,
+                                    currentTaskId = task.id,
+                                    pendingTaskIds = pending.map { it.id },
+                                    timeoutMessage = timeoutMessage,
+                                    timestamp = now()
+                                )
+                                if (timedOutSnapshots.any { it.id == task.id }) {
                                     failed++
                                     lastFailureName = task.sourceName
                                     lastFailureMessage = timeoutMessage
                                 }
                                 deleteUnreferencedStaged(task.id, stagedPaths)
+                                for (sibling in timedOutSnapshots) {
+                                    if (sibling.id == task.id) continue
+                                    val siblingRequiresPassword = sibling.requiresPassword ||
+                                        sibling.archivePassword.isNotBlank() ||
+                                        sibling.pdfProtectPassword.isNotBlank() ||
+                                        sibling.pdfAction == com.omniformat.app.domain.model.PdfTaskAction.ENCRYPT_PDF ||
+                                        sibling.pdfAction == com.omniformat.app.domain.model.PdfTaskAction.UNLOCK_PDF
+                                    val siblingBytes = sibling.sourcePaths.sumOf { p ->
+                                        runCatching { File(p).length() }.getOrDefault(0L)
+                                    }
+                                    val siblingDeletePaths = if (siblingRequiresPassword || siblingBytes !in 1L..MAX_RETRY_STAGED_BYTES) {
+                                        sibling.sourcePaths + listOfNotNull(sibling.pdfSignImagePath.takeIf { it.isNotBlank() })
+                                    } else {
+                                        listOfNotNull(sibling.pdfSignImagePath.takeIf { it.isNotBlank() })
+                                    }
+                                    if (siblingDeletePaths.isNotEmpty()) {
+                                        deleteUnreferencedStaged(sibling.id, siblingDeletePaths)
+                                    }
+                                }
                             } else if (latest != null && latest.status.isActive && (jobId.isBlank() || latest.jobId == jobId)) {
                                 // Only requeue for WorkManager retry if still owned by this job and not cancelled by the user.
                                 taskRepository.update(task.id) {
@@ -465,5 +477,25 @@ class ConversionWorker @AssistedInject constructor(
         private const val NOTIFICATION_THROTTLE_MS = 500L
         private const val MAX_RETRY_STAGED_BYTES = 250L * 1024L * 1024L
         private const val MAX_NOTIFICATION_REASON_LENGTH = 96
+
+        /** Fails the current task and any remaining queued siblings in the same batch on FGS timeout. */
+        internal suspend fun failBatchOnForegroundTimeout(
+            taskRepository: TaskRepository,
+            jobId: String,
+            currentTaskId: String,
+            pendingTaskIds: List<String>,
+            timeoutMessage: String,
+            timestamp: String
+        ): List<ConversionTask> {
+            if (jobId.isNotBlank()) {
+                return taskRepository.cancelActiveByJobId(jobId, timeoutMessage, timestamp)
+            }
+            val failed = mutableListOf<ConversionTask>()
+            val targets = (listOf(currentTaskId) + pendingTaskIds).distinct()
+            for (id in targets) {
+                taskRepository.cancelTask(id, timeoutMessage, timestamp)?.let { failed += it }
+            }
+            return failed
+        }
     }
 }

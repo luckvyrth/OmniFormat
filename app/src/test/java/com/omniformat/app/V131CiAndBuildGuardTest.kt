@@ -24,21 +24,19 @@ class V131CiAndBuildGuardTest {
     @Test
     fun ciWorkflow_runsAssembleReleaseAndVerifyReleaseApkScript() {
         val ciYml = resolveProjectFile("../.github/workflows/ci.yml").readText(Charsets.UTF_8)
-        val debugIdx = ciYml.indexOf(":app:assembleFullDebug")
-        val releaseIdx = ciYml.indexOf(":app:assembleFullRelease")
+        val debugIdx = ciYml.indexOf(":app:assembleDebug")
+        val releaseIdx = ciYml.indexOf(":app:assembleRelease")
         val verifyIdx = ciYml.indexOf("scripts/verify_release_apk.py")
 
-        assertTrue("CI must run :app:testFullDebugUnitTest", ciYml.contains(":app:testFullDebugUnitTest"))
-        assertTrue("CI must run :app:testFossDebugUnitTest", ciYml.contains(":app:testFossDebugUnitTest"))
-        assertTrue("CI must run :app:lintVitalFullRelease", ciYml.contains(":app:lintVitalFullRelease"))
-        assertTrue("CI must run :app:lintVitalFossRelease", ciYml.contains(":app:lintVitalFossRelease"))
-        assertTrue("CI must run :app:assembleFullDebug", debugIdx >= 0)
-        assertTrue("CI must run :app:assembleFossDebug", ciYml.contains(":app:assembleFossDebug"))
-        assertTrue("CI must run :app:assembleFullRelease after debug", releaseIdx > debugIdx)
-        assertTrue("CI must run :app:assembleFossRelease", ciYml.contains(":app:assembleFossRelease"))
+        assertTrue("CI must run :app:detekt", ciYml.contains(":app:detekt"))
+        assertTrue("CI must run :app:testDebugUnitTest", ciYml.contains(":app:testDebugUnitTest"))
+        assertTrue("CI must run :app:verifyRoborazziDebug", ciYml.contains(":app:verifyRoborazziDebug"))
+        assertTrue("CI must run :app:lintVitalRelease", ciYml.contains(":app:lintVitalRelease"))
+        assertTrue("CI must run :app:assembleDebug", debugIdx >= 0)
+        assertTrue("CI must run :app:assembleRelease after debug", releaseIdx > debugIdx)
         assertTrue(
-            "CI must run scripts/verify_release_apk.py --flavor all after release",
-            verifyIdx > releaseIdx && ciYml.contains("scripts/verify_release_apk.py --flavor all")
+            "CI must run scripts/verify_release_apk.py after release",
+            verifyIdx > releaseIdx
         )
     }
 
@@ -91,7 +89,6 @@ class V131CiAndBuildGuardTest {
         assertTrue("Script must enforce 16384-byte alignment", script.contains("16384"))
         assertTrue("Script must verify baseline.prof", script.contains("baseline.prof"))
         assertTrue("Script must enforce permission allowlist", script.contains("ALLOWED_PERMISSIONS"))
-        assertTrue("Script must enforce FOSS permission allowlist", script.contains("FOSS_ALLOWED_PERMISSIONS"))
         assertTrue("Script must allowlist android.permission.INTERNET", script.contains("android.permission.INTERNET"))
         assertTrue(
             "Script must allowlist android.permission.REQUEST_INSTALL_PACKAGES",

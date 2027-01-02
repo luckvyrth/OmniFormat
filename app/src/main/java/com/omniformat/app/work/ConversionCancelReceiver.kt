@@ -44,42 +44,7 @@ class ConversionCancelReceiver : BroadcastReceiver() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 withTimeout(CANCEL_TIMEOUT_MS) {
-                    val reason = stringsForLanguage(userPreferencesRepository.getAppLanguage())
-                        .taskCancelledReason
-                    val timestamp = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date())
-
-                    val cancelledTasks = taskRepository.cancelActiveByJobId(jobId, reason, timestamp)
-                    val cancelledIds = cancelledTasks.mapTo(HashSet(cancelledTasks.size)) { it.id }
-                    // Only immediately delete staged files for tasks that were QUEUED (not yet running);
-                    // CONVERTING tasks are cleaned up safely by ConversionWorker after engine exit.
-                    val candidatePaths = buildList {
-                        for (task in cancelledTasks) {
-                            if (task.status == TaskStatus.QUEUED) {
-                                addAll(task.sourcePaths)
-                                if (task.pdfSignImagePath.isNotBlank()) {
-                                    add(task.pdfSignImagePath)
-                                }
-                            }
-                        }
-                    }
-
-                    workScheduler.cancelJob(jobId)
-                    notifier.cancel(ConversionNotifier.notificationIdForJob(jobId))
-
-                    if (candidatePaths.isNotEmpty()) {
-                        val stillReferenced = taskRepository.tasks.value
-                            .asSequence()
-                            .filter { it.id !in cancelledIds && (it.status.isActive || it.status == TaskStatus.FAILED) }
-                            .flatMap { task ->
-                                task.sourcePaths.asSequence() +
-                                    sequenceOf(task.pdfSignImagePath).filter { it.isNotBlank() }
-                            }
-                            .toHashSet()
-                        val safeToDelete = candidatePaths.distinct().filter { it !in stillReferenced }
-                        if (safeToDelete.isNotEmpty()) {
-                            uriCacheRepository.deleteStaged(safeToDelete)
-                        }
-                    }
+                    performCancelJob(jobId)
                 }
             } catch (_: TimeoutCancellationException) {
                 Log.w(TAG, "Timed out cancelling conversion job ${jobId.take(8)}")
@@ -89,6 +54,48 @@ class ConversionCancelReceiver : BroadcastReceiver() {
                 Log.w(TAG, "Failed to cancel conversion job ${jobId.take(8)} (${t.javaClass.simpleName})")
             } finally {
                 pendingResult.finish()
+            }
+        }
+    }
+
+    internal suspend fun performCancelJob(jobId: String) {
+        val reason = stringsForLanguage(userPreferencesRepository.getAppLanguage())
+            .taskCancelledReason
+        val timestamp = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date())
+
+        var cancelledTasks: List<com.omniformat.app.domain.model.ConversionTask> = emptyList()
+        try {
+            cancelledTasks = taskRepository.cancelActiveByJobId(jobId, reason, timestamp)
+        } finally {
+            workScheduler.cancelJob(jobId)
+            notifier.cancel(ConversionNotifier.notificationIdForJob(jobId))
+        }
+        val cancelledIds = cancelledTasks.mapTo(HashSet(cancelledTasks.size)) { it.id }
+        // Only immediately delete staged files for tasks that were QUEUED (not yet running);
+        // CONVERTING tasks are cleaned up safely by ConversionWorker after engine exit.
+        val candidatePaths = buildList {
+            for (task in cancelledTasks) {
+                if (task.status == TaskStatus.QUEUED) {
+                    addAll(task.sourcePaths)
+                    if (task.pdfSignImagePath.isNotBlank()) {
+                        add(task.pdfSignImagePath)
+                    }
+                }
+            }
+        }
+
+        if (candidatePaths.isNotEmpty()) {
+            val stillReferenced = taskRepository.tasks.value
+                .asSequence()
+                .filter { it.id !in cancelledIds && (it.status.isActive || it.status == TaskStatus.FAILED) }
+                .flatMap { task ->
+                    task.sourcePaths.asSequence() +
+                        sequenceOf(task.pdfSignImagePath).filter { it.isNotBlank() }
+                }
+                .toHashSet()
+            val safeToDelete = candidatePaths.distinct().filter { it !in stillReferenced }
+            if (safeToDelete.isNotEmpty()) {
+                uriCacheRepository.deleteStaged(safeToDelete)
             }
         }
     }

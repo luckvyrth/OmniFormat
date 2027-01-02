@@ -9,14 +9,12 @@ Validates:
    the local file header data offset, and has all ELF64 PT_LOAD segments with
    p_align >= 16384.
 4. ART Baseline Profile (assets/dexopt/baseline.prof) is present and non-empty.
-5. Merged release AndroidManifest.xml declares only allowlisted permissions
-   (ALLOWED_PERMISSIONS for full, FOSS_ALLOWED_PERMISSIONS for foss without INTERNET
-   or REQUEST_INSTALL_PACKAGES), strips datatransport components (TransportBackendDiscovery,
-   TransportRuntime, JobInfoSchedulerService, AlarmManagerSchedulerBroadcastReceiver), and keeps android:allowBackup="false".
-6. For foss builds, verifies no forbidden ML Kit native libraries
-   (libmlkit_google_ocr_pipeline.so), ML Kit assets, or junrar / com/google/mlkit classes
-   or resources leak into the APK.
-7. With --require-release-cert, verifies a valid signing block exists and the
+5. Merged release AndroidManifest.xml declares only allowlisted permissions,
+   strips datatransport components (TransportBackendDiscovery, TransportRuntime,
+   JobInfoSchedulerService, AlarmManagerSchedulerBroadcastReceiver), keeps
+   android:allowBackup="false", targets SDK >= 36, enables Predictive Back, and
+   declares mediaProcessing foregroundServiceType.
+6. With --require-release-cert, verifies a valid signing block exists and the
    signing certificate subject does not contain CN=Android Debug via apksigner
    or keytool.
 """
@@ -65,37 +63,12 @@ ALLOWED_PERMISSIONS = {
     "android.permission.REQUEST_INSTALL_PACKAGES",
     "com.omniformat.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
 }
-FOSS_FORBIDDEN_PERMISSIONS = {
-    "android.permission.INTERNET",
-    "android.permission.REQUEST_INSTALL_PACKAGES",
-}
-FOSS_ALLOWED_PERMISSIONS = ALLOWED_PERMISSIONS - FOSS_FORBIDDEN_PERMISSIONS
-FOSS_FORBIDDEN_SO_PREFIXES = (
-    "libmlkit_google_ocr_pipeline.so",
-)
-FOSS_FORBIDDEN_ASSET_PATTERNS = (
-    "mlkit",
-)
-FOSS_FORBIDDEN_ENTRY_SUBSTRINGS = (
-    "junrar",
-    "com/google/mlkit",
-)
-FOSS_FORBIDDEN_DEX_BYTES = (
-    b"Lcom/google/mlkit/",
-    b"com/google/mlkit/",
-    b"Lcom/github/junrar/",
-    b"com/github/junrar/",
-    b"Lcom/google/android/gms/",
-    b"Lcom/google/firebase/",
-    b"Lcom/google/android/datatransport/",
-)
 FORBIDDEN_MANIFEST_SYMBOLS = (
     "TransportBackendDiscovery",
     "TransportRuntime",
     "JobInfoSchedulerService",
     "AlarmManagerSchedulerBroadcastReceiver",
 )
-SUPPORTED_FLAVORS = ("full", "foss")
 
 LIB_ENTRY_RE = re.compile(r"^lib/([^/]+)/([^/]+\.so)$")
 RELEASE_APK_RE = re.compile(r"-release(?:-unsigned)?\.apk$")
@@ -245,7 +218,7 @@ def verify_elf64_pt_load_alignment(apk_name, entry_name, read_slice):
     return errors
 
 
-def verify_apk_archive(apk_path, role, flavor="full"):
+def verify_apk_archive(apk_path, role):
     errors = []
     name = os.path.basename(apk_path)
     file_size = os.path.getsize(apk_path)
@@ -256,37 +229,11 @@ def verify_apk_archive(apk_path, role, flavor="full"):
         for info in zf.infolist():
             if info.is_dir():
                 continue
-            entry_lower = info.filename.lower()
-            if flavor == "foss":
-                if entry_lower.startswith("assets/"):
-                    for pattern in FOSS_FORBIDDEN_ASSET_PATTERNS:
-                        if pattern in entry_lower:
-                            errors.append(
-                                f"{name}: [foss] contains forbidden asset matching '{pattern}': {info.filename}"
-                            )
-                for needle in FOSS_FORBIDDEN_ENTRY_SUBSTRINGS:
-                    if needle in entry_lower:
-                        errors.append(
-                            f"{name}: [foss] contains forbidden resource/entry '{needle}': {info.filename}"
-                        )
-                if re.fullmatch(r"classes\d*\.dex", info.filename):
-                    dex_bytes = zf.read(info)
-                    for marker in FOSS_FORBIDDEN_DEX_BYTES:
-                        if marker in dex_bytes:
-                            errors.append(
-                                f"{name}: [foss] {info.filename} retains forbidden reference '{marker.decode('ascii', errors='replace')}'"
-                            )
 
             m = LIB_ENTRY_RE.match(info.filename)
             if m:
                 abi, so_name = m.group(1), m.group(2)
                 abis.setdefault(abi, set()).add(so_name)
-                if flavor == "foss":
-                    for prefix in FOSS_FORBIDDEN_SO_PREFIXES:
-                        if so_name.startswith(prefix):
-                            errors.append(
-                                f"{name}: [foss] contains forbidden native library '{info.filename}'"
-                            )
 
             if info.filename.endswith(".so"):
                 so_count += 1
@@ -369,30 +316,24 @@ def verify_apk_archive(apk_path, role, flavor="full"):
     return errors
 
 
-def verify_merged_manifest(manifest_path, flavor="full"):
+def verify_merged_manifest(manifest_path):
     if not os.path.isfile(manifest_path):
-        return [f"[{flavor}] Merged release manifest not found: {manifest_path}"]
+        return [f"Merged release manifest not found: {manifest_path}"]
 
     try:
         tree = ET.parse(manifest_path)
     except ET.ParseError as exc:
-        return [f"[{flavor}] Failed to parse merged release manifest '{manifest_path}': {exc}"]
+        return [f"Failed to parse merged release manifest '{manifest_path}': {exc}"]
 
     root = tree.getroot()
     errors = []
-    allowed_permissions = FOSS_ALLOWED_PERMISSIONS if flavor == "foss" else ALLOWED_PERMISSIONS
-    forbidden_permissions = FOSS_FORBIDDEN_PERMISSIONS if flavor == "foss" else set()
 
     for tag in ("uses-permission", "uses-permission-sdk-23"):
         for elem in root.findall(tag):
             perm_name = elem.get(ANDROID_NS + "name", "")
-            if perm_name in forbidden_permissions:
+            if perm_name not in ALLOWED_PERMISSIONS:
                 errors.append(
-                    f"[{flavor}] Merged release manifest declares forbidden permission '{perm_name}' (<{tag}>)"
-                )
-            elif perm_name not in allowed_permissions:
-                errors.append(
-                    f"[{flavor}] Merged release manifest declares non-allowlisted permission '{perm_name}' (<{tag}>)"
+                    f"Merged release manifest declares non-allowlisted permission '{perm_name}' (<{tag}>)"
                 )
 
     for elem in root.iter():
@@ -400,46 +341,46 @@ def verify_merged_manifest(manifest_path, flavor="full"):
             for symbol in FORBIDDEN_MANIFEST_SYMBOLS:
                 if symbol in attr_val:
                     errors.append(
-                        f"[{flavor}] Merged release manifest retains forbidden datatransport reference '{symbol}' "
+                        f"Merged release manifest retains forbidden datatransport reference '{symbol}' "
                         f"in <{elem.tag} {attr_name}=\"{attr_val}\">"
                     )
 
     app_elems = root.findall("application")
     if len(app_elems) != 1:
         errors.append(
-            f"[{flavor}] Merged release manifest must contain exactly one <application> element, found {len(app_elems)}"
+            f"Merged release manifest must contain exactly one <application> element, found {len(app_elems)}"
         )
     else:
         app_elem = app_elems[0]
         allow_backup = app_elem.get(ANDROID_NS + "allowBackup")
         if allow_backup != "false":
             errors.append(
-                f"[{flavor}] Merged release manifest must set android:allowBackup=\"false\", got {allow_backup!r}"
+                f"Merged release manifest must set android:allowBackup=\"false\", got {allow_backup!r}"
             )
         on_back = app_elem.get(ANDROID_NS + "enableOnBackInvokedCallback")
         if on_back != "true":
             errors.append(
-                f"[{flavor}] Merged release manifest must set android:enableOnBackInvokedCallback=\"true\", got {on_back!r}"
+                f"Merged release manifest must set android:enableOnBackInvokedCallback=\"true\", got {on_back!r}"
             )
         for tag in ("activity", "activity-alias"):
             for act in app_elem.findall(tag):
                 act_name = act.get(ANDROID_NS + "name", "<unnamed>")
                 if act.get(ANDROID_NS + "enableOnBackInvokedCallback") == "false":
                     errors.append(
-                        f"[{flavor}] <{tag} {act_name}> disables android:enableOnBackInvokedCallback=\"false\""
+                        f"<{tag} {act_name}> disables android:enableOnBackInvokedCallback=\"false\""
                     )
                 if act.get(ANDROID_NS + "screenOrientation") is not None:
                     errors.append(
-                        f"[{flavor}] <{tag} {act_name}> locks android:screenOrientation"
+                        f"<{tag} {act_name}> locks android:screenOrientation"
                     )
                 if act.get(ANDROID_NS + "resizeableActivity") == "false":
                     errors.append(
-                        f"[{flavor}] <{tag} {act_name}> sets android:resizeableActivity=\"false\""
+                        f"<{tag} {act_name}> sets android:resizeableActivity=\"false\""
                     )
                 for forbidden_attr in ("maxAspectRatio", "minAspectRatio", "windowOptOutEdgeToEdgeEnforcement"):
                     if act.get(ANDROID_NS + forbidden_attr) is not None:
                         errors.append(
-                            f"[{flavor}] <{tag} {act_name}> declares forbidden android:{forbidden_attr}"
+                            f"<{tag} {act_name}> declares forbidden android:{forbidden_attr}"
                         )
         fgs_service = next(
             (
@@ -450,18 +391,18 @@ def verify_merged_manifest(manifest_path, flavor="full"):
             None,
         )
         if fgs_service is None:
-            errors.append(f"[{flavor}] Merged release manifest missing SystemForegroundService declaration")
+            errors.append(f"Merged release manifest missing SystemForegroundService declaration")
         else:
             fgs_types = {t.strip() for t in (fgs_service.get(ANDROID_NS + "foregroundServiceType") or "").split("|") if t.strip()}
             if "mediaProcessing" not in fgs_types:
                 errors.append(
-                    f"[{flavor}] SystemForegroundService must include mediaProcessing in foregroundServiceType, got {sorted(fgs_types)}"
+                    f"SystemForegroundService must include mediaProcessing in foregroundServiceType, got {sorted(fgs_types)}"
                 )
 
     uses_sdk_elems = root.findall("uses-sdk")
     if len(uses_sdk_elems) != 1:
         errors.append(
-            f"[{flavor}] Merged release manifest must contain exactly one <uses-sdk> element, found {len(uses_sdk_elems)}"
+            f"Merged release manifest must contain exactly one <uses-sdk> element, found {len(uses_sdk_elems)}"
         )
     else:
         target_sdk_raw = uses_sdk_elems[0].get(ANDROID_NS + "targetSdkVersion")
@@ -469,16 +410,16 @@ def verify_merged_manifest(manifest_path, flavor="full"):
             target_sdk_val = int(target_sdk_raw or "")
         except ValueError:
             errors.append(
-                f"[{flavor}] Merged release manifest invalid android:targetSdkVersion={target_sdk_raw!r}"
+                f"Merged release manifest invalid android:targetSdkVersion={target_sdk_raw!r}"
             )
         else:
             if target_sdk_val < 36:
                 errors.append(
-                    f"[{flavor}] Merged release manifest android:targetSdkVersion={target_sdk_val} (< 36)"
+                    f"Merged release manifest android:targetSdkVersion={target_sdk_val} (< 36)"
                 )
 
     if not errors:
-        print(f"[{flavor}] Merged manifest check passed: {manifest_path}")
+        print(f"Merged manifest check passed: {manifest_path}")
     return errors
 
 
@@ -544,73 +485,66 @@ def verify_release_cert(apk_path, apksigner, keytool):
     ]
 
 
-def default_apk_dir(flavor):
-    return os.path.join("app", "build", "outputs", "apk", flavor, "release")
+def default_apk_dir():
+    return os.path.join("app", "build", "outputs", "apk", "release")
 
 
-def default_merged_manifest(flavor):
-    variant_cap = flavor[0].upper() + flavor[1:]
+def default_merged_manifest():
     return os.path.join(
         "app",
         "build",
         "intermediates",
         "merged_manifest",
-        f"{flavor}Release",
-        f"process{variant_cap}ReleaseMainManifest",
+        "release",
+        "processReleaseMainManifest",
         "AndroidManifest.xml",
     )
 
 
-def verify_flavor(flavor, apk_dir, manifest_path, require_release_cert, apksigner, keytool):
+def verify_release(apk_dir, manifest_path, require_release_cert, apksigner, keytool):
     errors = []
     apk_paths = sorted(glob.glob(os.path.join(apk_dir, "*.apk")))
     if not apk_paths:
-        return [f"[{flavor}] No release APKs found in {apk_dir}"]
+        return [f"No release APKs found in {apk_dir}"]
 
     seen_roles = {}
     for apk_path in apk_paths:
         filename = os.path.basename(apk_path)
         role, role_error = classify_apk_role(filename)
         if role_error:
-            errors.append(f"[{flavor}] {role_error}")
+            errors.append(role_error)
             continue
         if role in seen_roles:
             errors.append(
-                f"[{flavor}] Duplicate release APK for role '{role}': {seen_roles[role]} and {filename}"
+                f"Duplicate release APK for role '{role}': {seen_roles[role]} and {filename}"
             )
             continue
         seen_roles[role] = filename
 
-        errors.extend(verify_apk_archive(apk_path, role, flavor=flavor))
+        errors.extend(verify_apk_archive(apk_path, role))
         if require_release_cert:
             errors.extend(verify_release_cert(apk_path, apksigner, keytool))
 
     if set(seen_roles) != EXPECTED_ROLES:
         errors.append(
-            f"[{flavor}] Expected release APK roles {sorted(EXPECTED_ROLES)}, got {sorted(seen_roles)}"
+            f"Expected release APK roles {sorted(EXPECTED_ROLES)}, got {sorted(seen_roles)}"
         )
 
-    errors.extend(verify_merged_manifest(manifest_path, flavor=flavor))
+    errors.extend(verify_merged_manifest(manifest_path))
     return errors
 
 
 def main():
     parser = argparse.ArgumentParser(description="Verify OmniFormat release APKs.")
     parser.add_argument(
-        "--flavor",
-        choices=("full", "foss", "all"),
-        default="all",
-        help="Distribution flavor to verify (full, foss, or all). Defaults to all.",
-    )
-    parser.add_argument(
         "--apk-dir",
-        default=None,
-        help="Directory containing release APK artifacts (only valid with --flavor full or foss).",
+        default=default_apk_dir(),
+        help="Directory containing release APK artifacts.",
     )
     parser.add_argument(
         "--merged-manifest",
-        default=None,
-        help="Path to the merged release AndroidManifest.xml (only valid with --flavor full or foss).",
+        default=default_merged_manifest(),
+        help="Path to the merged release AndroidManifest.xml.",
     )
     parser.add_argument(
         "--require-release-cert",
@@ -619,15 +553,6 @@ def main():
     )
     args = parser.parse_args()
 
-    if args.flavor == "all" and (args.apk_dir or args.merged_manifest):
-        print(
-            "ERROR: --apk-dir and --merged-manifest require --flavor full or --flavor foss.",
-            file=sys.stderr,
-        )
-        sys.exit(2)
-
-    flavors = SUPPORTED_FLAVORS if args.flavor == "all" else (args.flavor,)
-
     apksigner = None
     keytool = None
     if args.require_release_cert:
@@ -635,21 +560,13 @@ def main():
         if not apksigner:
             keytool = find_keytool()
 
-    errors = []
-    for flavor in flavors:
-        apk_dir = args.apk_dir or default_apk_dir(flavor)
-        manifest_path = args.merged_manifest or default_merged_manifest(flavor)
-        print(f"=== Verifying flavor: {flavor} ===")
-        errors.extend(
-            verify_flavor(
-                flavor=flavor,
-                apk_dir=apk_dir,
-                manifest_path=manifest_path,
-                require_release_cert=args.require_release_cert,
-                apksigner=apksigner,
-                keytool=keytool,
-            )
-        )
+    errors = verify_release(
+        apk_dir=args.apk_dir,
+        manifest_path=args.merged_manifest,
+        require_release_cert=args.require_release_cert,
+        apksigner=apksigner,
+        keytool=keytool,
+    )
 
     if errors:
         print("\nRelease APK verification FAILED:", file=sys.stderr)
@@ -657,10 +574,9 @@ def main():
             print(f"  - {err}", file=sys.stderr)
         sys.exit(1)
 
-    flavor_list = ", ".join(flavors)
     print(
-        f"Release APK verification passed for [{flavor_list}] "
-        "(64-bit ABIs, 16KB Zip+ELF64, Baseline Profile, privacy manifest, flavor isolation)."
+        "Release APK verification passed "
+        "(64-bit ABIs, 16KB Zip+ELF64, Baseline Profile, privacy manifest)."
     )
 
 

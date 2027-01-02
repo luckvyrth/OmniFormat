@@ -18,10 +18,6 @@ import java.util.zip.ZipOutputStream
 
 class P2OfficeDocumentTest {
 
-    private class NoOpContextDocConverter {
-        // Use OfficeDocumentEngine's pure XML/ZIP methods directly in JVM unit tests without Android Context
-    }
-
     @Test
     fun `format sniffer distinguishes DOCX XLSX PPTX from generic ZIP`() {
         val dir = Files.createTempDirectory("p2_office_sniff").toFile()

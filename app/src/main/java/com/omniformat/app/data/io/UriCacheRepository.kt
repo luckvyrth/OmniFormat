@@ -22,15 +22,29 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
+enum class FolderTreeError {
+    INVALID_TREE_URI,
+    FORBIDDEN_SYSTEM_TREE
+}
+
+data class StorageSpaceIssue(
+    val availableBytes: Long,
+    val requiredBytes: Long,
+    val marginBytes: Long
+)
+
 data class ImportBatchResult(
     val imported: List<ImportedFileItem>,
     val unsupportedNames: List<String>,
-    val storageErrorMessage: String? = null
+    val storageErrorMessage: String? = null,
+    val folderTreeError: FolderTreeError? = null,
+    val storageIssue: StorageSpaceIssue? = null
 )
 
 internal class InsufficientStorageException(
     val shortNotice: String,
-    val detailMessage: String
+    val detailMessage: String,
+    val issue: StorageSpaceIssue
 ) : IOException(detailMessage)
 
 @Singleton
@@ -82,15 +96,26 @@ class UriCacheRepository @Inject constructor(
         }
     }
 
-    suspend fun stageFolderTree(treeUri: Uri): ImportBatchResult = withContext(Dispatchers.IO) {
+    suspend fun stageFolderTree(treeUri: Uri): ImportBatchResult =
+        stageFolderTreeWithBudget(treeUri = treeUri, maxFolderBytes = MAX_FOLDER_BYTES)
+
+    internal suspend fun stageFolderTreeWithBudget(
+        treeUri: Uri,
+        maxFolderBytes: Long
+    ): ImportBatchResult = withContext(Dispatchers.IO) {
         val imported = mutableListOf<ImportedFileItem>()
         val unsupported = mutableListOf<String>()
         val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
-            ?: return@withContext ImportBatchResult(emptyList(), listOf("无效目录 URI"))
+            ?: return@withContext ImportBatchResult(
+                imported = emptyList(),
+                unsupportedNames = emptyList(),
+                folderTreeError = FolderTreeError.INVALID_TREE_URI
+            )
         if (isForbiddenTreeDocumentId(rootDocId)) {
             return@withContext ImportBatchResult(
                 imported = emptyList(),
-                unsupportedNames = listOf("为保护系统安全，不支持打包根目录或 Android 系统目录，请选择具体的子文件夹")
+                unsupportedNames = emptyList(),
+                folderTreeError = FolderTreeError.FORBIDDEN_SYSTEM_TREE
             )
         }
         val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
@@ -131,7 +156,7 @@ class UriCacheRepository @Inject constructor(
                         traverse(docId, childRelPath, depth + 1)
                     } else {
                         val size = if (sizeCol >= 0 && !c.isNull(sizeCol)) c.getLong(sizeCol) else -1L
-                        val remainingBudget = (MAX_FOLDER_BYTES - totalBytes).coerceAtLeast(0L)
+                        val remainingBudget = (maxFolderBytes - totalBytes).coerceAtLeast(0L)
                         if (remainingBudget == 0L || (size > 0L && size > remainingBudget)) {
                             unsupported += childRelPath
                             continue
@@ -186,7 +211,7 @@ class UriCacheRepository @Inject constructor(
             return null
         }
 
-        val finalSize = if (reportedSize > 0L) reportedSize else copiedBytes
+        val finalSize = copiedBytes
         val detectedFormat = FormatSniffer.detect(targetFile, displayName, mimeType)
             ?: if (allowUnknownOrEmpty) FileFormat.TXT else {
                 targetFile.delete()
@@ -210,6 +235,8 @@ class UriCacheRepository @Inject constructor(
         formatBytes(total)
     }
 
+    fun formatBytesPublic(bytes: Long): String = formatBytes(bytes)
+
     /**
      * Deletes staged imports and temp outputs, keeping [keepPaths] (sources of queued or
      * running tasks). Returns the remaining cache size.
@@ -221,10 +248,22 @@ class UriCacheRepository @Inject constructor(
         signaturesDir.listFiles()?.forEach { file ->
             if (file.absolutePath !in keepPaths) file.deleteRecursively()
         }
-        if (keepPaths.isEmpty()) {
-            exportTempDir.listFiles()?.forEach { it.deleteRecursively() }
-        }
+        deleteUnkeptRecursively(exportTempDir, keepPaths)
         formatBytes(dirSize(stagingDir) + dirSize(exportTempDir) + dirSize(signaturesDir))
+    }
+
+    private fun deleteUnkeptRecursively(dir: File, keepPaths: Set<String>) {
+        val children = dir.listFiles() ?: return
+        for (child in children) {
+            if (child.isDirectory) {
+                deleteUnkeptRecursively(child, keepPaths)
+                if (child.listFiles().isNullOrEmpty()) {
+                    child.delete()
+                }
+            } else if (child.absolutePath !in keepPaths) {
+                child.delete()
+            }
+        }
     }
 
     /** Sweeps unreferenced leftovers left behind by process kills or crashes at startup. */
@@ -506,7 +545,15 @@ class UriCacheRepository @Inject constructor(
                 val safeMargin = marginBytes.coerceAtLeast(0L)
                 val shortNotice = "存储空间不足（可用 ${formatBytes(availableBytes)}）"
                 val detail = "存储空间不足，无法导入文件（需要 ${formatBytes(fileSize)} + ${formatBytes(safeMargin)} 安全余量，当前可用 ${formatBytes(availableBytes)}）"
-                throw InsufficientStorageException(shortNotice = shortNotice, detailMessage = detail)
+                throw InsufficientStorageException(
+                    shortNotice = shortNotice,
+                    detailMessage = detail,
+                    issue = StorageSpaceIssue(
+                        availableBytes = availableBytes,
+                        requiredBytes = fileSize,
+                        marginBytes = safeMargin
+                    )
+                )
             }
         }
 
@@ -521,7 +568,8 @@ class UriCacheRepository @Inject constructor(
                 ImportBatchResult(
                     imported = emptyList(),
                     unsupportedNames = listOf(e.shortNotice),
-                    storageErrorMessage = e.detailMessage
+                    storageErrorMessage = e.detailMessage,
+                    storageIssue = e.issue
                 )
             } catch (t: Throwable) {
                 onCleanup()

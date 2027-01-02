@@ -442,6 +442,7 @@ class V130ViewModelAndSavedStateUnitTest {
         assertFalse(state.value.isInspectingFile)
         assertNull(state.value.activeInspectionReport)
         assertEquals("file missing", state.value.bannerEvent?.message)
+        state.value = state.value.copy(bannerEvent = null)
 
         // 3. Unexpected exception clears spinner and emits banner
         HistoryTaskController.runInspectionLifecycle(
@@ -608,7 +609,7 @@ class V130ViewModelAndSavedStateUnitTest {
         assertTrue(vmSrc.contains("fun clearHistoryRecords()"))
         assertTrue(vmSrc.contains("fun deleteHistoryTasks(ids: Set<String>)"))
         assertTrue(vmSrc.contains("fun undoDeleteHistoryTask(taskId: String)"))
-        assertTrue(vmSrc.contains("fun finalizePendingDelete()"))
+        assertTrue(vmSrc.contains("fun finalizePendingDelete(taskId: String)"))
 
         assertTrue(contractsFile.length() > 0L)
         assertTrue(workspaceCtrlFile.length() > 0L)

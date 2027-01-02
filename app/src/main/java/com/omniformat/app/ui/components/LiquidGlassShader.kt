@@ -271,7 +271,6 @@ internal fun OpticalLiquidGlassBackdrop(
     refraction: Dp = 14.dp,
     magnification: Float = 1.0f,
     blurOverride: Dp? = null,
-    dispersionScale: Float = 1.0f,
     originProvider: () -> Offset = { Offset.Zero }
 ) {
     if (glassLevel == LiquidGlassLevel.NONE) return

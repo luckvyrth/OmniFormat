@@ -693,6 +693,7 @@ fun ImageEditOptionsPanel(
 ) {
     val strings = LocalOmniStrings.current
     val omniColors = LocalOmniColors.current
+    val haptic = LocalHapticFeedback.current
     val primary = MaterialTheme.colorScheme.primary
     var showMatteColorPicker by remember { mutableStateOf(false) }
 
@@ -874,7 +875,17 @@ fun ImageEditOptionsPanel(
 
         // 1. 黑白灰度 — LiquidGlassSwitch + subtle description
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .toggleable(
+                    value = options.grayscale,
+                    role = Role.Switch
+                ) { checked ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onUpdate { it.copy(grayscale = checked) }
+                }
+                .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -897,13 +908,24 @@ fun ImageEditOptionsPanel(
             }
             LiquidGlassSwitch(
                 checked = options.grayscale,
-                onCheckedChange = { checked -> onUpdate { it.copy(grayscale = checked) } }
+                onCheckedChange = { checked -> onUpdate { it.copy(grayscale = checked) } },
+                decorativeOnly = true
             )
         }
 
         // 2. 抹除 EXIF 隐私 — LiquidGlassSwitch + subtle description
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .toggleable(
+                    value = options.stripExif,
+                    role = Role.Switch
+                ) { checked ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onUpdate { it.copy(stripExif = checked) }
+                }
+                .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -926,13 +948,24 @@ fun ImageEditOptionsPanel(
             }
             LiquidGlassSwitch(
                 checked = options.stripExif,
-                onCheckedChange = { checked -> onUpdate { it.copy(stripExif = checked) } }
+                onCheckedChange = { checked -> onUpdate { it.copy(stripExif = checked) } },
+                decorativeOnly = true
             )
         }
 
         if (selectedTarget == FileFormat.ICO) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .toggleable(
+                        value = options.multiSizeIco,
+                        role = Role.Switch
+                    ) { checked ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onUpdate { it.copy(multiSizeIco = checked) }
+                    }
+                    .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -944,7 +977,8 @@ fun ImageEditOptionsPanel(
                 )
                 LiquidGlassSwitch(
                     checked = options.multiSizeIco,
-                    onCheckedChange = { checked -> onUpdate { it.copy(multiSizeIco = checked) } }
+                    onCheckedChange = { checked -> onUpdate { it.copy(multiSizeIco = checked) } },
+                    decorativeOnly = true
                 )
             }
         }

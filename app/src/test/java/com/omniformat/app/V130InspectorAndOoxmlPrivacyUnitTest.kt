@@ -23,7 +23,6 @@ import com.omniformat.app.ui.components.formatInspectionSummary
 import com.omniformat.app.ui.components.inspectionDialogCopy
 import com.omniformat.app.ui.components.inspectionFieldLabel
 import com.omniformat.app.ui.components.inspectionFieldValue
-import com.omniformat.app.ui.components.resolveInspectionAppLanguage
 import com.omniformat.app.ui.theme.stringsForLanguage
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -477,7 +476,6 @@ class V130InspectorAndOoxmlPrivacyUnitTest {
             )
         )
         for (lang in AppLanguage.entries) {
-            assertEquals(lang, resolveInspectionAppLanguage(stringsForLanguage(lang)))
             val copy = inspectionDialogCopy(lang)
             assertTrue(copy.title.isNotBlank())
             assertTrue(copy.copySummary.isNotBlank())

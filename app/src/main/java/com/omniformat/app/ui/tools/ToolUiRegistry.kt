@@ -384,7 +384,7 @@ object ToolUiRegistry {
             descriptionProvider = { it.toolsWfPdfTxtSub }
         ),
 
-        // ── UTILITY (5 workflows) ───────────────────────────────────────────────
+        // ── UTILITY (6 workflows) ───────────────────────────────────────────────
         ToolUiDescriptor(
             id = ToolWorkspaceId.WORKFLOW_DOC_SCAN_ENHANCE,
             group = ToolboxGroupId.UTILITY,

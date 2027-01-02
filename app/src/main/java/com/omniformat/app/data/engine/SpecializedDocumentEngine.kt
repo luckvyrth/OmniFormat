@@ -273,6 +273,7 @@ internal object SpecializedDocSupport {
     const val MAX_EPUB_CHAPTER_BYTES = 16L * 1024L * 1024L
     const val MAX_EPUB_TOTAL_CHAPTER_BYTES = 64L * 1024L * 1024L
     const val MAX_CBZ_IMAGE_BYTES = 24L * 1024L * 1024L
+    const val MAX_CBZ_DECODE_PIXELS = 16_000_000L
     const val MAX_ENTRY_COPY_BYTES = 64L * 1024L * 1024L
     const val MAX_TOTAL_COPY_BYTES = 256L * 1024L * 1024L
     const val MAX_EPUB_TOTAL_IMAGE_BYTES = 48L * 1024L * 1024L
@@ -405,15 +406,13 @@ internal object SpecializedDocSupport {
     fun escapeXml(raw: String): String = DocumentConverter.escapeXmlSafe(raw)
 
     fun computeInSampleSize(width: Int, height: Int, reqW: Int, reqH: Int): Int {
-        var inSampleSize = 1
-        if (height > reqH || width > reqW) {
-            val halfH = height / 2
-            val halfW = width / 2
-            while ((halfH / inSampleSize) >= reqH && (halfW / inSampleSize) >= reqW) {
-                inSampleSize *= 2
-            }
-        }
-        return inSampleSize.coerceAtLeast(1)
+        val safeMaxSide = max(reqW, reqH).coerceAtLeast(1)
+        return SafeBitmapDecoder.computeBoundedSampleSize(
+            srcWidth = width,
+            srcHeight = height,
+            maxSidePx = safeMaxSide,
+            maxPixels = MAX_CBZ_DECODE_PIXELS
+        )
     }
 
     fun naturalFileNameComparator(): Comparator<ZipEntry> = Comparator { a, b ->

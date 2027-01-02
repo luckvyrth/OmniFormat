@@ -169,7 +169,9 @@ class OfficeDocumentEngine @Inject constructor(
 internal object OfficeOoxmlSupport {
     const val MAX_OOXML_XML_BYTES = 32L * 1024L * 1024L
     const val MAX_DOCX_IMAGE_BYTES = 24L * 1024L * 1024L
+    const val MAX_DOCX_TOTAL_IMAGE_BYTES = 48L * 1024L * 1024L
     const val MAX_PPTX_IMAGE_BYTES = 16L * 1024L * 1024L
+    const val MAX_PPTX_TOTAL_IMAGE_BYTES = 48L * 1024L * 1024L
     const val MAX_MEDIA_ENTRY_COPY_BYTES = 64L * 1024L * 1024L
     const val MAX_MEDIA_TOTAL_COPY_BYTES = 256L * 1024L * 1024L
 

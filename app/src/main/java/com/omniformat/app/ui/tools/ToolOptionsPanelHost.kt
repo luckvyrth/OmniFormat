@@ -24,10 +24,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,7 +105,9 @@ internal fun ToolOptionsPanelHost(
     hideScrubTargetGrid: Boolean,
     inputFieldShape: Shape,
     onAction: (WorkspaceAction) -> Unit,
-    platformActions: WorkspacePlatformActions
+    platformActions: WorkspacePlatformActions,
+    onPdfChunkErrorChange: (Boolean) -> Unit = {},
+    onVideoSizeErrorChange: (Boolean) -> Unit = {}
 ) {
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
@@ -457,7 +461,8 @@ internal fun ToolOptionsPanelHost(
             PdfSplitOptionsSection(
                 state = state,
                 inputFieldShape = inputFieldShape,
-                onAction = onAction
+                onAction = onAction,
+                onChunkErrorChange = onPdfChunkErrorChange
             )
         }
 
@@ -465,7 +470,8 @@ internal fun ToolOptionsPanelHost(
             VideoCompressOptionsSection(
                 state = state,
                 inputFieldShape = inputFieldShape,
-                onAction = onAction
+                onAction = onAction,
+                onSizeErrorChange = onVideoSizeErrorChange
             )
         }
 
@@ -641,7 +647,8 @@ internal fun ToolOptionsPanelHost(
 private fun PdfSplitOptionsSection(
     state: WorkspaceUiState,
     inputFieldShape: Shape,
-    onAction: (WorkspaceAction) -> Unit
+    onAction: (WorkspaceAction) -> Unit,
+    onChunkErrorChange: (Boolean) -> Unit
 ) {
     val strings = LocalOmniStrings.current
     val focusManager = LocalFocusManager.current
@@ -689,18 +696,32 @@ private fun PdfSplitOptionsSection(
             modifier = Modifier.fillMaxWidth()
         )
     } else {
-        var chunkDraft by remember(state.toolPdfSplitChunkSize) {
+        var chunkDraft by remember {
             mutableStateOf(state.toolPdfSplitChunkSize.toString())
+        }
+        LaunchedEffect(state.toolPdfSplitChunkSize) {
+            val currentParsed = chunkDraft.toIntOrNull()
+            if (currentParsed == null || currentParsed != state.toolPdfSplitChunkSize) {
+                chunkDraft = state.toolPdfSplitChunkSize.toString()
+            }
         }
         val parsedChunk = chunkDraft.toIntOrNull()
         val isChunkError = chunkDraft.isEmpty() || parsedChunk == null || parsedChunk !in 1..500
+        val latestOnChunkErrorChange by rememberUpdatedState(onChunkErrorChange)
+        LaunchedEffect(isChunkError) {
+            latestOnChunkErrorChange(isChunkError)
+        }
+        DisposableEffect(Unit) {
+            onDispose { latestOnChunkErrorChange(false) }
+        }
         OutlinedTextField(
             value = chunkDraft,
             onValueChange = { raw ->
                 val digits = raw.filter { it.isDigit() }.take(3)
                 chunkDraft = digits
-                digits.toIntOrNull()?.let { parsed ->
-                    onAction(WorkspaceAction.UpdatePdfSplitChunkSize(parsed.coerceIn(1, 500)))
+                val parsed = digits.toIntOrNull()
+                if (parsed != null && parsed in 1..500) {
+                    onAction(WorkspaceAction.UpdatePdfSplitChunkSize(parsed))
                 }
             },
             singleLine = true,
@@ -727,7 +748,8 @@ private fun PdfSplitOptionsSection(
 private fun VideoCompressOptionsSection(
     state: WorkspaceUiState,
     inputFieldShape: Shape,
-    onAction: (WorkspaceAction) -> Unit
+    onAction: (WorkspaceAction) -> Unit,
+    onSizeErrorChange: (Boolean) -> Unit
 ) {
     val strings = LocalOmniStrings.current
     val focusManager = LocalFocusManager.current
@@ -772,31 +794,13 @@ private fun VideoCompressOptionsSection(
                     selected = state.toolVideoTargetHeight == h,
                     onClick = { onAction(WorkspaceAction.SelectVideoTargetHeight(h)) },
                     compact = true,
-                    minHeight = 44.dp,
+                    minHeight = 48.dp,
                     titleFontSizeSp = 13f,
                     modifier = Modifier.weight(1f)
                 )
             }
         }
     } else {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf(5f to "5 MB", 10f to "10 MB", 25f to "25 MB", 50f to "50 MB").forEach { (mb, label) ->
-                OmniSelectableTile(
-                    title = label,
-                    selected = abs(targetMb - mb) < 0.05f,
-                    onClick = { onAction(WorkspaceAction.UpdateVideoTargetSizeMb(mb)) },
-                    compact = true,
-                    minHeight = 44.dp,
-                    titleFontSizeSp = 12f,
-                    horizontalPaddingOverride = 4.dp,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(10.dp))
         var sizeDraft by remember {
             val formatted = if (targetMb % 1f == 0f) targetMb.toInt().toString() else targetMb.toString()
             mutableStateOf(formatted)
@@ -809,14 +813,42 @@ private fun VideoCompressOptionsSection(
         }
         val parsedSize = sizeDraft.toFloatOrNull()
         val isSizeError = sizeDraft.isEmpty() || parsedSize == null || parsedSize < 0.2f || parsedSize > 4096f
+        val latestOnSizeErrorChange by rememberUpdatedState(onSizeErrorChange)
+        LaunchedEffect(isSizeError) {
+            latestOnSizeErrorChange(isSizeError)
+        }
+        DisposableEffect(Unit) {
+            onDispose { latestOnSizeErrorChange(false) }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(5f to "5 MB", 10f to "10 MB", 25f to "25 MB", 50f to "50 MB").forEach { (mb, label) ->
+                OmniSelectableTile(
+                    title = label,
+                    selected = !isSizeError && abs(targetMb - mb) < 0.05f,
+                    onClick = {
+                        sizeDraft = mb.toInt().toString()
+                        onAction(WorkspaceAction.UpdateVideoTargetSizeMb(mb))
+                    },
+                    compact = true,
+                    minHeight = 48.dp,
+                    titleFontSizeSp = 12f,
+                    horizontalPaddingOverride = 4.dp,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
         OutlinedTextField(
             value = sizeDraft,
             onValueChange = { raw ->
                 val cleaned = raw.filter { it.isDigit() || it == '.' }.take(6)
                 sizeDraft = cleaned
                 cleaned.toFloatOrNull()?.let { parsed ->
-                    if (parsed >= 0.2f) {
-                        onAction(WorkspaceAction.UpdateVideoTargetSizeMb(parsed.coerceIn(0.2f, 4096f)))
+                    if (parsed in 0.2f..4096f) {
+                        onAction(WorkspaceAction.UpdateVideoTargetSizeMb(parsed))
                     }
                 }
             },
@@ -980,7 +1012,8 @@ internal fun resolveWorkspaceActionText(
 
 internal fun canStartWorkspaceConversion(
     spec: ToolWorkspaceSpec,
-    state: WorkspaceUiState
+    state: WorkspaceUiState,
+    hasInvalidNumericInput: Boolean = false
 ): Boolean {
     val stagedFiles = state.toolStagedFiles
     val hasRequiredVideoForSub = !spec.isVideoSubtitleWorkspace ||
@@ -1009,6 +1042,7 @@ internal fun canStartWorkspaceConversion(
         hasRequiredProtectPwd &&
         hasRequiredTrimRange &&
         hasRequiredBarcodeInput &&
+        !hasInvalidNumericInput &&
         !state.isToolImporting
 }
 
@@ -1017,6 +1051,7 @@ internal fun WorkspaceStickyActionBar(
     toolId: ToolWorkspaceId,
     spec: ToolWorkspaceSpec,
     state: WorkspaceUiState,
+    hasInvalidNumericInput: Boolean = false,
     onStartConversion: () -> Unit
 ) {
     val omniColors = LocalOmniColors.current
@@ -1037,7 +1072,7 @@ internal fun WorkspaceStickyActionBar(
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
             val actionText = resolveWorkspaceActionText(toolId, spec, state, strings)
-            val canStart = canStartWorkspaceConversion(spec, state)
+            val canStart = canStartWorkspaceConversion(spec, state, hasInvalidNumericInput)
             OmniPrimaryButton(
                 onClick = onStartConversion,
                 enabled = canStart,

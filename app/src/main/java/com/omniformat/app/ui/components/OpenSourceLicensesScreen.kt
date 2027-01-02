@@ -1,7 +1,9 @@
 package com.omniformat.app.ui.components
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,8 +30,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -38,6 +44,19 @@ import com.omniformat.app.domain.model.AppDistribution
 import com.omniformat.app.ui.theme.LocalOmniColors
 import com.omniformat.app.ui.theme.LocalOmniStrings
 import com.omniformat.app.ui.theme.OmniStrings
+import java.net.URI
+import java.util.Locale
+
+private val ALLOWED_LICENSE_HOSTS = setOf("github.com")
+
+internal fun isAllowedLicenseHttpsUrl(url: String): Boolean {
+    val trimmed = url.trim()
+    if (!OmniAboutConfig.isSafeExternalHttpsUrl(trimmed)) return false
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+    val scheme = uri.scheme?.lowercase(Locale.ROOT)
+    val host = uri.host?.lowercase(Locale.ROOT)
+    return scheme == "https" && host != null && host in ALLOWED_LICENSE_HOSTS && uri.userInfo == null
+}
 
 @Immutable
 private data class OpenSourceComponentNotice(
@@ -216,6 +235,7 @@ fun OpenSourceLicensesScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
     val isFoss = AppDistribution.isFossFlavor
@@ -330,11 +350,42 @@ fun OpenSourceLicensesScreen(
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        Text(
-                            text = strings.v140.licenseCorrespondingSourceNote,
-                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .omniMinTouchTarget()
+                                .clip(badgeShape)
+                                .clickable(role = Role.Button) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val targetUrl = OmniAboutConfig.GITHUB_REPO_URL
+                                    if (!isAllowedLicenseHttpsUrl(targetUrl) || !OmniAboutConfig.openExternalUrl(context, targetUrl)) {
+                                        Toast.makeText(
+                                            context,
+                                            strings.mediaExtras.aboutNoBrowserBanner,
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = strings.v140.licenseCorrespondingSourceNote,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    lineHeight = 18.sp,
+                                    textDecoration = TextDecoration.Underline
+                                ),
+                                color = omniColors.accentInk,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = OmniBrandIcons.ActionChevronRight,
+                                contentDescription = null,
+                                tint = omniColors.accentInk,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                         if (isFoss) {
                             Box(
                                 modifier = Modifier

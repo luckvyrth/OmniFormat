@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -129,6 +130,7 @@ fun SettingsCardsColumn(
     topContentPadding: Dp = 0.dp,
     listState: LazyListState = rememberLazyListState(),
     cardContainerColor: Color = LocalOmniColors.current.cardBackground,
+    hasBottomNav: Boolean = resolveOmniWindowLayout(LocalConfiguration.current.screenWidthDp.toFloat()) != OmniWindowLayout.EXPANDED,
     modifier: Modifier = Modifier
 ) {
     val omniColors = LocalOmniColors.current
@@ -164,7 +166,7 @@ fun SettingsCardsColumn(
             start = 20.dp,
             end = 20.dp,
             top = topContentPadding,
-            bottom = navBottom + 108.dp
+            bottom = navBottom + if (hasBottomNav) 108.dp else 24.dp
         ),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {

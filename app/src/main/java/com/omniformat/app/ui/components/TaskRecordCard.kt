@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,12 +49,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -142,6 +145,8 @@ fun TaskRecordCard(
         }
     ) {
         val canEnterSelect = task.status == TaskStatus.COMPLETED || task.status == TaskStatus.FAILED
+        val isCardClickable = selectionMode || task.status == TaskStatus.COMPLETED
+        val latestOnLongPressSelect by rememberUpdatedState(onLongPressSelect)
         val selectedBorderColor = accentInk.copy(alpha = if (omniColors.isDuotoneTheme) 0.72f else 0.65f)
         OmniCard(
             shape = cardShape,
@@ -159,6 +164,13 @@ fun TaskRecordCard(
                     if (selectionMode) {
                         this.selected = selected
                     }
+                    if (!selectionMode && !isCardClickable && canEnterSelect) {
+                        onLongClick(label = strings.mediaExtras.historySelectToggleDesc) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            latestOnLongPressSelect(latestTaskId)
+                            true
+                        }
+                    }
                     if (canDismiss) {
                         customActions = listOf(
                             CustomAccessibilityAction(label = strings.taskDeleteDesc) {
@@ -169,22 +181,37 @@ fun TaskRecordCard(
                         )
                     }
                 }
-                .combinedClickable(
-                    enabled = selectionMode || task.status == TaskStatus.COMPLETED || canEnterSelect,
-                    role = Role.Button,
-                    onClick = {
-                        if (selectionMode) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onToggleSelect(task.id)
-                        } else if (task.status == TaskStatus.COMPLETED) {
-                            onOpen(task)
+                .then(
+                    if (isCardClickable) {
+                        Modifier.combinedClickable(
+                            enabled = true,
+                            role = Role.Button,
+                            onClick = {
+                                if (selectionMode) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleSelect(task.id)
+                                } else {
+                                    onOpen(task)
+                                }
+                            },
+                            onLongClick = {
+                                if (!selectionMode && canEnterSelect) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onLongPressSelect(task.id)
+                                }
+                            }
+                        )
+                    } else if (canEnterSelect) {
+                        Modifier.pointerInput(task.id) {
+                            detectTapGestures(
+                                onLongPress = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    latestOnLongPressSelect(latestTaskId)
+                                }
+                            )
                         }
-                    },
-                    onLongClick = {
-                        if (!selectionMode && canEnterSelect) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onLongPressSelect(task.id)
-                        }
+                    } else {
+                        Modifier
                     }
                 )
         ) {
@@ -551,7 +578,8 @@ fun TaskRecordCard(
                                     softWrap = false
                                 )
                             }
-                            if (canContinueOutput || canInspectOutput) {
+                            val inlineRenameOutput = canRenameOutput && !canCompareImage && !canPreviewOcrText
+                            if (canContinueOutput || canInspectOutput || inlineRenameOutput) {
                                 Row(
                                     modifier = Modifier
                                         .weight(1f, fill = false)
@@ -599,7 +627,7 @@ fun TaskRecordCard(
                                     }
                                     if (canInspectOutput) {
                                         val inspectDesc = remember(strings) {
-                                            inspectionDialogCopy(resolveInspectionAppLanguage(strings)).title
+                                            inspectionDialogCopy(strings).title
                                         }
                                         Box(
                                             modifier = Modifier
@@ -628,6 +656,34 @@ fun TaskRecordCard(
                                             }
                                         }
                                     }
+                                    if (inlineRenameOutput) {
+                                        Box(
+                                            modifier = Modifier
+                                                .omniMinTouchTarget()
+                                                .clickable(role = Role.Button) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onRename(task)
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .widthIn(min = 28.dp)
+                                                    .clip(chipShape)
+                                                    .background(omniColors.secondaryCardBackground.copy(alpha = 0.72f))
+                                                    .border(0.6.dp, omniColors.hairlineDivider, chipShape)
+                                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = OmniUiIcons.Edit,
+                                                    contentDescription = strings.taskRenameDesc,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -641,7 +697,7 @@ fun TaskRecordCard(
                             softWrap = false
                         )
                     }
-                    if (canCompareImage || canPreviewOcrText || canRenameOutput) {
+                    if (canCompareImage || canPreviewOcrText) {
                         Spacer(modifier = Modifier.height(6.dp))
                         HorizontalDivider(
                             thickness = 0.5.dp,

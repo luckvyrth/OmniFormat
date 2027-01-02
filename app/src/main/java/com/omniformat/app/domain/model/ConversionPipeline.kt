@@ -522,12 +522,31 @@ data class ConversionPipeline(
     }
 }
 
+sealed interface PipelineValidationError {
+    data class TooFewSteps(val minSteps: Int) : PipelineValidationError
+    data class TooManySteps(val maxSteps: Int) : PipelineValidationError
+    data class InputDomainMismatch(val formatLabel: String) : PipelineValidationError
+    data class StepAfterPdfProtect(val stepNumber: Int) : PipelineValidationError
+    data class StepInputIncompatible(val stepNumber: Int, val formatLabel: String) : PipelineValidationError
+    data object ArchiveMustBeLast : PipelineValidationError
+    data object DuplicateAdjacentStep : PipelineValidationError
+    data class InvalidTargetFormat(val stepNumber: Int, val formatLabel: String) : PipelineValidationError
+}
+
+sealed interface PipelineValidationWarning {
+    data class CompressBeforeReencode(val targetSizeKb: Int) : PipelineValidationWarning
+    data object ScrubBeforeReencode : PipelineValidationWarning
+    data object ScanPdfBeforeOcr : PipelineValidationWarning
+}
+
 data class PipelineValidationResult(
     val isValid: Boolean,
     val errorReason: String? = null,
     val warningReason: String? = null,
     val finalOutputFormat: FileFormat? = null,
-    val finalPdfLocked: Boolean = false
+    val finalPdfLocked: Boolean = false,
+    val errorCode: PipelineValidationError? = null,
+    val warningCode: PipelineValidationWarning? = null
 )
 
 /**
@@ -542,17 +561,30 @@ object PipelineValidator {
         initialFormat: FileFormat = pipeline.inputDomain.representativeFormat()
     ): PipelineValidationResult {
         if (pipeline.steps.size < ConversionPipeline.MIN_STEPS) {
-            return PipelineValidationResult(false, "流程至少需要 ${ConversionPipeline.MIN_STEPS} 个步骤")
+            return PipelineValidationResult(
+                isValid = false,
+                errorReason = "流程至少需要 ${ConversionPipeline.MIN_STEPS} 个步骤",
+                errorCode = PipelineValidationError.TooFewSteps(ConversionPipeline.MIN_STEPS)
+            )
         }
         if (pipeline.steps.size > ConversionPipeline.MAX_STEPS) {
-            return PipelineValidationResult(false, "流程最多支持 ${ConversionPipeline.MAX_STEPS} 个步骤")
+            return PipelineValidationResult(
+                isValid = false,
+                errorReason = "流程最多支持 ${ConversionPipeline.MAX_STEPS} 个步骤",
+                errorCode = PipelineValidationError.TooManySteps(ConversionPipeline.MAX_STEPS)
+            )
         }
         if (!pipeline.inputDomain.accepts(initialFormat)) {
-            return PipelineValidationResult(false, "输入格式 ${initialFormat.label} 不匹配该流程的输入类型")
+            return PipelineValidationResult(
+                isValid = false,
+                errorReason = "输入格式 ${initialFormat.label} 不匹配该流程的输入类型",
+                errorCode = PipelineValidationError.InputDomainMismatch(initialFormat.label)
+            )
         }
         var currentFormat = initialFormat
         var pdfLocked = false
         var warning: String? = null
+        var warningCode: PipelineValidationWarning? = null
 
         pipeline.steps.forEachIndexed { idx, step ->
             if (!step.kind.acceptsInput(currentFormat, pdfLocked)) {
@@ -561,13 +593,26 @@ object PipelineValidator {
                 } else {
                     "第 ${idx + 1} 步无法接受上一步产物格式 ${currentFormat.label}"
                 }
-                return PipelineValidationResult(false, reason)
+                val code = if (pdfLocked) {
+                    PipelineValidationError.StepAfterPdfProtect(idx + 1)
+                } else {
+                    PipelineValidationError.StepInputIncompatible(idx + 1, currentFormat.label)
+                }
+                return PipelineValidationResult(isValid = false, errorReason = reason, errorCode = code)
             }
             if (step.kind == PipelineStepKind.PACK_ARCHIVE && idx != pipeline.steps.lastIndex) {
-                return PipelineValidationResult(false, "打包归档仅可作为流程的最后一步")
+                return PipelineValidationResult(
+                    isValid = false,
+                    errorReason = "打包归档仅可作为流程的最后一步",
+                    errorCode = PipelineValidationError.ArchiveMustBeLast
+                )
             }
             if (idx > 0 && pipeline.steps[idx - 1].kind == step.kind) {
-                return PipelineValidationResult(false, "请勿连续重复添加相同步骤")
+                return PipelineValidationResult(
+                    isValid = false,
+                    errorReason = "请勿连续重复添加相同步骤",
+                    errorCode = PipelineValidationError.DuplicateAdjacentStep
+                )
             }
             if (warning == null && idx > 0) {
                 val prev = pipeline.steps[idx - 1]
@@ -578,14 +623,17 @@ object PipelineValidator {
                         PipelineStepKind.IMAGE_TRANSFORM
                     ) -> {
                         warning = "提示：按 KB 压图后再做图像重编码可能超出 ${prev.targetSizeKb} KB 限额，建议先处理再压图"
+                        warningCode = PipelineValidationWarning.CompressBeforeReencode(prev.targetSizeKb)
                     }
                     prev.kind == PipelineStepKind.SCRUB_METADATA && step.kind != PipelineStepKind.PACK_ARCHIVE -> {
                         warning = "提示：元数据清零后继续编码可能重新写入软件标签，建议放在打包前最后一步"
+                        warningCode = PipelineValidationWarning.ScrubBeforeReencode
                     }
                     prev.kind == PipelineStepKind.DOC_SCAN_ENHANCE &&
                         prev.resolvedOutputFormat(FileFormat.PNG) == FileFormat.PDF &&
                         step.kind == PipelineStepKind.OFFLINE_OCR -> {
                         warning = "提示：扫描增强选择输出 PNG 再接 OCR，可避免二次有损压缩"
+                        warningCode = PipelineValidationWarning.ScanPdfBeforeOcr
                     }
                 }
             }
@@ -593,8 +641,9 @@ object PipelineValidator {
             val allowed = step.kind.allowedTargetFormats(currentFormat)
             if (outFmt !in allowed) {
                 return PipelineValidationResult(
-                    false,
-                    "第 ${idx + 1} 步目标格式 ${outFmt.label} 不在合法输出范围内"
+                    isValid = false,
+                    errorReason = "第 ${idx + 1} 步目标格式 ${outFmt.label} 不在合法输出范围内",
+                    errorCode = PipelineValidationError.InvalidTargetFormat(idx + 1, outFmt.label)
                 )
             }
             if (step.kind == PipelineStepKind.PDF_PROTECT) {
@@ -606,7 +655,8 @@ object PipelineValidator {
             isValid = true,
             warningReason = warning,
             finalOutputFormat = currentFormat,
-            finalPdfLocked = pdfLocked
+            finalPdfLocked = pdfLocked,
+            warningCode = warningCode
         )
     }
 

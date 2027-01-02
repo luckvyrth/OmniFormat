@@ -193,7 +193,6 @@ fun FloatingLiquidGlassTopBar(
                     refraction = 0.dp,
                     magnification = 1.0f,
                     blurOverride = 14.dp,
-                    dispersionScale = 0f,
                     modifier = Modifier.matchParentSize()
                 )
             }
@@ -450,6 +449,7 @@ fun FloatingGlassNavBar(
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val latestIsRtl by rememberUpdatedState(isRtl)
 
+    val navMinHeight = if (compactHeight) 58.dp else 60.dp
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -467,7 +467,7 @@ fun FloatingGlassNavBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 324.dp)
-                .then(if (compactHeight) Modifier.heightIn(min = 58.dp) else Modifier.heightIn(min = 60.dp))
+                .heightIn(min = navMinHeight)
                 .shadow(
                     elevation = if (isDark) 14.dp else 10.dp,
                     shape = CircleShape,
@@ -497,7 +497,6 @@ fun FloatingGlassNavBar(
                     refraction = 3.dp,
                     magnification = 1.0f,
                     blurOverride = 16.dp,
-                    dispersionScale = 0f,
                     originProvider = { pillRootOrigin.value },
                     modifier = Modifier.matchParentSize()
                 )
@@ -505,7 +504,8 @@ fun FloatingGlassNavBar(
 
             BoxWithConstraints(
                 modifier = Modifier
-                    .matchParentSize()
+                    .fillMaxWidth()
+                    .heightIn(min = navMinHeight)
                     .background(shellBrush)
                     .border(shellBorderWidth, shellBorderBrush, CircleShape)
                     .padding(5.dp)
@@ -667,7 +667,8 @@ fun FloatingGlassNavBar(
                                 ) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelectTab(tab)
-                                },
+                                }
+                                .padding(vertical = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {

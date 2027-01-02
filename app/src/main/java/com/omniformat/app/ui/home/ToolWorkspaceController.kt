@@ -240,10 +240,23 @@ internal class ToolWorkspaceController(
 
     // ---- Open / close / recipes ----
 
+    private fun cancelActiveWorkspaceProbesAndClearCaches(evictThumbPaths: List<String> = emptyList()) {
+        archiveProbeJob?.cancel()
+        archivePreviewJob?.cancel()
+        metadataInspectJob?.cancel()
+        barcodeDecodeJob?.cancel()
+        if (evictThumbPaths.isNotEmpty()) {
+            WorkspaceThumbnailCache.evict(evictThumbPaths)
+        }
+        RouteBPreviewCache.clear()
+        RouteCPreviewCache.clear()
+    }
+
     private fun notifyOcrUnavailable() {
         uiState.update {
-            it.copy(
-                bannerEvent = newBanner(
+            BannerQueue.enqueue(
+                it,
+                newBanner(
                     ConversionErrorFormatter.format(
                         ConversionError.FeatureUnavailableInFoss("OCR"),
                         uiState.value.appearance.appLanguage
@@ -262,12 +275,12 @@ internal class ToolWorkspaceController(
         }
         workspaceSessionId.incrementAndGet()
         activeToolImportCount.set(0)
-        barcodeDecodeJob?.cancel()
         val updated = userPreferencesRepository.recordRecentTool(toolId)
         val spec = toolId.spec()
         val prev = uiState.value.workspace
         val oldToolPaths = prev.toolStagedFiles.mapNotNull { it.cachedPath } +
             listOfNotNull(prev.toolPdfSignImagePath.takeIf { it.isNotBlank() })
+        cancelActiveWorkspaceProbesAndClearCaches(oldToolPaths)
         val oldPipelinePaths = uiState.value.pipeline.pipelineStagedFiles.mapNotNull { it.cachedPath }
         val targets = spec.resolveTargets(emptyList())
         val defaultTarget = spec.defaultTarget?.takeIf { t -> t in targets } ?: targets.firstOrNull()
@@ -308,12 +321,12 @@ internal class ToolWorkspaceController(
         }
         workspaceSessionId.incrementAndGet()
         activeToolImportCount.set(0)
-        barcodeDecodeJob?.cancel()
         val updatedRecent = userPreferencesRepository.recordRecentTool(recipe.toolId)
         val spec = recipe.toolId.spec()
         val prev = uiState.value.workspace
         val oldToolPaths = prev.toolStagedFiles.mapNotNull { it.cachedPath } +
             listOfNotNull(prev.toolPdfSignImagePath.takeIf { it.isNotBlank() })
+        cancelActiveWorkspaceProbesAndClearCaches(oldToolPaths)
         val oldPipelinePaths = uiState.value.pipeline.pipelineStagedFiles.mapNotNull { it.cachedPath }
         val targets = spec.resolveTargets(
             stagedFiles = emptyList(),
@@ -421,8 +434,9 @@ internal class ToolWorkspaceController(
         scope.launch {
             recipeRepository.saveCustomRecipe(recipe)
             uiState.update {
-                it.copy(
-                    bannerEvent = newBanner(
+                BannerQueue.enqueue(
+                    it,
+                    newBanner(
                         strings().track2.recipesSavedBanner(cleanName),
                         BannerSeverity.SUCCESS,
                         null
@@ -441,7 +455,7 @@ internal class ToolWorkspaceController(
                 OmniShortcutManager.disableRecipeShortcut(appContext, recipeId, deletedMsg)
             }
             uiState.update {
-                it.copy(bannerEvent = newBanner(deletedMsg, BannerSeverity.INFO, null))
+                BannerQueue.enqueue(it, newBanner(deletedMsg, BannerSeverity.INFO, null))
             }
         }
     }
@@ -449,17 +463,10 @@ internal class ToolWorkspaceController(
     fun closeToolWorkspace() {
         workspaceSessionId.incrementAndGet()
         activeToolImportCount.set(0)
-        barcodeDecodeJob?.cancel()
         val ws = uiState.value.workspace
         val dropped = ws.toolStagedFiles.mapNotNull { it.cachedPath } +
             listOfNotNull(ws.toolPdfSignImagePath.takeIf { it.isNotBlank() })
-        WorkspaceThumbnailCache.evict(dropped)
-        RouteBPreviewCache.clear()
-        RouteCPreviewCache.clear()
-        archiveProbeJob?.cancel()
-        archivePreviewJob?.cancel()
-        metadataInspectJob?.cancel()
-        barcodeDecodeJob?.cancel()
+        cancelActiveWorkspaceProbesAndClearCaches(dropped)
         updateAndSyncSavedState { current ->
             current.copy(
                 secondaryRoutes = current.secondaryRoutes.filterNot { it is OmniRoute.ToolWorkspace },
@@ -544,15 +551,27 @@ internal class ToolWorkspaceController(
         if (accepted.isEmpty()) {
             deleteUnreferencedStaged(rejected.mapNotNull { it.cachedPath })
             val s = strings()
-            val names = (result.unsupportedNames + rejected.map { it.displayName })
-                .ifEmpty { listOf(s.emptyFolderLabel) }
-                .joinToString(", ")
+            val bannerText = when {
+                result.storageIssue != null -> s.v150.storageInsufficientShort(
+                    uriCacheRepository.formatBytesPublic(result.storageIssue.availableBytes)
+                )
+                result.folderTreeError == com.omniformat.app.data.io.FolderTreeError.INVALID_TREE_URI ->
+                    s.v150.uriInvalidTreeNotice
+                result.folderTreeError == com.omniformat.app.data.io.FolderTreeError.FORBIDDEN_SYSTEM_TREE ->
+                    s.v150.uriForbiddenTreeNotice
+                else -> {
+                    val names = (result.unsupportedNames + rejected.map { it.displayName })
+                        .ifEmpty { listOf(s.emptyFolderLabel) }
+                        .joinToString(", ")
+                    s.bannerUnsupported(names)
+                }
+            }
             val cacheText = uriCacheRepository.getCacheSizeText()
             if (workspaceSessionId.get() != sessionId) return
             uiState.update {
-                it.copy(
-                    appearance = it.appearance.copy(cacheSizeText = cacheText),
-                    bannerEvent = newBanner(s.bannerUnsupported(names), BannerSeverity.ERROR, null)
+                BannerQueue.enqueue(
+                    it.copy(appearance = it.appearance.copy(cacheSizeText = cacheText)),
+                    newBanner(bannerText, BannerSeverity.ERROR, null)
                 )
             }
             return
@@ -589,7 +608,7 @@ internal class ToolWorkspaceController(
             if (totalRejected > 0) {
                 updateWorkspace { it.copy() }
                 uiState.update { st ->
-                    st.copy(bannerEvent = newBanner(strings().bannerSkipped(totalRejected), BannerSeverity.ERROR, null))
+                    BannerQueue.enqueue(st, newBanner(strings().bannerSkipped(totalRejected), BannerSeverity.ERROR, null))
                 }
             }
             return
@@ -661,9 +680,9 @@ internal class ToolWorkspaceController(
             )
             if (newTargets.isEmpty()) {
                 rejectedIncompatible = true
-                return@updateAndSyncSavedState state.copy(
-                    appearance = state.appearance.copy(cacheSizeText = cacheText),
-                    bannerEvent = newBanner(strings().bannerIncompatibleBatch, BannerSeverity.ERROR, null)
+                return@updateAndSyncSavedState BannerQueue.enqueue(
+                    state.copy(appearance = state.appearance.copy(cacheSizeText = cacheText)),
+                    newBanner(strings().bannerIncompatibleBatch, BannerSeverity.ERROR, null)
                 )
             }
             val resolvedSelected = when {
@@ -696,10 +715,10 @@ internal class ToolWorkspaceController(
             val nextDur = probedDurationMs?.takeIf { it > 0L } ?: ws.toolMediaDurationMs
             val nextEnd = if (probedDurationMs != null && probedDurationMs > 0L) probedDurationMs else ws.toolMediaTrimEndMs
             val nextStart = if (probedDurationMs != null && probedDurationMs > 0L) 0L else ws.toolMediaTrimStartMs
-            state.copy(
-                appearance = state.appearance.copy(cacheSizeText = cacheText),
-                bannerEvent = skippedNotice?.let { newBanner(it, BannerSeverity.INFO, null) } ?: state.bannerEvent,
-                workspace = ws.copy(
+            BannerQueue.enqueue(
+                state.copy(
+                    appearance = state.appearance.copy(cacheSizeText = cacheText),
+                    workspace = ws.copy(
                     toolStagedFiles = combined,
                     toolAvailableTargets = newTargets,
                     toolSelectedTarget = resolvedSelected,
@@ -730,7 +749,9 @@ internal class ToolWorkspaceController(
                     toolBarcodeDecodeMode = if (spec.isQrBarcodeWorkspace) true else ws.toolBarcodeDecodeMode,
                     toolBarcodeDecodedText = if (spec.isQrBarcodeWorkspace) null else ws.toolBarcodeDecodedText,
                     toolBarcodeDecodedFormat = if (spec.isQrBarcodeWorkspace) null else ws.toolBarcodeDecodedFormat
-                )
+                    )
+                ),
+                skippedNotice?.let { newBanner(it, BannerSeverity.INFO, null) }
             )
         }
 
@@ -1368,8 +1389,9 @@ internal class ToolWorkspaceController(
                 val rawPath = item?.cachedPath
                 if (rawPath == null) {
                     uiState.update {
-                        it.copy(
-                            bannerEvent = newBanner(
+                        BannerQueue.enqueue(
+                            it,
+                            newBanner(
                                 strings().routeB.signCutoutFailedBanner,
                                 BannerSeverity.ERROR,
                                 null
@@ -1409,8 +1431,9 @@ internal class ToolWorkspaceController(
                     setToolPdfSignImagePath(tempSigPath)
                 } else {
                     uiState.update {
-                        it.copy(
-                            bannerEvent = newBanner(
+                        BannerQueue.enqueue(
+                            it,
+                            newBanner(
                                 strings().routeB.signCutoutFailedBanner,
                                 BannerSeverity.ERROR,
                                 null
@@ -1653,9 +1676,7 @@ internal class ToolWorkspaceController(
             val sigPath = ws.toolPdfSignImagePath
             if (sigPath.isBlank()) {
                 uiState.update {
-                    it.copy(
-                        bannerEvent = newBanner(strings().routeB.signMissingBanner, BannerSeverity.ERROR, null)
-                    )
+                    BannerQueue.enqueue(it, newBanner(strings().routeB.signMissingBanner, BannerSeverity.ERROR, null))
                 }
                 return
             }
@@ -1665,9 +1686,7 @@ internal class ToolWorkspaceController(
                 if (workspaceSessionId.get() != sessionId) return@launch
                 if (!exists) {
                     uiState.update {
-                        it.copy(
-                            bannerEvent = newBanner(strings().routeB.signMissingBanner, BannerSeverity.ERROR, null)
-                        )
+                        BannerQueue.enqueue(it, newBanner(strings().routeB.signMissingBanner, BannerSeverity.ERROR, null))
                     }
                     return@launch
                 }
@@ -1677,9 +1696,7 @@ internal class ToolWorkspaceController(
         }
         if (spec.isPrivacyRedactWorkspace && ws.toolRedactionOps.isEmpty()) {
             uiState.update {
-                it.copy(
-                    bannerEvent = newBanner(strings().routeC.redactMissingBanner, BannerSeverity.ERROR, null)
-                )
+                BannerQueue.enqueue(it, newBanner(strings().routeC.redactMissingBanner, BannerSeverity.ERROR, null))
             }
             return
         }
@@ -1689,8 +1706,9 @@ internal class ToolWorkspaceController(
             ws.toolArchiveSelectedPaths.isEmpty()
         ) {
             uiState.update {
-                it.copy(
-                    bannerEvent = newBanner(
+                BannerQueue.enqueue(
+                    it,
+                    newBanner(
                         strings().routeC.archiveBrowserEmptySelectionBanner,
                         BannerSeverity.ERROR,
                         null
@@ -1733,15 +1751,18 @@ internal class ToolWorkspaceController(
         if (fromToolWorkspace) {
             workspaceSessionId.incrementAndGet()
             activeToolImportCount.set(0)
+            cancelActiveWorkspaceProbesAndClearCaches()
         }
 
         updateAndSyncSavedState { current ->
             if (fromToolWorkspace) {
-                current.copy(
-                    selectedTab = OmniTab.HOME,
-                    secondaryRoutes = current.secondaryRoutes.filterNot { it is OmniRoute.ToolWorkspace },
-                    workspace = resetWorkspaceState(current),
-                    bannerEvent = newBanner(strings().toolWsEnqueuedBanner, BannerSeverity.INFO, null)
+                BannerQueue.enqueue(
+                    current.copy(
+                        selectedTab = OmniTab.HOME,
+                        secondaryRoutes = current.secondaryRoutes.filterNot { it is OmniRoute.ToolWorkspace },
+                        workspace = resetWorkspaceState(current)
+                    ),
+                    newBanner(strings().toolWsEnqueuedBanner, BannerSeverity.INFO, null)
                 )
             } else {
                 current.copy(

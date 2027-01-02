@@ -64,6 +64,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -337,7 +338,10 @@ internal fun SettingsAppearanceCardContent(
                                         Box(
                                             modifier = Modifier
                                                 .omniMinTouchTarget()
-                                                .semantics { this.contentDescription = slot.label }
+                                                .semantics {
+                                                    this.contentDescription = slot.label
+                                                    this.selected = selected
+                                                }
                                                 .clickable(
                                                     interactionSource = swatchInteraction,
                                                     indication = null,
@@ -417,7 +421,10 @@ internal fun SettingsAppearanceCardContent(
                                         Box(
                                             modifier = Modifier
                                                 .omniMinTouchTarget()
-                                                .semantics { this.contentDescription = strings.settingsCustomColor }
+                                                .semantics {
+                                                    this.contentDescription = strings.settingsCustomColor
+                                                    this.selected = customSelected
+                                                }
                                                 .combinedClickable(
                                                     interactionSource = customInteraction,
                                                     indication = null,
@@ -1077,7 +1084,10 @@ internal fun DuotoneDiagonalSwatch(
     Box(
         modifier = Modifier
             .omniMinTouchTarget()
-            .semantics { this.contentDescription = contentDescription }
+            .semantics {
+                this.contentDescription = contentDescription
+                this.selected = selected
+            }
             .clickable(
                 interactionSource = interaction,
                 indication = null,

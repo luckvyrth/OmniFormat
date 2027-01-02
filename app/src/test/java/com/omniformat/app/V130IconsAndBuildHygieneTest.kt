@@ -84,16 +84,19 @@ class V130IconsAndBuildHygieneTest {
     }
 
     @Test
-    fun manifest_removesDatatransportComponentsAndSplitsFlavorPermissions() {
+    fun manifest_removesDatatransportComponentsAndDeclaresIsolatedUpdatePermissions() {
         val mainManifest = resolveProjectFile("src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
-        assertFalse(
-            "src/main/AndroidManifest.xml must not declare INTERNET permission",
-            Regex("""<uses-permission\b[^>]*android\.permission\.INTERNET[^>]*>""").containsMatchIn(mainManifest)
-        )
-        assertFalse(
-            "src/main/AndroidManifest.xml must not declare REQUEST_INSTALL_PACKAGES permission",
-            Regex("""<uses-permission\b[^>]*android\.permission\.REQUEST_INSTALL_PACKAGES[^>]*>""").containsMatchIn(mainManifest)
-        )
+        for (perm in listOf("android.permission.INTERNET", "android.permission.REQUEST_INSTALL_PACKAGES")) {
+            val matches = Regex("""<uses-permission\b[^>]*${Regex.escape(perm)}[^>]*>""")
+                .findAll(mainManifest)
+                .map { it.value }
+                .toList()
+            assertEquals("src/main/AndroidManifest.xml must declare exactly one $perm", 1, matches.size)
+            assertFalse(
+                "src/main/AndroidManifest.xml must not strip $perm",
+                matches.single().contains("""tools:node="remove"""")
+            )
+        }
 
         val expectedRemovals = listOf(
             "service" to "com.google.android.datatransport.runtime.backends.TransportBackendDiscovery",
@@ -113,28 +116,6 @@ class V130IconsAndBuildHygieneTest {
             "ACCESS_NETWORK_STATE must not be stripped from AndroidManifest.xml",
             Regex("""<uses-permission[^>]*ACCESS_NETWORK_STATE[^>]*tools:node="remove"""").containsMatchIn(mainManifest)
         )
-
-        val fullManifest = resolveProjectFile("src/full/AndroidManifest.xml").readText(Charsets.UTF_8)
-        for (perm in listOf("android.permission.INTERNET", "android.permission.REQUEST_INSTALL_PACKAGES")) {
-            val matches = Regex("""<uses-permission\b[^>]*${Regex.escape(perm)}[^>]*>""")
-                .findAll(fullManifest)
-                .map { it.value }
-                .toList()
-            assertEquals("src/full/AndroidManifest.xml must declare exactly one $perm", 1, matches.size)
-            assertFalse(
-                "src/full/AndroidManifest.xml must not strip $perm",
-                matches.single().contains("""tools:node="remove"""")
-            )
-        }
-
-        val fossManifest = resolveProjectFile("src/foss/AndroidManifest.xml").readText(Charsets.UTF_8)
-        for (perm in listOf("android.permission.INTERNET", "android.permission.REQUEST_INSTALL_PACKAGES")) {
-            val regex = Regex("""<uses-permission\b[^>]*${Regex.escape(perm)}[^>]*tools:node="remove"[^>]*>""")
-            assertTrue(
-                "src/foss/AndroidManifest.xml must explicitly remove $perm with tools:node=\"remove\"",
-                regex.containsMatchIn(fossManifest)
-            )
-        }
     }
 
     @Test

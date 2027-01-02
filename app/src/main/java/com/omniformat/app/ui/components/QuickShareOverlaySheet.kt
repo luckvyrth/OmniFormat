@@ -235,14 +235,17 @@ fun QuickShareOverlaySheet(
             // Header: Title + "Full options >" link
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = strings.v110.quickShareTitle,
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 Row(
                     modifier = Modifier
@@ -259,7 +262,9 @@ fun QuickShareOverlaySheet(
                         text = strings.v110.quickShareMoreOptions,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
-                        color = accentInk
+                        color = accentInk,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Icon(
                         imageVector = OmniBrandIcons.ActionChevronRight,

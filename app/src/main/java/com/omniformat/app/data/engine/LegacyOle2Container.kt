@@ -38,7 +38,11 @@ internal class Ole2CompoundFile private constructor(
         if (entry.startSector < 0 || entry.streamSize <= 0L) return ByteArray(0)
         if (entry.streamSize < miniStreamCutoff && miniContainer.isNotEmpty()) {
             val chain = collectChainSectorIds(miniFat, entry.startSector)
-            val targetLen = min(entry.streamSize, chain.size.toLong() * miniSectorSize).toInt().coerceAtLeast(0)
+            val targetLen = minOf(
+                entry.streamSize.coerceAtLeast(0L),
+                chain.size.toLong() * miniSectorSize.toLong(),
+                miniContainer.size.toLong()
+            ).coerceAtLeast(0L).toInt()
             val out = ByteArray(targetLen)
             var written = 0
             for (miniId in chain) {
@@ -268,7 +272,11 @@ internal class Ole2CompoundFile private constructor(
         ): ByteArray {
             val chain = collectChainSectorIds(fat, startSector)
             if (chain.isEmpty()) return ByteArray(0)
-            val maxWanted = min(limitBytes, chain.size.toLong() * sectorSize).toInt().coerceAtLeast(0)
+            val maxWanted = minOf(
+                limitBytes.coerceAtLeast(0L),
+                chain.size.toLong() * sectorSize.toLong(),
+                fileBytes.size.toLong()
+            ).coerceAtLeast(0L).toInt()
             val out = ByteArray(maxWanted)
             var written = 0
             for (sectId in chain) {

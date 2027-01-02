@@ -317,19 +317,32 @@ internal class DocxDocumentEngine(
                 return refs
             }
 
+            var totalImageBytes = 0L
+
             fun emitImageRef(ref: ParsedDocxImageRef, defaultAlign: Int, pageBreak: Boolean): Boolean {
+                val remainingBudget = OfficeOoxmlSupport.MAX_DOCX_TOTAL_IMAGE_BYTES - totalImageBytes
+                if (remainingBudget <= 0L) return false
                 val zipPath = relMap[ref.relId] ?: return false
                 val imgEntry = zip.getEntry(zipPath) ?: return false
+                val entryCap = min(OfficeOoxmlSupport.MAX_DOCX_IMAGE_BYTES, remainingBudget)
                 val bytes = try {
                     zip.getInputStream(imgEntry).use {
-                        BoundedStreamReader.readBoundedBytes(it, OfficeOoxmlSupport.MAX_DOCX_IMAGE_BYTES, "DOCX 图片 $zipPath")
+                        BoundedStreamReader.readBoundedBytes(it, entryCap, "DOCX 图片 $zipPath")
                     }
                 } catch (e: ConversionException) {
+                    if (e.error is ConversionError.FileSizeLimitExceeded &&
+                        remainingBudget < OfficeOoxmlSupport.MAX_DOCX_IMAGE_BYTES
+                    ) {
+                        return false
+                    }
                     throw e
                 } catch (_: Exception) {
                     return false
                 }
-                if (bytes.isEmpty()) return false
+                if (bytes.isEmpty() || totalImageBytes + bytes.size.toLong() > OfficeOoxmlSupport.MAX_DOCX_TOTAL_IMAGE_BYTES) {
+                    return false
+                }
+                totalImageBytes += bytes.size.toLong()
                 val ext = zipPath.substringAfterLast('.', "png").lowercase()
                 val mime = OfficeOoxmlSupport.extToImageMime(ext)
                 blocks += DocxBlock(

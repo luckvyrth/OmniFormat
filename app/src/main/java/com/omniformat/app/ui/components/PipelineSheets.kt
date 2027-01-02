@@ -49,6 +49,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +90,7 @@ import com.omniformat.app.ui.theme.LocalOmniColors
 import com.omniformat.app.ui.theme.LocalOmniStrings
 import com.omniformat.app.ui.theme.OmniStrings
 import com.omniformat.app.ui.theme.domainAccentFor
+import org.json.JSONObject
 import java.util.UUID
 
 /**
@@ -616,10 +618,13 @@ fun PipelineRunnerScreen(
 @Composable
 fun PipelineEditorScreen(
     initialPipeline: ConversionPipeline? = null,
+    routeEditingPipelineId: String? = null,
     isForking: Boolean = false,
+    pipelinesLoaded: Boolean = true,
     onSavePipeline: (ConversionPipeline) -> Unit,
     topContentPadding: Dp = 8.dp,
     onHeaderStateChanged: (canSave: Boolean, onSave: () -> Unit) -> Unit = { _, _ -> },
+    onDirtyStateChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val omniColors = LocalOmniColors.current
@@ -632,11 +637,13 @@ fun PipelineEditorScreen(
         squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.62f, minDp = 10f, maxDp = 18f))
     }
 
-    val editingId = remember(initialPipeline, isForking) {
-        if (initialPipeline != null && !initialPipeline.isBuiltIn && !isForking) {
-            initialPipeline.id
-        } else {
-            "custom_pipe_${UUID.randomUUID().toString().take(8)}"
+    val editingId = rememberSaveable(routeEditingPipelineId ?: initialPipeline?.id, isForking) {
+        when {
+            !isForking && !routeEditingPipelineId.isNullOrBlank() && !routeEditingPipelineId.startsWith("builtin_") ->
+                routeEditingPipelineId
+            initialPipeline != null && !initialPipeline.isBuiltIn && !isForking ->
+                initialPipeline.id
+            else -> "custom_pipe_${UUID.randomUUID().toString().take(8)}"
         }
     }
     val initialName = remember(initialPipeline, isForking, strings) {
@@ -648,11 +655,37 @@ fun PipelineEditorScreen(
         }.take(32)
     }
 
-    var nameDraft by remember(editingId) { mutableStateOf(initialName) }
-    var domain by remember(editingId) { mutableStateOf(initialPipeline?.inputDomain ?: PipelineInputDomain.IMAGE) }
-    var steps by remember(editingId) { mutableStateOf(initialPipeline?.steps ?: emptyList()) }
-    var showAddStepSheet by remember { mutableStateOf(false) }
-    var editingStepIdx by remember { mutableIntStateOf(-1) }
+    var nameDraft by rememberSaveable(editingId) { mutableStateOf(initialName) }
+    var domainName by rememberSaveable(editingId) {
+        mutableStateOf((initialPipeline?.inputDomain ?: PipelineInputDomain.IMAGE).name)
+    }
+    val domain = remember(domainName) {
+        runCatching { PipelineInputDomain.valueOf(domainName) }.getOrDefault(PipelineInputDomain.IMAGE)
+    }
+    var stepsJson by rememberSaveable(editingId) {
+        val draft = ConversionPipeline(
+            id = editingId,
+            name = "draft",
+            inputDomain = initialPipeline?.inputDomain ?: PipelineInputDomain.IMAGE,
+            steps = initialPipeline?.steps ?: emptyList()
+        )
+        mutableStateOf(ConversionPipeline.toJson(draft).toString())
+    }
+    val steps = remember(stepsJson) {
+        runCatching { ConversionPipeline.fromJson(JSONObject(stepsJson))?.steps }.getOrNull() ?: emptyList()
+    }
+    val updateSteps: (PipelineInputDomain, List<PipelineStep>) -> Unit = { targetDomain, nextSteps ->
+        stepsJson = ConversionPipeline.toJson(
+            ConversionPipeline(
+                id = editingId,
+                name = "draft",
+                inputDomain = targetDomain,
+                steps = nextSteps
+            )
+        ).toString()
+    }
+    var showAddStepSheet by rememberSaveable(editingId) { mutableStateOf(false) }
+    var editingStepIdx by rememberSaveable(editingId) { mutableIntStateOf(-1) }
 
     val candidate = remember(editingId, nameDraft, domain, steps) {
         ConversionPipeline(
@@ -684,11 +717,15 @@ fun PipelineEditorScreen(
             )
         }
     }
-    val canSave = nameDraft.trim().isNotEmpty() && validation.isValid
+    val canSave = pipelinesLoaded && nameDraft.trim().isNotEmpty() && validation.isValid
+    val isDirty = nameDraft != initialName ||
+        domain != (initialPipeline?.inputDomain ?: PipelineInputDomain.IMAGE) ||
+        steps != (initialPipeline?.steps ?: emptyList<PipelineStep>())
     val latestCandidate by rememberUpdatedState(candidate)
     val latestCanSave by rememberUpdatedState(canSave)
     val latestOnSave by rememberUpdatedState(onSavePipeline)
     val latestHeaderCallback by rememberUpdatedState(onHeaderStateChanged)
+    val latestDirtyCallback by rememberUpdatedState(onDirtyStateChanged)
     val stableSaveAction = remember {
         {
             if (latestCanSave) {
@@ -698,6 +735,9 @@ fun PipelineEditorScreen(
     }
     LaunchedEffect(canSave) {
         latestHeaderCallback(canSave, stableSaveAction)
+    }
+    LaunchedEffect(isDirty) {
+        latestDirtyCallback(isDirty)
     }
     SideEffect {
         latestHeaderCallback(canSave, stableSaveAction)
@@ -762,8 +802,8 @@ fun PipelineEditorScreen(
                                         selected = dom == domain,
                                         onClick = {
                                             if (dom != domain) {
-                                                domain = dom
-                                                steps = emptyList()
+                                                domainName = dom.name
+                                                updateSteps(dom, emptyList())
                                                 editingStepIdx = -1
                                             }
                                         },
@@ -906,7 +946,7 @@ fun PipelineEditorScreen(
                                                             val tmp = mutable[idx - 1]
                                                             mutable[idx - 1] = mutable[idx]
                                                             mutable[idx] = tmp
-                                                            steps = mutable
+                                                            updateSteps(domain, mutable)
                                                         },
                                                     contentAlignment = Alignment.Center
                                                 ) {
@@ -929,7 +969,7 @@ fun PipelineEditorScreen(
                                                             val tmp = mutable[idx + 1]
                                                             mutable[idx + 1] = mutable[idx]
                                                             mutable[idx] = tmp
-                                                            steps = mutable
+                                                            updateSteps(domain, mutable)
                                                         },
                                                     contentAlignment = Alignment.Center
                                                 ) {
@@ -947,7 +987,7 @@ fun PipelineEditorScreen(
                                                     .clip(CircleShape)
                                                     .clickable(role = Role.Button) {
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        steps = steps.toMutableList().apply { removeAt(idx) }
+                                                        updateSteps(domain, steps.toMutableList().apply { removeAt(idx) })
                                                         if (editingStepIdx == idx) editingStepIdx = -1
                                                     },
                                                 contentAlignment = Alignment.Center
@@ -966,9 +1006,11 @@ fun PipelineEditorScreen(
                         }
 
                         // Pure calm inline feedback (NO auto-swap button per user preference)
-                        if (validation.warningReason != null) {
+                        val warningText = validation.warningCode?.let(strings::formatPipelineValidationWarning)
+                            ?: validation.warningReason
+                        if (warningText != null) {
                             Text(
-                                text = validation.warningReason,
+                                text = warningText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier
@@ -978,9 +1020,11 @@ fun PipelineEditorScreen(
                                     .padding(horizontal = 12.dp, vertical = 9.dp)
                             )
                         }
-                        if (steps.isNotEmpty() && !validation.isValid && validation.errorReason != null) {
+                        val errorText = validation.errorCode?.let(strings::formatPipelineValidationError)
+                            ?: validation.errorReason
+                        if (steps.isNotEmpty() && !validation.isValid && errorText != null) {
                             Text(
-                                text = validation.errorReason,
+                                text = errorText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = omniColors.dangerInk,
                                 modifier = Modifier
@@ -1033,9 +1077,12 @@ fun PipelineEditorScreen(
             allowedKinds = nextAllowed,
             currentInputFormat = tailState.first,
             onSelectKind = { kind ->
-                steps = steps + PipelineStep(
-                    kind = kind,
-                    targetFormat = kind.defaultTargetFormat(tailState.first)
+                updateSteps(
+                    domain,
+                    steps + PipelineStep(
+                        kind = kind,
+                        targetFormat = kind.defaultTargetFormat(tailState.first)
+                    )
                 )
                 showAddStepSheet = false
             },
@@ -1055,7 +1102,7 @@ fun PipelineEditorScreen(
             step = steps[activeEditIdx],
             inputFormat = inFmtForEdit,
             onUpdateStep = { updated ->
-                steps = steps.toMutableList().also { it[activeEditIdx] = updated }
+                updateSteps(domain, steps.toMutableList().also { it[activeEditIdx] = updated })
             },
             onDismiss = { editingStepIdx = -1 }
         )

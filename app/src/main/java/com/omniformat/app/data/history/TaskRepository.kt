@@ -39,10 +39,11 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import android.util.Log
-import java.io.IOException
 import androidx.core.util.AtomicFile
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -68,15 +69,23 @@ class TaskRepository @Inject constructor(
 
     init {
         scope.launch {
-            val (diskTasks, hadLegacyPlaintext) = readFromDisk()
-            _tasks.value = diskTasks
-            if (hadLegacyPlaintext) {
-                writeLock.withLock {
-                    writeToDisk(_tasks.value)
+            try {
+                val (diskTasks, hadLegacyPlaintext) = readFromDisk()
+                _tasks.value = diskTasks
+                if (hadLegacyPlaintext) {
+                    writeLock.withLock {
+                        writeToDisk(_tasks.value)
+                    }
                 }
+                sweepOrphanedBeforePreviews(diskTasks)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (t: Throwable) {
+                if (t is Error) throw t
+                Log.w("TaskRepository", "Failed to initialize conversion history (${t.javaClass.simpleName})")
+            } finally {
+                loaded.complete(Unit)
             }
-            sweepOrphanedBeforePreviews(diskTasks)
-            loaded.complete(Unit)
         }
     }
 
@@ -161,7 +170,8 @@ class TaskRepository @Inject constructor(
         _tasks.update { list ->
             list.map {
                 if (it.id == id && it.status.isActive) {
-                    it.copy(progress = progress, statusDetail = statusDetail ?: it.statusDetail)
+                    val safeProgress = if (progress.isFinite()) progress.coerceIn(0f, 1f) else it.progress
+                    it.copy(progress = safeProgress, statusDetail = statusDetail ?: it.statusDetail)
                 } else {
                     it
                 }
@@ -273,42 +283,59 @@ class TaskRepository @Inject constructor(
         awaitLoaded()
         withContext(Dispatchers.IO) {
             writeLock.withLock {
-                var removedPaths: List<String> = emptyList()
-                var previousTasks: List<ConversionTask> = emptyList()
-                var nextTasks: List<ConversionTask> = emptyList()
-                _tasks.update { current ->
-                    previousTasks = current
-                    val next = trim(block(current).map(::vaultAndScrubTaskPasswords))
-                    nextTasks = next
-                    if (!preserveBeforePreview) {
-                        val keptPaths = next.mapNotNull { it.beforePreviewPath }.toHashSet()
-                        removedPaths = current.mapNotNull { it.beforePreviewPath }.filter { it !in keptPaths }
+                val previousTasks = _tasks.value
+                val pendingSecrets = mutableMapOf<String, Pair<String, String>>()
+                val stagedTasks = trim(
+                    block(previousTasks).map { task ->
+                        prepareTaskForPersistence(task, pendingSecrets)
                     }
-                    next
-                }
-                if (nextTasks.none { it.status.isActive }) {
-                    passwordVault.clearAll()
+                )
+                // Persist BEFORE publishing in-memory state, mutating passwordVault, or deleting previews.
+                // writeToDisk throws IOException on failure so callers never observe ghost state.
+                writeToDisk(stagedTasks)
+                val removedPaths = if (!preserveBeforePreview) {
+                    val keptPaths = stagedTasks.mapNotNull { it.beforePreviewPath }.toHashSet()
+                    previousTasks.mapNotNull { it.beforePreviewPath }.filter { it !in keptPaths }
                 } else {
-                    val keptActiveIds = nextTasks.asSequence()
-                        .filter { it.status.isActive }
-                        .map { it.id }
-                        .toHashSet()
-                    previousTasks.forEach { prev ->
-                        if (prev.id !in keptActiveIds) {
-                            passwordVault.clear(prev.id)
+                    emptyList()
+                }
+                val prevById = previousTasks.associateBy { it.id }
+                _tasks.update { current ->
+                    val liveById = current.associateBy { it.id }
+                    stagedTasks.map { task ->
+                        val live = liveById[task.id]
+                        val prev = prevById[task.id]
+                        if (shouldPreserveLiveTransientState(task, live, prev)) {
+                            val liveTask = requireNotNull(live)
+                            task.copy(progress = liveTask.progress, statusDetail = liveTask.statusDetail)
+                        } else {
+                            task
                         }
                     }
                 }
+                syncPasswordVault(previousTasks, stagedTasks, pendingSecrets)
                 removedPaths.forEach { deleteBeforePreviewPath(it) }
-                writeToDisk(nextTasks)
             }
         }
     }
 
-    private fun vaultAndScrubTaskPasswords(task: ConversionTask): ConversionTask {
+    private fun shouldPreserveLiveTransientState(
+        staged: ConversionTask,
+        live: ConversionTask?,
+        prev: ConversionTask?
+    ): Boolean {
+        if (live == null || prev == null) return false
+        if (!staged.status.isActive || !live.status.isActive) return false
+        return staged.progress == prev.progress && staged.statusDetail == prev.statusDetail
+    }
+
+    private fun prepareTaskForPersistence(
+        task: ConversionTask,
+        pendingSecrets: MutableMap<String, Pair<String, String>>
+    ): ConversionTask {
         return if (task.status.isActive) {
             if (task.archivePassword.isNotBlank() || task.pdfProtectPassword.isNotBlank()) {
-                passwordVault.put(task.id, task.archivePassword, task.pdfProtectPassword)
+                pendingSecrets[task.id] = task.archivePassword to task.pdfProtectPassword
                 task.copy(
                     archivePassword = "",
                     pdfProtectPassword = "",
@@ -320,8 +347,38 @@ class TaskRepository @Inject constructor(
                 task
             }
         } else {
-            passwordVault.clear(task.id)
+            pendingSecrets.remove(task.id)
             scrubInactiveTaskPasswords(task)
+        }
+    }
+
+    private fun syncPasswordVault(
+        previousTasks: List<ConversionTask>,
+        nextTasks: List<ConversionTask>,
+        pendingSecrets: Map<String, Pair<String, String>>
+    ) {
+        if (nextTasks.none { it.status.isActive }) {
+            passwordVault.clearAll()
+            return
+        }
+        val keptActiveIds = nextTasks.asSequence()
+            .filter { it.status.isActive }
+            .map { it.id }
+            .toHashSet()
+        previousTasks.forEach { prev ->
+            if (prev.id !in keptActiveIds) {
+                passwordVault.clear(prev.id)
+            }
+        }
+        nextTasks.forEach { task ->
+            if (!task.status.isActive) {
+                passwordVault.clear(task.id)
+            }
+        }
+        pendingSecrets.forEach { (id, secrets) ->
+            if (id in keptActiveIds) {
+                passwordVault.put(id, secrets.first, secrets.second)
+            }
         }
     }
 
@@ -389,10 +446,10 @@ class TaskRepository @Inject constructor(
             }
             parsed to hadLegacyPlaintext
         } catch (err: JSONException) {
-            backupCorruptHistoryFile(err)
+            backupCorruptHistoryFile(bakFile, err)
             emptyList<ConversionTask>() to false
         } catch (err: IllegalArgumentException) {
-            backupCorruptHistoryFile(err)
+            backupCorruptHistoryFile(bakFile, err)
             emptyList<ConversionTask>() to false
         } catch (err: IOException) {
             Log.w("TaskRepository", "Failed to read conversion history (${err.javaClass.simpleName})")
@@ -400,11 +457,16 @@ class TaskRepository @Inject constructor(
         }
     }
 
-    private fun backupCorruptHistoryFile(err: Exception) {
+    private fun backupCorruptHistoryFile(bakFile: File, err: Exception) {
         val backup = File(file.parentFile, "${file.name}.corrupt")
-        val moved = if (file.exists()) {
+        val target = when {
+            file.exists() -> file
+            bakFile.exists() -> bakFile
+            else -> null
+        }
+        val moved = if (target != null) {
             if (backup.exists()) backup.delete()
-            file.renameTo(backup)
+            target.renameTo(backup)
         } else {
             false
         }
@@ -428,7 +490,16 @@ class TaskRepository @Inject constructor(
             fos?.let { runCatching { atomicFile.failWrite(it) } }
             if (t is Error) throw t
             Log.w("TaskRepository", "Failed to persist conversion history (${t.javaClass.simpleName})")
+            throw IOException("Failed to persist conversion history", t)
         }
+    }
+
+    private fun finiteDouble(value: Float, fallback: Double): Double =
+        if (value.isFinite()) value.toDouble() else fallback
+
+    private fun safeFloat(obj: JSONObject, key: String, fallback: Float, min: Float, max: Float): Float {
+        val raw = obj.optDouble(key, fallback.toDouble()).toFloat()
+        return (if (raw.isFinite()) raw else fallback).coerceIn(min, max)
     }
 
     private fun parseFormat(raw: String): FileFormat? =
@@ -439,8 +510,8 @@ class TaskRepository @Inject constructor(
         val targetFormat = parseFormat(obj.optString("targetFormat")) ?: return null
         val quality = runCatching { QualityPreset.valueOf(obj.optString("quality")) }
             .getOrDefault(QualityPreset.RECOMMENDED)
-        val status = runCatching { TaskStatus.valueOf(obj.optString("status")) }
-            .getOrDefault(TaskStatus.COMPLETED)
+        val parsedStatus = runCatching { TaskStatus.valueOf(obj.optString("status")) }.getOrNull()
+        val status = parsedStatus ?: TaskStatus.FAILED
         val paths = obj.optJSONArray("sourcePaths")?.let { arr ->
             List(arr.length()) { arr.getString(it) }
         }.orEmpty()
@@ -475,9 +546,7 @@ class TaskRepository @Inject constructor(
                 matteBackgroundArgb = editObj.optLong("matteBackgroundArgb", 0xFFFFFFFFL),
                 multiSizeIco = editObj.optBoolean("multiSizeIco", true),
                 watermarkText = editObj.optString("watermarkText").take(48),
-                watermarkOpacity = editObj.optDouble("watermarkOpacity", 0.25).toFloat()
-                    .let { if (it.isFinite()) it else 0.25f }
-                    .coerceIn(0.05f, 0.80f),
+                watermarkOpacity = safeFloat(editObj, "watermarkOpacity", 0.25f, 0.05f, 0.80f),
                 watermarkColorArgb = editObj.optLong("watermarkColorArgb", 0xFF1F2937L),
                 watermarkTiled = editObj.optBoolean("watermarkTiled", true),
                 targetSizeKb = editObj.optInt("targetSizeKb", 0).coerceIn(0, 20_480),
@@ -505,12 +574,17 @@ class TaskRepository @Inject constructor(
             sourceSizeBytes = obj.optLong("sourceSizeBytes", 0L).coerceAtLeast(0L),
             outputSizeBytes = obj.optLong("outputSizeBytes", 0L).coerceAtLeast(0L),
             beforePreviewPath = obj.optString("beforePreviewPath").takeIf { it.isNotBlank() },
-            progress = if (status.isActive) 0f else obj.optDouble("progress", 1.0).toFloat(),
+            progress = when {
+                status.isActive -> 0f
+                parsedStatus == null -> 0f
+                else -> safeFloat(obj, "progress", if (status == TaskStatus.COMPLETED) 1f else 0f, 0f, 1f)
+            },
             status = status,
             outputDisplayPath = obj.optString("outputDisplayPath"),
             outputUriString = obj.optString("outputUriString").takeIf { it.isNotBlank() },
             timestampText = obj.optString("timestampText"),
-            errorMessage = obj.optString("errorMessage").takeIf { it.isNotBlank() },
+            errorMessage = obj.optString("errorMessage").takeIf { it.isNotBlank() }
+                ?: if (parsedStatus == null) "Invalid task status" else null,
             jobId = obj.optString("jobId"),
             sourcePaths = paths,
             archiveEntryNames = entryNames,
@@ -540,19 +614,17 @@ class TaskRepository @Inject constructor(
             pdfSplitChunkSize = obj.optInt("pdfSplitChunkSize", 1).coerceAtLeast(1),
             pdfPagePlanSpec = obj.optString("pdfPagePlanSpec"),
             pdfWatermarkText = obj.optString("pdfWatermarkText"),
-            pdfWatermarkOpacity = obj.optDouble("pdfWatermarkOpacity", 0.22).toFloat().coerceIn(0.05f, 0.85f),
-            pdfWatermarkAngle = obj.optDouble("pdfWatermarkAngle", -30.0).toFloat().coerceIn(-90f, 90f),
-            pdfWatermarkFontSize = obj.optDouble("pdfWatermarkFontSize", 26.0).toFloat().coerceIn(10f, 96f),
+            pdfWatermarkOpacity = safeFloat(obj, "pdfWatermarkOpacity", 0.22f, 0.05f, 0.85f),
+            pdfWatermarkAngle = safeFloat(obj, "pdfWatermarkAngle", -30f, -90f, 90f),
+            pdfWatermarkFontSize = safeFloat(obj, "pdfWatermarkFontSize", 26f, 10f, 96f),
             pdfWatermarkTiled = obj.optBoolean("pdfWatermarkTiled", true),
             pdfWatermarkColorArgb = obj.optLong("pdfWatermarkColorArgb", 0xFF1F2937L),
             animatedFps = obj.optInt("animatedFps", 0).coerceIn(0, 30),
             animatedMaxWidth = obj.optInt("animatedMaxWidth", 0).coerceIn(0, 1920),
-            mediaSpeed = obj.optDouble("mediaSpeed", 1.0).toFloat().coerceIn(0.5f, 2.0f),
+            mediaSpeed = safeFloat(obj, "mediaSpeed", 1.0f, 0.5f, 2.0f),
             mediaVolumePercent = obj.optInt("mediaVolumePercent", 100).coerceIn(0, 200),
-            audioFadeInSec = obj.optDouble("audioFadeInSec", 0.0).toFloat()
-                .let { if (it.isFinite()) it else 0f }.coerceIn(0f, 5f),
-            audioFadeOutSec = obj.optDouble("audioFadeOutSec", 0.0).toFloat()
-                .let { if (it.isFinite()) it else 0f }.coerceIn(0f, 5f),
+            audioFadeInSec = safeFloat(obj, "audioFadeInSec", 0f, 0f, 5f),
+            audioFadeOutSec = safeFloat(obj, "audioFadeOutSec", 0f, 0f, 5f),
             audioNormalizeLoudness = obj.optBoolean("audioNormalizeLoudness", false),
             audioDenoise = obj.optBoolean("audioDenoise", false),
             videoRotation = runCatching {
@@ -567,14 +639,12 @@ class TaskRepository @Inject constructor(
             pdfPageNumberPosition = runCatching {
                 PdfPageNumberPosition.valueOf(obj.optString("pdfPageNumberPosition", "BOTTOM_CENTER"))
             }.getOrDefault(PdfPageNumberPosition.BOTTOM_CENTER),
-            pdfPageNumberFontSize = obj.optDouble("pdfPageNumberFontSize", 11.0).toFloat()
-                .let { if (it.isFinite()) it else 11f }.coerceIn(8f, 20f),
-            pdfPageNumberMarginPt = obj.optDouble("pdfPageNumberMarginPt", 24.0).toFloat()
-                .let { if (it.isFinite()) it else 24f }.coerceIn(12f, 48f),
+            pdfPageNumberFontSize = safeFloat(obj, "pdfPageNumberFontSize", 11f, 8f, 20f),
+            pdfPageNumberMarginPt = safeFloat(obj, "pdfPageNumberMarginPt", 24f, 12f, 48f),
             pdfPageNumberSkipFirst = obj.optBoolean("pdfPageNumberSkipFirst", false),
             videoAction = videoAction,
             videoTargetHeight = obj.optInt("videoTargetHeight", 720).coerceIn(360, 2160),
-            videoTargetSizeMb = obj.optDouble("videoTargetSizeMb", 0.0).toFloat().coerceIn(0f, 4096f),
+            videoTargetSizeMb = safeFloat(obj, "videoTargetSizeMb", 0f, 0f, 4096f),
             videoSubtitleBurnIn = obj.optBoolean("videoSubtitleBurnIn", false),
             mediaTrimStartMs = obj.optLong("mediaTrimStartMs", 0L).coerceAtLeast(0L),
             mediaTrimEndMs = obj.optLong("mediaTrimEndMs", 0L).coerceAtLeast(0L),
@@ -587,7 +657,7 @@ class TaskRepository @Inject constructor(
             scanEnhanceMode = runCatching {
                 ScanEnhanceMode.valueOf(obj.optString("scanEnhanceMode", "BW_DOCUMENT"))
             }.getOrDefault(ScanEnhanceMode.BW_DOCUMENT),
-            scanContrastBoost = obj.optDouble("scanContrastBoost", 1.0).toFloat().coerceIn(0.65f, 1.45f),
+            scanContrastBoost = safeFloat(obj, "scanContrastBoost", 1.0f, 0.65f, 1.45f),
             scanPerspectiveQuadSpec = obj.optString("scanPerspectiveQuadSpec"),
             a4LayoutMode = runCatching {
                 A4LayoutMode.valueOf(obj.optString("a4LayoutMode", "INVOICE_2UP"))
@@ -602,9 +672,9 @@ class TaskRepository @Inject constructor(
             pdfSignPageScope = runCatching {
                 PdfSignPageScope.valueOf(obj.optString("pdfSignPageScope", "CURRENT_PAGE"))
             }.getOrDefault(PdfSignPageScope.CURRENT_PAGE),
-            pdfSignCenterXRatio = obj.optDouble("pdfSignCenterXRatio", 0.72).toFloat().coerceIn(0f, 1f),
-            pdfSignCenterYRatio = obj.optDouble("pdfSignCenterYRatio", 0.82).toFloat().coerceIn(0f, 1f),
-            pdfSignWidthRatio = obj.optDouble("pdfSignWidthRatio", 0.28).toFloat().coerceIn(0.08f, 0.70f),
+            pdfSignCenterXRatio = safeFloat(obj, "pdfSignCenterXRatio", 0.72f, 0f, 1f),
+            pdfSignCenterYRatio = safeFloat(obj, "pdfSignCenterYRatio", 0.82f, 0f, 1f),
+            pdfSignWidthRatio = safeFloat(obj, "pdfSignWidthRatio", 0.28f, 0.08f, 0.70f),
             pdfSignDateFormat = runCatching {
                 PdfSignDateFormat.valueOf(obj.optString("pdfSignDateFormat", "NONE"))
             }.getOrDefault(PdfSignDateFormat.NONE),
@@ -623,8 +693,7 @@ class TaskRepository @Inject constructor(
             pdfOutlineSpec = obj.optString("pdfOutlineSpec"),
             mediaSplitSegmentsSpec = obj.optString("mediaSplitSegmentsSpec"),
             videoFrameTimestampMs = obj.optLong("videoFrameTimestampMs", 0L).coerceAtLeast(0L),
-            videoFrameIntervalSec = obj.optDouble("videoFrameIntervalSec", 0.0).toFloat()
-                .let { if (it.isFinite()) it else 0f }.coerceIn(0f, 60f),
+            videoFrameIntervalSec = safeFloat(obj, "videoFrameIntervalSec", 0f, 0f, 60f),
             videoFrameOutputPng = obj.optBoolean("videoFrameOutputPng", false),
             barcodeAction = runCatching {
                 com.omniformat.app.domain.model.BarcodeTaskAction.valueOf(obj.optString("barcodeAction", "NONE"))
@@ -653,7 +722,16 @@ class TaskRepository @Inject constructor(
         put("sourceSizeBytes", task.sourceSizeBytes)
         put("outputSizeBytes", task.outputSizeBytes)
         put("beforePreviewPath", task.beforePreviewPath ?: "")
-        put("progress", task.progress.toDouble())
+        put(
+            "progress",
+            if (task.progress.isFinite()) {
+                task.progress.coerceIn(0f, 1f).toDouble()
+            } else if (task.status == TaskStatus.COMPLETED) {
+                1.0
+            } else {
+                0.0
+            }
+        )
         put("status", task.status.name)
         put("outputDisplayPath", task.outputDisplayPath)
         put("outputUriString", task.outputUriString ?: "")
@@ -695,7 +773,7 @@ class TaskRepository @Inject constructor(
                 put("matteBackgroundArgb", task.imageEditOptions.matteBackgroundArgb)
                 put("multiSizeIco", task.imageEditOptions.multiSizeIco)
                 put("watermarkText", task.imageEditOptions.watermarkText.take(48))
-                put("watermarkOpacity", task.imageEditOptions.watermarkOpacity.toDouble())
+                put("watermarkOpacity", finiteDouble(task.imageEditOptions.watermarkOpacity, 0.25))
                 put("watermarkColorArgb", task.imageEditOptions.watermarkColorArgb)
                 put("watermarkTiled", task.imageEditOptions.watermarkTiled)
                 put("targetSizeKb", task.imageEditOptions.targetSizeKb)
@@ -707,29 +785,29 @@ class TaskRepository @Inject constructor(
         put("pdfSplitChunkSize", task.pdfSplitChunkSize)
         put("pdfPagePlanSpec", task.pdfPagePlanSpec)
         put("pdfWatermarkText", task.pdfWatermarkText)
-        put("pdfWatermarkOpacity", task.pdfWatermarkOpacity.toDouble())
-        put("pdfWatermarkAngle", task.pdfWatermarkAngle.toDouble())
-        put("pdfWatermarkFontSize", task.pdfWatermarkFontSize.toDouble())
+        put("pdfWatermarkOpacity", finiteDouble(task.pdfWatermarkOpacity, 0.22))
+        put("pdfWatermarkAngle", finiteDouble(task.pdfWatermarkAngle, -30.0))
+        put("pdfWatermarkFontSize", finiteDouble(task.pdfWatermarkFontSize, 26.0))
         put("pdfWatermarkTiled", task.pdfWatermarkTiled)
         put("pdfWatermarkColorArgb", task.pdfWatermarkColorArgb)
         put("animatedFps", task.animatedFps)
         put("animatedMaxWidth", task.animatedMaxWidth)
-        put("mediaSpeed", task.mediaSpeed.toDouble())
+        put("mediaSpeed", finiteDouble(task.mediaSpeed, 1.0))
         put("mediaVolumePercent", task.mediaVolumePercent)
-        put("audioFadeInSec", task.audioFadeInSec.toDouble())
-        put("audioFadeOutSec", task.audioFadeOutSec.toDouble())
+        put("audioFadeInSec", finiteDouble(task.audioFadeInSec, 0.0))
+        put("audioFadeOutSec", finiteDouble(task.audioFadeOutSec, 0.0))
         put("audioNormalizeLoudness", task.audioNormalizeLoudness)
         put("audioDenoise", task.audioDenoise)
         put("videoRotation", task.videoRotation.name)
         put("videoCropAspect", task.videoCropAspect.name)
         put("pdfPageNumberFormat", task.pdfPageNumberFormat.name)
         put("pdfPageNumberPosition", task.pdfPageNumberPosition.name)
-        put("pdfPageNumberFontSize", task.pdfPageNumberFontSize.toDouble())
-        put("pdfPageNumberMarginPt", task.pdfPageNumberMarginPt.toDouble())
+        put("pdfPageNumberFontSize", finiteDouble(task.pdfPageNumberFontSize, 11.0))
+        put("pdfPageNumberMarginPt", finiteDouble(task.pdfPageNumberMarginPt, 24.0))
         put("pdfPageNumberSkipFirst", task.pdfPageNumberSkipFirst)
         put("videoAction", task.videoAction.name)
         put("videoTargetHeight", task.videoTargetHeight)
-        put("videoTargetSizeMb", task.videoTargetSizeMb.toDouble())
+        put("videoTargetSizeMb", finiteDouble(task.videoTargetSizeMb, 0.0))
         put("videoSubtitleBurnIn", task.videoSubtitleBurnIn)
         put("mediaTrimStartMs", task.mediaTrimStartMs)
         put("mediaTrimEndMs", task.mediaTrimEndMs)
@@ -738,7 +816,7 @@ class TaskRepository @Inject constructor(
         put("enableScannedPdfOcr", task.enableScannedPdfOcr)
         put("ocrScript", task.ocrScript.name)
         put("scanEnhanceMode", task.scanEnhanceMode.name)
-        put("scanContrastBoost", task.scanContrastBoost.toDouble())
+        put("scanContrastBoost", finiteDouble(task.scanContrastBoost, 1.0))
         put("scanPerspectiveQuadSpec", task.scanPerspectiveQuadSpec)
         put("a4LayoutMode", task.a4LayoutMode.name)
         put("a4MarginPreset", task.a4MarginPreset.name)
@@ -747,9 +825,9 @@ class TaskRepository @Inject constructor(
         put("pdfSignImagePath", if (task.status.isActive) task.pdfSignImagePath else "")
         put("pdfSignPageIndex", task.pdfSignPageIndex)
         put("pdfSignPageScope", task.pdfSignPageScope.name)
-        put("pdfSignCenterXRatio", task.pdfSignCenterXRatio.toDouble())
-        put("pdfSignCenterYRatio", task.pdfSignCenterYRatio.toDouble())
-        put("pdfSignWidthRatio", task.pdfSignWidthRatio.toDouble())
+        put("pdfSignCenterXRatio", finiteDouble(task.pdfSignCenterXRatio, 0.72))
+        put("pdfSignCenterYRatio", finiteDouble(task.pdfSignCenterYRatio, 0.82))
+        put("pdfSignWidthRatio", finiteDouble(task.pdfSignWidthRatio, 0.28))
         put("pdfSignDateFormat", task.pdfSignDateFormat.name)
         put("isMetadataScrub", task.isMetadataScrub)
         put("redactionSpec", task.redactionSpec)
@@ -759,7 +837,7 @@ class TaskRepository @Inject constructor(
         put("pdfOutlineSpec", task.pdfOutlineSpec)
         put("mediaSplitSegmentsSpec", task.mediaSplitSegmentsSpec)
         put("videoFrameTimestampMs", task.videoFrameTimestampMs)
-        put("videoFrameIntervalSec", task.videoFrameIntervalSec.toDouble())
+        put("videoFrameIntervalSec", finiteDouble(task.videoFrameIntervalSec, 0.0))
         put("videoFrameOutputPng", task.videoFrameOutputPng)
         put("barcodeAction", task.barcodeAction.name)
         put("barcodeFormat", task.barcodeFormat.name)

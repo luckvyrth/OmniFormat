@@ -23,8 +23,7 @@ object RoutePlanner {
         FileFormat.MARKDOWN to 15,
         FileFormat.CSV to 13,
         FileFormat.JSON to 14,
-        FileFormat.PDF to 20,
-        FileFormat.PNG to 18
+        FileFormat.PDF to 20
     )
 
     private val FORBIDDEN_INTERMEDIATE_CATEGORIES = setOf(
@@ -93,6 +92,7 @@ object RoutePlanner {
      * already in [FormatRouter.directTargetsFor].
      */
     fun multiHopTargetsFor(source: FileFormat, maxHops: Int = 2): List<FileFormat> {
+        if (maxHops <= 1) return emptyList()
         val direct = FormatRouter.directTargetsFor(source, allowSameImageFormat = false).toSet()
         val discovered = linkedSetOf<FileFormat>()
 
@@ -142,14 +142,13 @@ object RoutePlanner {
                 (target == FileFormat.EPUB || target == FileFormat.DOCX)
             FileFormat.CSV -> (source == FileFormat.XLSX || source == FileFormat.ODS ||
                 source == FileFormat.VCF || source == FileFormat.ICS) &&
-                target.category in setOf(MediaCategory.DATA, MediaCategory.DOCUMENT)
+                target.category in setOf(MediaCategory.DATA, MediaCategory.DOCUMENT) &&
+                target != FileFormat.VCF
             FileFormat.JSON -> source.category == MediaCategory.DATA &&
                 target == FileFormat.XLSX
             FileFormat.PDF -> source.category == MediaCategory.DOCUMENT &&
                 source != FileFormat.CBZ &&
                 (target.category == MediaCategory.IMAGE || target == FileFormat.CBZ)
-            FileFormat.PNG -> source.category == MediaCategory.IMAGE &&
-                (target == FileFormat.GIF || target == FileFormat.APNG || target == FileFormat.MP4)
             else -> false
         }
     }

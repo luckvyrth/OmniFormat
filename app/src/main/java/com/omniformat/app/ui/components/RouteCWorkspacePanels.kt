@@ -749,7 +749,7 @@ fun PrivacyRedactOptionsPanel(
                         enabled = safePage > 0,
                         modifier = Modifier.omniMinTouchTarget()
                     ) {
-                        Icon(imageVector = OmniBrandIcons.ActionChevronLeft, contentDescription = null)
+                        Icon(imageVector = OmniBrandIcons.ActionChevronLeft, contentDescription = rb.prevPageDesc)
                     }
                     Text(
                         text = rb.signPageIndicator(safePage + 1, pageCount),
@@ -763,7 +763,7 @@ fun PrivacyRedactOptionsPanel(
                         enabled = safePage < pageCount - 1,
                         modifier = Modifier.omniMinTouchTarget()
                     ) {
-                        Icon(imageVector = OmniBrandIcons.ActionChevronRight, contentDescription = null)
+                        Icon(imageVector = OmniBrandIcons.ActionChevronRight, contentDescription = rb.nextPageDesc)
                     }
                 }
             }

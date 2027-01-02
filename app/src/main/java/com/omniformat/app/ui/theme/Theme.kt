@@ -119,52 +119,6 @@ private fun accessibleOnColor(background: Color, darkInk: Color = Color(0xFF1013
         darkInk
     }
 
-private fun buildLightColorScheme(primary: Color) = run {
-    val onPrimary = if (primary.luminance() > 0.60f) Color(0xFF111827) else Color.White
-    lightColorScheme(
-        primary = primary,
-        onPrimary = onPrimary,
-        primaryContainer = primary.copy(alpha = 0.14f),
-        onPrimaryContainer = primary,
-        secondary = IosIndigo,
-        onSecondary = accessibleOnColor(IosIndigo),
-        secondaryContainer = IosIndigo.copy(alpha = 0.12f),
-        onSecondaryContainer = IosIndigo,
-        background = IosLightBackground,
-        onBackground = TextPrimaryLight,
-        surface = IosLightCard,
-        onSurface = TextPrimaryLight,
-        surfaceVariant = IosLightSecondaryCard,
-        onSurfaceVariant = TextSecondaryLight,
-        error = IosRed,
-        onError = accessibleOnColor(IosRed),
-        outline = HairlineLight
-    )
-}
-
-private fun buildDarkColorScheme(primary: Color) = run {
-    val onPrimary = if (primary.luminance() > 0.65f) Color(0xFF111827) else Color.White
-    darkColorScheme(
-        primary = primary,
-        onPrimary = onPrimary,
-        primaryContainer = primary.copy(alpha = 0.22f),
-        onPrimaryContainer = primary,
-        secondary = IosIndigoDark,
-        onSecondary = accessibleOnColor(IosIndigoDark),
-        secondaryContainer = IosIndigoDark.copy(alpha = 0.22f),
-        onSecondaryContainer = IosIndigoDark,
-        background = IosDarkBackground,
-        onBackground = TextPrimaryDark,
-        surface = IosDarkCard,
-        onSurface = TextPrimaryDark,
-        surfaceVariant = IosDarkSecondaryCard,
-        onSurfaceVariant = TextSecondaryDark,
-        error = IosRedDark,
-        onError = accessibleOnColor(IosRedDark),
-        outline = HairlineDark
-    )
-}
-
 @Immutable
 data class DuotonePalette(
     val colorScheme: ColorScheme,
@@ -688,9 +642,7 @@ fun OmniFormatTheme(
                 if (modeDarkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
             }
             duotonePalette != null -> duotonePalette.colorScheme
-            styledPalette != null -> styledPalette.colorScheme
-            modeDarkTheme -> buildDarkColorScheme(resolvedPrimary)
-            else -> buildLightColorScheme(resolvedPrimary)
+            else -> requireNotNull(styledPalette).colorScheme
         }
     }
 
@@ -711,7 +663,7 @@ fun OmniFormatTheme(
                 sheetBorderTop = Color(0x28FFFFFF),
                 sheetScrim = Color(0x7A000000),
                 success = IosEmeraldDark,
-                warning = IosOrange,
+                warning = IosOrangeDark,
                 isDark = true,
                 isDuotoneTheme = false,
                 isMonochromeStyle = false,
@@ -761,21 +713,41 @@ fun OmniFormatTheme(
         if (reducedMotion) snap<Color>() else tween<Color>(durationMillis = 220, easing = FastOutSlowInEasing)
     }
     val animBg by animateColorAsState(targetColorScheme.background, animSpec, label = "theme_bg")
+    val animOnBg by animateColorAsState(targetColorScheme.onBackground, animSpec, label = "theme_on_bg")
     val animSurface by animateColorAsState(targetColorScheme.surface, animSpec, label = "theme_surface")
+    val animOnSurface by animateColorAsState(targetColorScheme.onSurface, animSpec, label = "theme_on_surface")
+    val animOnSurfaceVariant by animateColorAsState(targetColorScheme.onSurfaceVariant, animSpec, label = "theme_on_surface_variant")
     val animPrimary by animateColorAsState(targetColorScheme.primary, animSpec, label = "theme_primary")
+    val animOnPrimary by animateColorAsState(targetColorScheme.onPrimary, animSpec, label = "theme_on_primary")
+    val animPrimaryContainer by animateColorAsState(targetColorScheme.primaryContainer, animSpec, label = "theme_primary_container")
+    val animOnPrimaryContainer by animateColorAsState(targetColorScheme.onPrimaryContainer, animSpec, label = "theme_on_primary_container")
+    val animSecondary by animateColorAsState(targetColorScheme.secondary, animSpec, label = "theme_secondary")
+    val animOnSecondary by animateColorAsState(targetColorScheme.onSecondary, animSpec, label = "theme_on_secondary")
     val animCardBg by animateColorAsState(targetExtended.cardBackground, animSpec, label = "theme_card")
     val animSecCardBg by animateColorAsState(targetExtended.secondaryCardBackground, animSpec, label = "theme_sec_card")
     val animInsetBg by animateColorAsState(targetExtended.insetBackground, animSpec, label = "theme_inset")
+    val animAccentInk by animateColorAsState(targetExtended.accentInk, animSpec, label = "theme_accent_ink")
+    val animDangerInk by animateColorAsState(targetExtended.dangerInk, animSpec, label = "theme_danger_ink")
 
     val colorScheme = targetColorScheme.copy(
         background = animBg,
+        onBackground = animOnBg,
         surface = animSurface,
-        primary = animPrimary
+        onSurface = animOnSurface,
+        onSurfaceVariant = animOnSurfaceVariant,
+        primary = animPrimary,
+        onPrimary = animOnPrimary,
+        primaryContainer = animPrimaryContainer,
+        onPrimaryContainer = animOnPrimaryContainer,
+        secondary = animSecondary,
+        onSecondary = animOnSecondary
     )
     val extendedColors = targetExtended.copy(
         cardBackground = animCardBg,
         secondaryCardBackground = animSecCardBg,
         insetBackground = animInsetBg,
+        accentInk = animAccentInk,
+        dangerInk = animDangerInk,
         tileStyle = tileStyle,
         sliderStyle = sliderStyle
     )
@@ -794,7 +766,8 @@ fun OmniFormatTheme(
     val strings = stringsForLanguage(appLanguage)
     CompositionLocalProvider(
         LocalOmniColors provides extendedColors,
-        LocalOmniStrings provides strings
+        LocalOmniStrings provides strings,
+        LocalAppLanguage provides appLanguage
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

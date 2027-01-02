@@ -1933,6 +1933,7 @@ class DocumentConverter @Inject constructor(
 
     companion object {
         private const val MAX_TEXT_DOCUMENT_BYTES = 48L * 1024L * 1024L
+        private const val MAX_HTML_SANITIZE_PASSES = 32
         internal const val MAX_INLINE_DATA_IMAGE_BYTES = 16 * 1024 * 1024
         private const val MAX_PDF_EMBED_IMAGE_PIXELS = 8_000_000L
         internal val ALLOWED_DATA_IMAGE_MIMES = setOf("image/png", "image/jpeg", "image/gif", "image/webp")
@@ -1952,9 +1953,15 @@ class DocumentConverter @Inject constructor(
             RegexOption.IGNORE_CASE
         )
         private val INLINE_EVENT_ATTR_REGEX = Regex(
-            """[\s/]+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']+)""",
+            """(?<=[\s/"'])on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']+)""",
             RegexOption.IGNORE_CASE
         )
+        private val OPTIONAL_SEMI_NAMED_ENTITY_REGEX = Regex(
+            """&(colon|tab|newline)(?:;|(?=[^a-zA-Z0-9]))""",
+            RegexOption.IGNORE_CASE
+        )
+        private val HEX_ENTITY_OPT_SEMI_REGEX = Regex("""&#x([0-9a-fA-F]+);?""")
+        private val DEC_ENTITY_OPT_SEMI_REGEX = Regex("""&#(\d+);?""")
         private val HTML_URL_ATTR_REGEX = Regex(
             """(\b(?:href|src|srcset|background|action|formaction|data|poster|xlink:href)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>"']+))""",
             RegexOption.IGNORE_CASE
@@ -2021,51 +2028,91 @@ class DocumentConverter @Inject constructor(
             return decoded to mime
         }
 
+        private fun unescapeHtmlEntitiesForSecurityCheck(input: String): String {
+            var cur = input
+            repeat(MAX_HTML_SANITIZE_PASSES) {
+                var next = unescapeHtmlEntitiesFull(cur)
+                next = OPTIONAL_SEMI_NAMED_ENTITY_REGEX.replace(next) { m ->
+                    when (m.groupValues[1].lowercase(java.util.Locale.ROOT)) {
+                        "colon" -> ":"
+                        "tab" -> "\t"
+                        "newline" -> "\n"
+                        else -> m.value
+                    }
+                }
+                next = HEX_ENTITY_OPT_SEMI_REGEX.replace(next) { m ->
+                    val hex = m.groupValues[1].trimStart('0').ifEmpty { "0" }
+                    val cp = if (hex.length <= 6) hex.toIntOrNull(16) else null
+                    if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
+                }
+                next = DEC_ENTITY_OPT_SEMI_REGEX.replace(next) { m ->
+                    val dec = m.groupValues[1].trimStart('0').ifEmpty { "0" }
+                    val cp = if (dec.length <= 7) dec.toIntOrNull() else null
+                    if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
+                }
+                if (next == cur) return cur
+                cur = next
+            }
+            return cur
+        }
+
         internal fun sanitizeUntrustedHtml(html: String): String {
             var current = sanitizeXmlText(html)
-            repeat(4) {
-                val stripped = UNTRUSTED_BLOCK_TAG_REGEX.replace(current, "")
-                val strippedOpen = UNTRUSTED_VOID_OR_OPEN_TAG_REGEX.replace(stripped, "")
-                if (strippedOpen == current) return@repeat
-                current = strippedOpen
-            }
-            current = INLINE_EVENT_ATTR_REGEX.replace(current, "")
-            current = HTML_URL_ATTR_REGEX.replace(current) { match ->
-                val prefix = match.groupValues[1]
-                val rawVal = when {
-                    match.groups[2] != null -> match.groupValues[2]
-                    match.groups[3] != null -> match.groupValues[3]
-                    else -> match.groupValues[4]
+            repeat(MAX_HTML_SANITIZE_PASSES) {
+                val prev = current
+                current = UNTRUSTED_BLOCK_TAG_REGEX.replace(current, "")
+                current = UNTRUSTED_VOID_OR_OPEN_TAG_REGEX.replace(current, "")
+                current = INLINE_EVENT_ATTR_REGEX.replace(current, "")
+                current = HTML_URL_ATTR_REGEX.replace(current) { match ->
+                    val prefix = match.groupValues[1]
+                    val rawVal = when {
+                        match.groups[2] != null -> match.groupValues[2]
+                        match.groups[3] != null -> match.groupValues[3]
+                        else -> match.groupValues[4]
+                    }
+                    val quote = when {
+                        match.groups[2] != null -> "\""
+                        match.groups[3] != null -> "'"
+                        else -> "\""
+                    }
+                    val unescaped = unescapeHtmlEntitiesForSecurityCheck(rawVal).trim()
+                    val compactLower = STRIP_WS_AND_CTRL_REGEX.replace(unescaped, "").lowercase(java.util.Locale.ROOT)
+                    val isDangerous = when {
+                        compactLower.startsWith("javascript:") || compactLower.startsWith("vbscript:") -> true
+                        compactLower.startsWith("data:") -> decodeSafeDataImageUri(unescaped) == null
+                        else -> false
+                    }
+                    if (isDangerous) "${prefix}${quote}#${quote}" else match.value
                 }
-                val quote = when {
-                    match.groups[2] != null -> "\""
-                    match.groups[3] != null -> "'"
-                    else -> "\""
+                current = HTML_STYLE_ATTR_REGEX.replace(current) { match ->
+                    val prefix = match.groupValues[1]
+                    val rawStyle = when {
+                        match.groups[2] != null -> match.groupValues[2]
+                        match.groups[3] != null -> match.groupValues[3]
+                        else -> match.groupValues[4]
+                    }
+                    val quote = if (match.groups[3] != null) "'" else "\""
+                    val decoded = unescapeHtmlEntitiesForSecurityCheck(rawStyle)
+                    val compactDecoded = STRIP_WS_AND_CTRL_REGEX.replace(decoded, "")
+                    val hasUnsafeRaw = UNSAFE_STYLE_EXPR_REGEX.containsMatchIn(decoded)
+                    val hasUnsafeCompact = UNSAFE_STYLE_EXPR_REGEX.containsMatchIn(compactDecoded)
+                    if (hasUnsafeRaw || hasUnsafeCompact) {
+                        val cleanedStyle = if (hasUnsafeRaw) {
+                            val partial = UNSAFE_STYLE_EXPR_REGEX.replace(decoded, "none")
+                            if (UNSAFE_STYLE_EXPR_REGEX.containsMatchIn(STRIP_WS_AND_CTRL_REGEX.replace(partial, ""))) {
+                                ""
+                            } else {
+                                partial
+                            }
+                        } else {
+                            ""
+                        }
+                        "${prefix}${quote}${escapeXmlSafe(cleanedStyle)}${quote}"
+                    } else {
+                        match.value
+                    }
                 }
-                val unescaped = unescapeHtmlEntitiesFull(rawVal).trim()
-                val compactLower = STRIP_WS_AND_CTRL_REGEX.replace(unescaped, "").lowercase(java.util.Locale.ROOT)
-                val isDangerous = when {
-                    compactLower.startsWith("javascript:") || compactLower.startsWith("vbscript:") -> true
-                    compactLower.startsWith("data:") -> decodeSafeDataImageUri(unescaped) == null
-                    else -> false
-                }
-                if (isDangerous) "${prefix}${quote}#${quote}" else match.value
-            }
-            current = HTML_STYLE_ATTR_REGEX.replace(current) { match ->
-                val prefix = match.groupValues[1]
-                val rawStyle = when {
-                    match.groups[2] != null -> match.groupValues[2]
-                    match.groups[3] != null -> match.groupValues[3]
-                    else -> match.groupValues[4]
-                }
-                val quote = if (match.groups[3] != null) "'" else "\""
-                val decoded = unescapeHtmlEntitiesFull(rawStyle)
-                if (UNSAFE_STYLE_EXPR_REGEX.containsMatchIn(decoded)) {
-                    val cleanedStyle = UNSAFE_STYLE_EXPR_REGEX.replace(decoded, "none")
-                    "${prefix}${quote}${escapeXmlSafe(cleanedStyle)}${quote}"
-                } else {
-                    match.value
-                }
+                if (current == prev) return current
             }
             return current
         }
@@ -2141,12 +2188,14 @@ class DocumentConverter @Inject constructor(
                 .replace("&times;", "×")
                 .replace("&divide;", "÷")
                 .replace("&plusmn;", "±")
-            out = Regex("&#x([0-9a-fA-F]{1,6});").replace(out) { m ->
-                val cp = m.groupValues[1].toIntOrNull(16)
+            out = Regex("&#x([0-9a-fA-F]+);").replace(out) { m ->
+                val hex = m.groupValues[1].trimStart('0').ifEmpty { "0" }
+                val cp = if (hex.length <= 6) hex.toIntOrNull(16) else null
                 if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
             }
-            out = Regex("&#(\\d{1,7});").replace(out) { m ->
-                val cp = m.groupValues[1].toIntOrNull()
+            out = Regex("&#(\\d+);").replace(out) { m ->
+                val dec = m.groupValues[1].trimStart('0').ifEmpty { "0" }
+                val cp = if (dec.length <= 7) dec.toIntOrNull() else null
                 if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
             }
             return out.replace("&amp;", "&")

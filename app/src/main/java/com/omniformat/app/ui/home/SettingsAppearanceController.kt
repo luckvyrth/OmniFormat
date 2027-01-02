@@ -300,9 +300,9 @@ internal class SettingsAppearanceController(
             state: HomeUiState,
             savedFolder: String,
             banner: BannerEvent? = null
-        ): HomeUiState = state.copy(
-            appearance = state.appearance.copy(outputSubfolder = savedFolder),
-            bannerEvent = banner ?: state.bannerEvent
+        ): HomeUiState = BannerQueue.enqueue(
+            state.copy(appearance = state.appearance.copy(outputSubfolder = savedFolder)),
+            banner
         )
 
         internal fun applyWidgetHideFilename(state: HomeUiState, hide: Boolean): HomeUiState =

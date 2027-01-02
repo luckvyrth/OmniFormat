@@ -1,0 +1,4 @@
+- Single unified Full edition with offline CJK/EN OCR, RAR & verified updater
+- Zero-flicker language switching & direct back navigation from flow editor
+- Compact completed task cards & uniform flow header Edit/Delete actions
+- Security, OOM, persistence, TalkBack & large-font hardening (Detekt + Roborazzi)

@@ -62,9 +62,7 @@ class V140Stage4BuildModernizationTest {
     @Test
     fun manifests_enablePredictiveBackAndAvoidAndroid16Restrictions() {
         for (manifestPath in listOf(
-            "src/main/AndroidManifest.xml",
-            "src/full/AndroidManifest.xml",
-            "src/foss/AndroidManifest.xml"
+            "src/main/AndroidManifest.xml"
         )) {
             val manifest = resolveProjectFile(manifestPath).readText(Charsets.UTF_8)
             assertFalse("$manifestPath must not lock android:screenOrientation", manifest.contains("android:screenOrientation="))
@@ -120,15 +118,11 @@ class V140Stage4BuildModernizationTest {
     }
 
     @Test
-    fun ciWorkflow_compilesAndroidTestForBothFullAndFossFlavors() {
+    fun ciWorkflow_compilesAndroidTest() {
         val ciYml = resolveProjectFile("../.github/workflows/ci.yml").readText(Charsets.UTF_8)
         assertTrue(
-            "CI must compile androidTest for full flavor",
-            ciYml.contains(":app:compileFullDebugAndroidTestKotlin")
-        )
-        assertTrue(
-            "CI must compile androidTest for foss flavor",
-            ciYml.contains(":app:compileFossDebugAndroidTestKotlin")
+            "CI must compile androidTest",
+            ciYml.contains(":app:compileDebugAndroidTestKotlin")
         )
     }
 
@@ -145,7 +139,7 @@ class V140Stage4BuildModernizationTest {
                     spec = importlib.util.spec_from_file_location("v", sys.argv[1])
                     mod = importlib.util.module_from_spec(spec)
                     spec.loader.exec_module(mod)
-                    errs = mod.verify_merged_manifest(sys.argv[2], flavor="foss")
+                    errs = mod.verify_merged_manifest(sys.argv[2])
                     print("\n".join(errs))
                     sys.exit(0 if not errs else 1)
                     """.trimIndent(),

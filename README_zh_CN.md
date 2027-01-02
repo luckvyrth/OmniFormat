@@ -4,7 +4,7 @@
 
 # OmniFormat
 
-纯本地离线处理的 Android 全能文件格式转换与文档处理工坊。开源免费、无广告，提供 **FOSS**（零联网权限）与 **Full**（含离线 OCR、RAR 与经校验的应用内更新）双版本。
+纯本地离线处理的 Android 全能文件格式转换与文档处理工坊。开源免费、无广告，内置离线中/日/韩/英 OCR、RAR 解压与经校验的 GitHub Releases 应用内更新。
 
 [English](README.md) · **简体中文**
 
@@ -25,13 +25,12 @@
   </picture>
 </p>
 
-## v1.4.0 更新亮点
+## v1.5.0 更新亮点
 
-- **`full` 与 `foss` 双风味拆分**：`foss` 为纯开源版，**零 `INTERNET`、零 `REQUEST_INSTALL_PACKAGES`**，彻底剔除闭源 ML Kit 与 `junrar`；`full` 提供离线中/日/韩/英 OCR、RAR 解压以及隔离实现的 GitHub Releases 应用内更新器（强制校验 SHA-256 与签名证书固定指纹）。
-- **Android 16（`targetSdk 36`）、预测性返回与 AGP 9 `newDsl`**：升级 `targetSdk = 36`，启用 `enableOnBackInvokedCallback="true"`、`PredictiveBackHandler` 与 Edge-to-Edge 安全区适配；同步升级 `kotlin 2.2.10` / `ksp 2.3.6` / `hilt 2.59.2`、AGP 9 `newDsl` 并开启 Gradle Configuration Cache。
-- **纯开源 PDF 高级编辑、音视频多段拆分/抽帧与二维码/条码（共 38 个工作台）**：新增 PDF 插入空白 A4 页、跨文档抽页合并与目录大纲书签；音视频多段拆分 ZIP 与精准抽帧（`WORKFLOW_VIDEO_FRAMES`）；以及纯 Java ZXing 二维码/条码生成与扫描（`WORKFLOW_QR_BARCODE`）。
-- **WCAG 2.1 AA 对比度、TalkBack 与 48dp 热区**：单色与双色主题全面校准至 `>= 4.5:1` 对比度，补齐全站 `>= 48dp` 触控热区、可滚动表单与 `ImeAction` 键盘校验、TalkBack 语义朗读、减弱动态效果及 Android 13+ 分应用语言同步。
-- **Stage 5 安全、防 OOM、状态/并发与隐私纵深加固**：修复 16 处异常吞没，加固 HTML/URL/OFD/OOXML/XLSX/XZ/OLE2/WOFF2/SVG 边界与 `SafeBitmapDecoder` 内存上限；引入内存级 `TaskPasswordVault` 避免密码落盘，加固 CAS/FGS 超时与 `AtomicFile` 持久化，切换 V2+V3 签名并通过双风味 384/384 单元测试及 Android 16 实机仪器测试。
+- **单一完整版发布**：统一提供单一完整发布版本，内置离线中/日/韩/英 OCR、RAR 解压以及隔离实现的 GitHub Releases 应用内更新器（强制校验 SHA-256 与签名证书固定指纹）。
+- **无闪烁切换语言与流程导航修复**：修复切换应用语言时的短暂黑屏闪烁，统一流程运行页右上角「编辑/删除」字重与配色，支持从流程详情进入编辑后直接返回原流程页，并加入未保存修改提醒。
+- **安全、防 OOM、持久化与隐私纵深加固**：修复 `v1.4.0` 全部 P0/P1（OLE2/PPT/PDF 涂黑/EML/HTML/URI 预算），加固桌面微件隐私模式与锁屏通知遮蔽，补充 `network_security_config` 与 `data_extraction_rules` 声明及 `AtomicFile`/`isFinite()` 防护。
+- **无障碍、紧凑卡片与工程防线升级**：修复大字号导航栏裁剪、双滑块与翻页按钮 TalkBack 语义，折叠已完成任务卡片空白底栏，全量本地化 5 语种流程校验文案，并接入 Detekt 2.0、Konsist AST 与 17 张 Roborazzi 黄金快照。
 
 ## 特性
 
@@ -69,23 +68,19 @@
 
 前往 [GitHub Releases](https://github.com/luckvyrth/OmniFormat/releases/latest) 下载最新正式包，支持 **Android 9.0（API 28）** 及以上系统，无需 Google Play 服务。
 
-| 版本 | 安装包 | 架构与体积 | 说明 |
-| --- | --- | --- | --- |
-| **Full** | `app-full-arm64-v8a-release.apk` | ARM64（约 57.4 MB） | **推荐**：现代安卓手机和平板，含离线 OCR、RAR 与经校验的应用内更新。 |
-| **Full** | `app-full-universal-release.apk` | 全架构（约 110.8 MB） | 64 位双架构通用包（`arm64-v8a` + `x86_64`），Full 版。 |
-| **Full** | `app-full-x86_64-release.apk` | x86_64（约 65.5 MB） | 适用于 x86_64 模拟器与 Chromebook（Full 版）。 |
-| **FOSS** | `app-foss-arm64-v8a-release.apk` | ARM64（约 42.7 MB） | 纯开源版：**零 `INTERNET`**、**零 `REQUEST_INSTALL_PACKAGES`**，无 ML Kit 与 `junrar`。 |
-| **FOSS** | `app-foss-universal-release.apk` | 全架构（约 85.0 MB） | 64 位双架构通用包（`arm64-v8a` + `x86_64`），FOSS 版。 |
-| **FOSS** | `app-foss-x86_64-release.apk` | x86_64（约 50.2 MB） | 适用于 x86_64 模拟器与 Chromebook（FOSS 版）。 |
+| 安装包 | 架构与体积 | 说明 |
+| --- | --- | --- |
+| `app-arm64-v8a-release.apk` | ARM64（约 57.4 MB） | **推荐**：现代安卓手机和平板，含离线 OCR、RAR 与经校验的应用内更新。 |
+| `app-universal-release.apk` | 全架构（约 110.8 MB） | 64 位双架构通用包（`arm64-v8a` + `x86_64`）。 |
+| `app-x86_64-release.apk` | x86_64（约 65.5 MB） | 适用于 x86_64 模拟器与 Chromebook。 |
 
-**通过 Obtainium 自动追踪更新**：在 [Obtainium](https://github.com/ImranR98/Obtainium) 中直接填入仓库地址 `https://github.com/luckvyrth/OmniFormat`，即可追踪并校验签名版 GitHub Releases 更新（推荐配合零联网权限的 **FOSS** 版使用）。
+**通过 Obtainium 自动追踪更新**：在 [Obtainium](https://github.com/ImranR98/Obtainium) 中直接填入仓库地址 `https://github.com/luckvyrth/OmniFormat`，即可追踪并校验签名版 GitHub Releases 更新。
 
 ## 隐私与离线保证
 
-全部格式转换、离线 OCR 识别（`full` 版）与 PDF/音视频处理均 100% 在本机完成，绝不上传任何用户文件（禁止云端备份 `allowBackup="false"`、剥离全部 `datatransport` 组件，活跃任务密码仅在内存 `TaskPasswordVault` 中驻留）。
+全部格式转换、离线 OCR 识别与 PDF/音视频处理均 100% 在本机完成，绝不上传任何用户文件（禁止云端备份 `allowBackup="false"`、剥离全部 `datatransport` 组件，活跃任务密码仅在内存 `TaskPasswordVault` 中驻留）。
 
-- **FOSS 版（`app-foss-*`）**：在 `app/src/foss/AndroidManifest.xml` 中显式剥离 `INTERNET` 与 `REQUEST_INSTALL_PACKAGES` 权限，彻底排除闭源 ML Kit 与 `junrar`，并由 CI 中的 `scripts/verify_release_apk.py --flavor all` 强制校验零联网权限。
-- **Full 版（`app-full-*`）**：`INTERNET` 与 `REQUEST_INSTALL_PACKAGES` 权限被 [ArchitectureGuardrailTest.kt](app/src/test/java/com/omniformat/app/ArchitectureGuardrailTest.kt) 严格隔离在 [AppUpdateManager.kt](app/src/main/java/com/omniformat/app/data/update/AppUpdateManager.kt) 内，仅在你手动点击「检查更新」或主动开启「启动时自动检查」时访问 GitHub Releases 官方白名单域名，并在本地完成风味匹配、强制 SHA-256 指纹与签名证书固定强校验后调起系统安装。
+`INTERNET` 与 `REQUEST_INSTALL_PACKAGES` 权限被 [ArchitectureKonsistTest.kt](app/src/test/java/com/omniformat/app/ArchitectureKonsistTest.kt) 和 [ArchitectureGuardrailTest.kt](app/src/test/java/com/omniformat/app/ArchitectureGuardrailTest.kt) 严格隔离在 [AppUpdateManager.kt](app/src/main/java/com/omniformat/app/data/update/AppUpdateManager.kt) 内，仅在你手动点击「检查更新」或主动开启「启动时自动检查」时访问 GitHub Releases 官方白名单域名，并在本地完成强制 SHA-256 指纹与签名证书固定强校验后调起系统安装。
 
 ## 源码编译
 
@@ -94,8 +89,8 @@
 ```bash
 git clone https://github.com/luckvyrth/OmniFormat.git
 cd OmniFormat
-./gradlew :app:testFullDebugUnitTest :app:testFossDebugUnitTest
-./gradlew :app:assembleFullRelease :app:assembleFossRelease
+./gradlew :app:detekt :app:testDebugUnitTest :app:verifyRoborazziDebug
+./gradlew :app:assembleRelease
 ```
 
 Release 正式构建需通过根目录 `keystore.properties`（已被 Git 忽略）或环境变量注入正式签名密钥；若仅作本地 debug 签名测试，可显式附加 `-PallowDebugReleaseSign=true`。

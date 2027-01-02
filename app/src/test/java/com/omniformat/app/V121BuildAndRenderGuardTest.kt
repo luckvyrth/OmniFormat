@@ -75,13 +75,13 @@ class V121BuildAndRenderGuardTest {
     @Test
     fun ciWorkflow_runsUnitTestsLintAssembleAndAbiVerification() {
         val ciYml = resolveProjectFile("../.github/workflows/ci.yml").readText(Charsets.UTF_8)
-        val testIdx = ciYml.indexOf(":app:testFullDebugUnitTest")
-        val lintIdx = ciYml.indexOf(":app:lintVitalFullRelease")
-        val assembleIdx = ciYml.indexOf(":app:assembleFullDebug")
+        val testIdx = ciYml.indexOf(":app:testDebugUnitTest")
+        val lintIdx = ciYml.indexOf(":app:lintVitalRelease")
+        val assembleIdx = ciYml.indexOf(":app:assembleDebug")
 
-        assertTrue("CI must run :app:testFullDebugUnitTest and :app:testFossDebugUnitTest", testIdx >= 0 && ciYml.contains(":app:testFossDebugUnitTest"))
-        assertTrue("CI must run :app:lintVitalFullRelease and :app:lintVitalFossRelease after tests", lintIdx > testIdx && ciYml.contains(":app:lintVitalFossRelease"))
-        assertTrue("CI must run :app:assembleFullDebug and :app:assembleFossDebug after lint", assembleIdx > lintIdx && ciYml.contains(":app:assembleFossDebug"))
+        assertTrue("CI must run :app:detekt and :app:testDebugUnitTest", testIdx >= 0 && ciYml.contains(":app:detekt"))
+        assertTrue("CI must run :app:lintVitalRelease after tests", lintIdx > testIdx)
+        assertTrue("CI must run :app:assembleDebug after lint", assembleIdx > lintIdx)
         assertTrue("CI must verify ABI .so integrity", ciYml.contains("libffmpegkit.so") && ciYml.contains("armeabi-v7a"))
     }
 
@@ -93,9 +93,9 @@ class V121BuildAndRenderGuardTest {
         assertFalse("AGSL_SOURCE must not contain uDispersionPx", OmniLiquidGlassShader.AGSL_SOURCE.contains("uDispersionPx"))
         assertFalse("LiquidGlassShader.kt must not contain uDispersionPx", shaderSrc.contains("uDispersionPx"))
         assertFalse("createOpticalRenderEffect must not accept dispersionPx", shaderSrc.contains("dispersionPx"))
-        assertTrue(
-            "OpticalLiquidGlassBackdrop must keep default dispersionScale parameter for caller compatibility",
-            shaderSrc.contains("dispersionScale: Float = 1.0f")
+        assertFalse(
+            "OpticalLiquidGlassBackdrop must remove dead dispersionScale parameter",
+            shaderSrc.contains("dispersionScale")
         )
         assertTrue(
             "OpticalLiquidGlassBackdrop must remember RenderEffect cache",

@@ -56,7 +56,9 @@ data class BackupRestoreSummary(
     val restoredRecipes: Int,
     val restoredPipelines: Int,
     val restoredSignatures: Int,
-    val includedSignatures: Boolean
+    val includedSignatures: Boolean,
+    val truncatedRecipes: Int = 0,
+    val truncatedPipelines: Int = 0
 )
 
 /**
@@ -285,6 +287,7 @@ class OfflineBackupEngine @Inject constructor(
 
             val parsedRecipes = mutableListOf<ConversionRecipe>()
             val recArr = root.optJSONArray("customRecipes")
+            val truncatedRecipes = if (recArr != null) (recArr.length() - 32).coerceAtLeast(0) else 0
             if (recArr != null) {
                 for (i in 0 until recArr.length().coerceAtMost(32)) {
                     recArr.optJSONObject(i)?.let { obj ->
@@ -295,6 +298,7 @@ class OfflineBackupEngine @Inject constructor(
 
             val parsedPipelines = mutableListOf<ConversionPipeline>()
             val pipeArr = root.optJSONArray("customPipelines")
+            val truncatedPipelines = if (pipeArr != null) (pipeArr.length() - 32).coerceAtLeast(0) else 0
             if (pipeArr != null) {
                 for (i in 0 until pipeArr.length().coerceAtMost(32)) {
                     pipeArr.optJSONObject(i)?.let { obj ->
@@ -308,7 +312,18 @@ class OfflineBackupEngine @Inject constructor(
             if (includeSignatures) {
                 val sigDir = File(isolateDir, "signatures")
                 if (sigDir.exists() && sigDir.isDirectory) {
-                    sigDir.listFiles()?.sortedBy { it.name }?.take(MAX_SIGNATURES)?.forEach { f ->
+                    val manifestSigIds = root.optJSONArray("signatureIds")?.let { arr ->
+                        (0 until arr.length()).mapNotNull { idx ->
+                            arr.optString(idx).takeIf { it.isNotBlank() }
+                        }
+                    }
+                    val allFiles = sigDir.listFiles()?.associateBy { it.nameWithoutExtension }.orEmpty()
+                    val orderedFiles = if (!manifestSigIds.isNullOrEmpty()) {
+                        manifestSigIds.mapNotNull { allFiles[it] }.take(MAX_SIGNATURES)
+                    } else {
+                        sigDir.listFiles()?.sortedBy { it.name }?.take(MAX_SIGNATURES).orEmpty()
+                    }
+                    orderedFiles.forEach { f ->
                         if (!f.isFile || !f.canonicalPath.startsWith(isolateCanon)) return@forEach
                         val entryCheck = "signatures/${f.name}"
                         if (!isValidBackupEntryPath(entryCheck)) {
@@ -374,7 +389,10 @@ class OfflineBackupEngine @Inject constructor(
                 )
             }
             runCatching { OmniQuickWidgetProvider.requestRefresh(context) }
-            summary
+            summary.copy(
+                truncatedRecipes = truncatedRecipes,
+                truncatedPipelines = truncatedPipelines
+            )
         } finally {
             runCatching { isolateDir.deleteRecursively() }
             runCatching { rollbackDir?.deleteRecursively() }

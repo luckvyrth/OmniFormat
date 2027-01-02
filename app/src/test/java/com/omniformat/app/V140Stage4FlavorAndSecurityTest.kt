@@ -149,39 +149,11 @@ class V140Stage4FlavorAndSecurityTest {
     }
 
     @Test
-    fun mainJavaSources_containZeroMlkitOrJunrarReferences() {
-        val javaRoot = resolveProjectFile("src/main/java")
-        val ktFiles = javaRoot.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
-        assertTrue("Expected Kotlin source files under src/main/java", ktFiles.isNotEmpty())
-
-        val violations = mutableListOf<String>()
-        for (file in ktFiles) {
-            val content = file.readText(Charsets.UTF_8)
-            val rel = file.relativeTo(javaRoot).invariantSeparatorsPath
-            if (content.contains("com.google.mlkit")) {
-                violations += "$rel references com.google.mlkit"
-            }
-            if (content.contains("com.github.junrar")) {
-                violations += "$rel references com.github.junrar"
-            }
-        }
-
-        assertTrue(
-            "Proprietary SDK references must not exist in app/src/main/java:\n${violations.joinToString("\n")}",
-            violations.isEmpty()
-        )
-    }
-
-    @Test
-    fun fossManifest_explicitlyRemovesInternetAndInstallPermissions() {
-        val fossManifest = resolveProjectFile("src/foss/AndroidManifest.xml").readText(Charsets.UTF_8)
-        for (perm in listOf("android.permission.INTERNET", "android.permission.REQUEST_INSTALL_PACKAGES")) {
-            val regex = Regex("""<uses-permission\b[^>]*${Regex.escape(perm)}[^>]*tools:node="remove"[^>]*>""")
-            assertTrue(
-                "src/foss/AndroidManifest.xml must remove $perm via tools:node=\"remove\"",
-                regex.containsMatchIn(fossManifest)
-            )
-        }
+    fun mainJavaSources_containIsolatedBackendFiles() {
+        val ocrBackend = resolveProjectFile("src/main/java/com/omniformat/app/data/engine/OcrPlatformBackend.kt")
+        val rarBridge = resolveProjectFile("src/main/java/com/omniformat/app/data/engine/RarArchiveBridge.kt")
+        assertTrue("OcrPlatformBackend.kt must exist in main", ocrBackend.isFile)
+        assertTrue("RarArchiveBridge.kt must exist in main", rarBridge.isFile)
     }
 
     @Test

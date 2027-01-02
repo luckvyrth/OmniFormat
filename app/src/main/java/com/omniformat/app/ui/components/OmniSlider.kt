@@ -18,10 +18,13 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -46,9 +49,13 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -56,10 +63,12 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.omniformat.app.domain.model.SliderStyle
 import com.omniformat.app.ui.theme.LocalOmniColors
+import com.omniformat.app.ui.theme.LocalOmniStrings
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
@@ -923,15 +932,21 @@ fun OmniRangeSlider(
     minGap: Float = 100f,
     tickInterval: Float = 1000f,
     onValueChangeFinished: (() -> Unit)? = null,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    startContentDescription: String? = null,
+    endContentDescription: String? = null
 ) {
     val omniColors = LocalOmniColors.current
+    val v140 = LocalOmniStrings.current.v140
+    val resolvedStartDesc = startContentDescription ?: v140.rangeSliderStartDesc
+    val resolvedEndDesc = endContentDescription ?: v140.rangeSliderEndDesc
     val primary = MaterialTheme.colorScheme.primary
     val onPrimary = MaterialTheme.colorScheme.onPrimary
     val isDuotone = omniColors.isDuotoneTheme
     val duotoneThumbBorder = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
     val inactiveTrack = if (isDuotone) omniColors.secondaryCardBackground else omniColors.insetBackground
     val view = LocalView.current
+    val density = LocalDensity.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     val latestRange by rememberUpdatedState(valueRange)
@@ -944,7 +959,7 @@ fun OmniRangeSlider(
     val latestTick by rememberUpdatedState(tickInterval)
 
     val reducedMotion = rememberReducedMotion()
-    var activeThumb by remember { mutableStateOf(0) } // 0 = none, 1 = start, 2 = end
+    var activeThumb by remember { androidx.compose.runtime.mutableIntStateOf(0) } // 0 = none, 1 = start, 2 = end
     val startLift by animateFloatAsState(
         targetValue = if (activeThumb == 1) 1f else 0f,
         animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
@@ -959,34 +974,55 @@ fun OmniRangeSlider(
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f)
     val startFrac = ((value.start - valueRange.start) / span).coerceIn(0f, 1f)
     val endFrac = ((value.endInclusive - valueRange.start) / span).coerceIn(startFrac, 1f)
+    val effectiveGap = minGap.coerceAtMost(span * 0.5f)
+    val a11yStep = (span * 0.05f).coerceAtLeast(effectiveGap.coerceAtLeast(1e-4f))
 
-    Box(
+    fun applyStart(targetValue: Float): Boolean {
+        if (!latestEnabled) return false
+        val rangeSpan = (latestRange.endInclusive - latestRange.start).coerceAtLeast(1e-6f)
+        val gap = latestMinGap.coerceAtMost(rangeSpan * 0.5f)
+        val cur = latestValue
+        val nextStart = targetValue.coerceIn(
+            latestRange.start,
+            (cur.endInclusive - gap).coerceAtLeast(latestRange.start)
+        )
+        if (nextStart != cur.start) {
+            latestOnChange(nextStart..cur.endInclusive)
+            latestOnFinish?.invoke()
+        }
+        return true
+    }
+
+    fun applyEnd(targetValue: Float): Boolean {
+        if (!latestEnabled) return false
+        val rangeSpan = (latestRange.endInclusive - latestRange.start).coerceAtLeast(1e-6f)
+        val gap = latestMinGap.coerceAtMost(rangeSpan * 0.5f)
+        val cur = latestValue
+        val nextEnd = targetValue.coerceIn(
+            (cur.start + gap).coerceAtMost(latestRange.endInclusive),
+            latestRange.endInclusive
+        )
+        if (nextEnd != cur.endInclusive) {
+            latestOnChange(cur.start..nextEnd)
+            latestOnFinish?.invoke()
+        }
+        return true
+    }
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .semantics(mergeDescendants = true) {
+            .semantics {
                 if (!latestEnabled) disabled()
                 stateDescription = "${(startFrac * 100f).roundToInt()}% – ${(endFrac * 100f).roundToInt()}%"
-                progressBarRangeInfo = ProgressBarRangeInfo(
-                    current = latestValue.endInclusive.coerceIn(latestRange.start, latestRange.endInclusive),
-                    range = latestRange
-                )
-                setProgress { targetValue ->
-                    if (!latestEnabled) {
-                        false
-                    } else {
-                        val gap = latestMinGap.coerceAtMost((latestRange.endInclusive - latestRange.start) * 0.5f)
-                        val cur = latestValue
-                        val nextEnd = targetValue.coerceIn(
-                            (cur.start + gap).coerceAtMost(latestRange.endInclusive),
-                            latestRange.endInclusive
-                        )
-                        if (nextEnd != cur.endInclusive) {
-                            latestOnChange(cur.start..nextEnd)
-                            latestOnFinish?.invoke()
-                        }
-                        true
-                    }
+                if (latestEnabled) {
+                    customActions = listOf(
+                        CustomAccessibilityAction(v140.rangeSliderDecreaseStart) { applyStart(latestValue.start - a11yStep) },
+                        CustomAccessibilityAction(v140.rangeSliderIncreaseStart) { applyStart(latestValue.start + a11yStep) },
+                        CustomAccessibilityAction(v140.rangeSliderDecreaseEnd) { applyEnd(latestValue.endInclusive - a11yStep) },
+                        CustomAccessibilityAction(v140.rangeSliderIncreaseEnd) { applyEnd(latestValue.endInclusive + a11yStep) }
+                    )
                 }
             }
             .pointerInput(valueRange) {
@@ -1048,8 +1084,17 @@ fun OmniRangeSlider(
                     }
                 )
             },
-        contentAlignment = Alignment.Center
+        contentAlignment = Alignment.CenterStart
     ) {
+        val totalWidthPx = with(density) { maxWidth.toPx() }
+        val padPx = with(density) { 14.dp.toPx() }
+        val halfThumbPx = with(density) { 24.dp.toPx() }
+        val usablePx = (totalWidthPx - padPx * 2f).coerceAtLeast(1f)
+        val startThumbX = padPx + (if (isRtl) (1f - startFrac) else startFrac) * usablePx
+        val endThumbX = padPx + (if (isRtl) (1f - endFrac) else endFrac) * usablePx
+        val maxStartRange = (value.endInclusive - effectiveGap).coerceAtLeast(valueRange.start)
+        val minEndRange = (value.start + effectiveGap).coerceAtMost(valueRange.endInclusive)
+
         Canvas(modifier = Modifier.fillMaxWidth().height(40.dp)) {
             val pad = 14.dp.toPx()
             val usable = (size.width - pad * 2f).coerceAtLeast(1f)
@@ -1118,5 +1163,47 @@ fun OmniRangeSlider(
             drawHandle(sx, startLift)
             drawHandle(ex, endLift)
         }
+
+        // Dual independent TalkBack thumb nodes positioned over the rendered start & end handles.
+        Box(
+            modifier = Modifier
+                .absoluteOffset {
+                    IntOffset(
+                        x = (startThumbX - halfThumbPx).coerceIn(0f, (totalWidthPx - halfThumbPx * 2f).coerceAtLeast(0f)).roundToInt(),
+                        y = 0
+                    )
+                }
+                .size(48.dp)
+                .semantics {
+                    contentDescription = resolvedStartDesc
+                    stateDescription = "${(startFrac * 100f).roundToInt()}%"
+                    if (!latestEnabled) disabled()
+                    progressBarRangeInfo = ProgressBarRangeInfo(
+                        current = value.start.coerceIn(valueRange.start, maxStartRange),
+                        range = valueRange.start..maxStartRange
+                    )
+                    setProgress { target -> applyStart(target) }
+                }
+        )
+        Box(
+            modifier = Modifier
+                .absoluteOffset {
+                    IntOffset(
+                        x = (endThumbX - halfThumbPx).coerceIn(0f, (totalWidthPx - halfThumbPx * 2f).coerceAtLeast(0f)).roundToInt(),
+                        y = 0
+                    )
+                }
+                .size(48.dp)
+                .semantics {
+                    contentDescription = resolvedEndDesc
+                    stateDescription = "${(endFrac * 100f).roundToInt()}%"
+                    if (!latestEnabled) disabled()
+                    progressBarRangeInfo = ProgressBarRangeInfo(
+                        current = value.endInclusive.coerceIn(minEndRange, valueRange.endInclusive),
+                        range = minEndRange..valueRange.endInclusive
+                    )
+                    setProgress { target -> applyEnd(target) }
+                }
+        )
     }
 }

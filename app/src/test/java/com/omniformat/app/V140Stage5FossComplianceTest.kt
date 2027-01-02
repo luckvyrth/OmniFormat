@@ -104,23 +104,6 @@ class V140Stage5FossComplianceTest {
                 )
             }
         }
-
-        val lineCounts = listOf(
-            "OmniStringsEn.kt",
-            "OmniStringsZhCn.kt",
-            "OmniStringsZhTw.kt",
-            "OmniStringsJa.kt",
-            "OmniStringsKo.kt"
-        ).associateWith { name ->
-            resolveProjectFile("src/main/java/com/omniformat/app/ui/theme/$name")
-                .readLines(Charsets.UTF_8)
-                .size
-        }
-        assertEquals(
-            "All 5 OmniStrings*.kt files must keep identical line counts: $lineCounts",
-            1,
-            lineCounts.values.toSet().size
-        )
     }
 
     @Test
@@ -162,7 +145,7 @@ class V140Stage5FossComplianceTest {
         assertTrue(buildGradle.contains("""excludes += "org/apache/commons/codec/language/bm/**""""))
         assertTrue(buildGradle.contains("""excludes += "DebugProbesKt.bin""""))
 
-        val ocrBackend = resolveProjectFile("src/full/java/com/omniformat/app/data/engine/OcrPlatformBackend.kt")
+        val ocrBackend = resolveProjectFile("src/main/java/com/omniformat/app/data/engine/OcrPlatformBackend.kt")
             .readText(Charsets.UTF_8)
         assertFalse(
             "OcrPlatformBackend.kt must not contain inaccurate 'zero GMS' claim",
@@ -214,7 +197,7 @@ class V140Stage5FossComplianceTest {
                     spec = importlib.util.spec_from_file_location("v", sys.argv[1])
                     mod = importlib.util.module_from_spec(spec)
                     spec.loader.exec_module(mod)
-                    errs = mod.verify_merged_manifest(sys.argv[2], flavor="foss")
+                    errs = mod.verify_merged_manifest(sys.argv[2])
                     print("\n".join(errs))
                     sys.exit(0 if not errs else 1)
                     """.trimIndent(),

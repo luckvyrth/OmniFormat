@@ -21,16 +21,16 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run JVM unit tests & architecture guardrails
+      - name: "Run Detekt, JVM unit tests & Roborazzi snapshots"
         run: |
           chmod +x gradlew
-          ./gradlew :app:testFullDebugUnitTest :app:testFossDebugUnitTest :app:compileFullDebugAndroidTestKotlin :app:compileFossDebugAndroidTestKotlin --stacktrace
+          ./gradlew :app:detekt :app:testDebugUnitTest :app:verifyRoborazziDebug :app:compileDebugAndroidTestKotlin --stacktrace
 
-      - name: Run Android Lint (Vital Release)
-        run: ./gradlew :app:lintVitalFullRelease :app:lintVitalFossRelease --stacktrace
+      - name: "Run Android Lint (Vital Release)"
+        run: ./gradlew :app:lintVitalRelease --stacktrace
 
       - name: Assemble Debug APKs
-        run: ./gradlew :app:assembleFullDebug :app:assembleFossDebug --stacktrace
+        run: ./gradlew :app:assembleDebug --stacktrace
 
       - name: Verify Debug APK ABI native library integrity
         shell: bash
@@ -38,19 +38,18 @@ jobs:
           python3 - <<'EOF'
           import glob, os, re, sys, zipfile
 
-          apk_paths = sorted(glob.glob("app/build/outputs/apk/*/debug/*.apk"))
+          apk_dir = "app/build/outputs/apk/debug"
+          apk_paths = sorted(glob.glob(os.path.join(apk_dir, "*.apk")))
           if not apk_paths:
-              sys.exit("No debug APKs found in app/build/outputs/apk/*/debug/*.apk")
+              sys.exit(f"No debug APKs found in {apk_dir}")
 
           forbidden_abis = {"armeabi-v7a", "x86"}
           expected_abis = {"arm64-v8a", "x86_64"}
           required_so = {"libffmpegkit.so", "libavcodec.so"}
-          expected_flavors = {"full", "foss"}
           lib_re = re.compile(r"^lib/([^/]+)/([^/]+\.so)$")
 
-          seen_roles_by_flavor = {}
+          seen_roles = set()
           for apk in apk_paths:
-              flavor = os.path.basename(os.path.dirname(os.path.dirname(apk)))
               name = os.path.basename(apk)
               abis = {}
               with zipfile.ZipFile(apk, "r") as zf:
@@ -59,50 +58,44 @@ jobs:
                       if m:
                           abi, so = m.group(1), m.group(2)
                           abis.setdefault(abi, set()).add(so)
-              print(f"[{flavor}] {name}: " + ", ".join(f"{abi}({len(sos)} .so)" for abi, sos in sorted(abis.items())))
+              print(f"{name}: " + ", ".join(f"{abi}({len(sos)} .so)" for abi, sos in sorted(abis.items())))
 
               bad = sorted(set(abis) & forbidden_abis)
               if bad:
-                  sys.exit(f"[{flavor}] {name} contains forbidden 32-bit ABI libraries: {bad}")
+                  sys.exit(f"{name} contains forbidden 32-bit ABI libraries: {bad}")
 
               if "armeabi-v7a" in name or re.search(r"-x86-", name):
-                  sys.exit(f"[{flavor}] Unexpected 32-bit split APK emitted: {name}")
+                  sys.exit(f"Unexpected 32-bit split APK emitted: {name}")
 
-              seen_roles = seen_roles_by_flavor.setdefault(flavor, set())
               if "universal" in name:
                   seen_roles.add("universal")
                   if set(abis) != expected_abis:
-                      sys.exit(f"[{flavor}] {name} expected ABIs {sorted(expected_abis)}, got {sorted(abis)}")
+                      sys.exit(f"{name} expected ABIs {sorted(expected_abis)}, got {sorted(abis)}")
                   for abi in expected_abis:
                       missing = sorted(required_so - abis.get(abi, set()))
                       if missing:
-                          sys.exit(f"[{flavor}] {name} ({abi}) missing required native libs: {missing}")
+                          sys.exit(f"{name} ({abi}) missing required native libs: {missing}")
               else:
                   matched = [abi for abi in expected_abis if abi in name]
                   if len(matched) != 1:
-                      sys.exit(f"[{flavor}] Unexpected debug APK artifact name: {name}")
+                      sys.exit(f"Unexpected debug APK artifact name: {name}")
                   abi = matched[0]
                   seen_roles.add(abi)
                   if set(abis) != {abi}:
-                      sys.exit(f"[{flavor}] {name} expected only ABI {abi}, got {sorted(abis)}")
+                      sys.exit(f"{name} expected only ABI {abi}, got {sorted(abis)}")
                   missing = sorted(required_so - abis.get(abi, set()))
                   if missing:
-                      sys.exit(f"[{flavor}] {name} ({abi}) missing required native libs: {missing}")
-
-          missing_flavors = sorted(expected_flavors - set(seen_roles_by_flavor))
-          if missing_flavors:
-              sys.exit(f"Missing debug APK flavors: {missing_flavors}")
+                      sys.exit(f"{name} ({abi}) missing required native libs: {missing}")
 
           expected_roles = expected_abis | {"universal"}
-          for flavor, seen_roles in sorted(seen_roles_by_flavor.items()):
-              if seen_roles != expected_roles:
-                  sys.exit(f"[{flavor}] Expected APK roles {sorted(expected_roles)}, got {sorted(seen_roles)}")
-          print("ABI native library integrity check passed for full and foss debug APKs.")
+          if seen_roles != expected_roles:
+              sys.exit(f"Expected APK roles {sorted(expected_roles)}, got {sorted(seen_roles)}")
+          print("ABI native library integrity check passed.")
           EOF
 
       - name: Assemble Release APKs
-        run: ./gradlew :app:assembleFullRelease :app:assembleFossRelease --stacktrace
+        run: ./gradlew :app:assembleRelease --stacktrace
 
-      - name: "Verify Release APKs (full & foss flavors: 16KB, permissions, Baseline Profile)"
+      - name: "Verify Release APKs (16KB, permissions, Baseline Profile)"
         shell: bash
-        run: python3 scripts/verify_release_apk.py --flavor all
+        run: python3 scripts/verify_release_apk.py

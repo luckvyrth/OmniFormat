@@ -36,6 +36,7 @@ class OmniQuickWidgetProvider : AppWidgetProvider() {
     companion object {
         private const val PREFS_NAME = "omniformat_widget_state"
         private const val KEY_LATEST_STATUS = "latest_status"
+        private const val KEY_HAS_COMPLETED_TASK = "has_completed_task"
         private const val RC_OPEN_HOME = 9200
         private const val RC_IMPORT = 9201
         private const val RC_OCR = 9202
@@ -43,12 +44,38 @@ class OmniQuickWidgetProvider : AppWidgetProvider() {
 
         fun recordLatestTaskSummary(context: Context, summary: String) {
             runCatching {
-                context.applicationContext
+                val appCtx = context.applicationContext
+                val prefsRepo = runCatching { UserPreferencesRepository(appCtx) }.getOrNull()
+                val hideFilename = if (prefsRepo != null) {
+                    runCatching { prefsRepo.isWidgetHideFilename() }.getOrElse { true }
+                } else {
+                    true
+                }
+                val editor = appCtx
                     .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit()
-                    .putString(KEY_LATEST_STATUS, summary.take(48))
-                    .apply()
+                    .putBoolean(KEY_HAS_COMPLETED_TASK, true)
+                if (hideFilename) {
+                    editor.remove(KEY_LATEST_STATUS)
+                } else {
+                    editor.putString(KEY_LATEST_STATUS, summary.take(48))
+                }
+                editor.apply()
                 requestRefresh(context)
+            }
+        }
+
+        /** Removes any stored plaintext filename while preserving the redacted completion indicator. */
+        fun redactStoredTaskSummary(context: Context) {
+            runCatching {
+                val prefs = context.applicationContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val hadStatus = !prefs.getString(KEY_LATEST_STATUS, null).isNullOrBlank()
+                val editor = prefs.edit().remove(KEY_LATEST_STATUS)
+                if (hadStatus) {
+                    editor.putBoolean(KEY_HAS_COMPLETED_TASK, true)
+                }
+                editor.apply()
             }
         }
 
@@ -58,6 +85,7 @@ class OmniQuickWidgetProvider : AppWidgetProvider() {
                     .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit()
                     .remove(KEY_LATEST_STATUS)
+                    .remove(KEY_HAS_COMPLETED_TASK)
                     .apply()
                 requestRefresh(context)
             }
@@ -89,25 +117,37 @@ class OmniQuickWidgetProvider : AppWidgetProvider() {
 
         private fun readLatestStatus(context: Context): String {
             val appCtx = context.applicationContext
+            val widgetPrefs = runCatching {
+                appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            }.getOrNull()
             val saved = runCatching {
-                appCtx
-                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .getString(KEY_LATEST_STATUS, null)
+                widgetPrefs?.getString(KEY_LATEST_STATUS, null)
             }.getOrNull().orEmpty()
+            val hasCompleted = runCatching {
+                widgetPrefs?.getBoolean(KEY_HAS_COMPLETED_TASK, false) ?: false
+            }.getOrDefault(false)
             val prefsRepo = runCatching { UserPreferencesRepository(appCtx) }.getOrNull()
             val languageOpt = runCatching { prefsRepo?.getAppLanguage() }.getOrNull()
             val hideFilename = if (prefsRepo != null) {
                 runCatching { prefsRepo.isWidgetHideFilename() }.getOrElse { true }
             } else {
-                saved.isNotBlank()
+                saved.isNotBlank() || hasCompleted
             }
-            if (saved.isBlank() && languageOpt == null) {
+            if (hideFilename && widgetPrefs?.contains(KEY_LATEST_STATUS) == true) {
+                redactStoredTaskSummary(appCtx)
+            }
+            val effectiveRaw = when {
+                saved.isNotBlank() -> saved
+                hasCompleted -> "✓"
+                else -> ""
+            }
+            if (effectiveRaw.isBlank() && languageOpt == null) {
                 return appCtx.getString(R.string.widget_idle_status)
             }
             return resolveDisplayStatus(
-                rawStatus = saved,
+                rawStatus = effectiveRaw,
                 hideFilename = hideFilename,
-                language = languageOpt ?: AppLanguage.ZH_CN
+                language = languageOpt ?: UserPreferencesRepository.resolveDefaultLanguage()
             )
         }
 

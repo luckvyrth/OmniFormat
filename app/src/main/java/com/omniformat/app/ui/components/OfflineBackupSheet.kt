@@ -47,6 +47,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.omniformat.app.domain.model.AppLanguage
+import com.omniformat.app.ui.theme.LocalAppLanguage
 import com.omniformat.app.ui.theme.LocalOmniColors
 import com.omniformat.app.ui.theme.LocalOmniStrings
 
@@ -67,12 +68,13 @@ internal fun resolvePasswordToggleDesc(language: AppLanguage, visible: Boolean):
 fun OfflineBackupExportSheet(
     isBusy: Boolean,
     onConfirmExport: (password: String, includeSignatures: Boolean) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    appLanguage: AppLanguage? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
-    val appLanguage = remember(strings) { resolveInspectionAppLanguage(strings) }
+    val resolvedLanguage = appLanguage ?: LocalAppLanguage.current
     val focusManager = LocalFocusManager.current
     val haptic = LocalHapticFeedback.current
     val fieldShape = remember(omniColors.cardCornerRadiusDp) {
@@ -149,7 +151,7 @@ fun OfflineBackupExportSheet(
                             } else {
                                 OmniUiIcons.Visibility
                             },
-                            contentDescription = resolvePasswordToggleDesc(appLanguage, passwordVisible),
+                            contentDescription = resolvePasswordToggleDesc(resolvedLanguage, passwordVisible),
                             tint = if (passwordVisible) {
                                 if (omniColors.isDuotoneTheme) {
                                     MaterialTheme.colorScheme.onPrimaryContainer
@@ -238,11 +240,12 @@ fun OfflineBackupPasswordDialog(
     errorMessage: String?,
     isBusy: Boolean,
     onConfirmPassword: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    appLanguage: AppLanguage? = null
 ) {
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
-    val appLanguage = remember(strings) { resolveInspectionAppLanguage(strings) }
+    val resolvedLanguage = appLanguage ?: LocalAppLanguage.current
     val focusManager = LocalFocusManager.current
     val dialogShape = remember(omniColors.cardCornerRadiusDp) {
         squircleShape(omniColors.cardCornerRadiusDp)
@@ -295,7 +298,7 @@ fun OfflineBackupPasswordDialog(
                                 } else {
                                     OmniUiIcons.Visibility
                                 },
-                                contentDescription = resolvePasswordToggleDesc(appLanguage, passwordVisible),
+                                contentDescription = resolvePasswordToggleDesc(resolvedLanguage, passwordVisible),
                                 tint = if (passwordVisible) {
                                     if (omniColors.isDuotoneTheme) {
                                         MaterialTheme.colorScheme.onPrimaryContainer

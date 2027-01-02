@@ -93,7 +93,7 @@ class AppUpdateManager @Inject constructor(
             CheckResult.Failure(AppUpdateErrorReason.NETWORK_TIMEOUT)
         } catch (_: IOException) {
             CheckResult.Failure(AppUpdateErrorReason.STORAGE_OR_IO)
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             CheckResult.Failure(AppUpdateErrorReason.UNKNOWN)
         } finally {
             runCatching { conn?.disconnect() }
@@ -149,7 +149,7 @@ class AppUpdateManager @Inject constructor(
                     return@withTimeout DownloadResult.Failure(AppUpdateErrorReason.NETWORK_TIMEOUT)
                 } catch (_: SocketTimeoutException) {
                     return@withTimeout DownloadResult.Failure(AppUpdateErrorReason.NETWORK_TIMEOUT)
-                } catch (_: Throwable) {
+                } catch (_: Exception) {
                     null
                 }
                 if (expectedSha256.isNullOrBlank()) {
@@ -251,7 +251,7 @@ class AppUpdateManager @Inject constructor(
             DownloadResult.Failure(AppUpdateErrorReason.NETWORK_TIMEOUT)
         } catch (_: IOException) {
             DownloadResult.Failure(AppUpdateErrorReason.STORAGE_OR_IO)
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             DownloadResult.Failure(AppUpdateErrorReason.UNKNOWN)
         } finally {
             runCatching { conn?.disconnect() }
@@ -356,7 +356,7 @@ class AppUpdateManager @Inject constructor(
                 }
                 val resolved = try {
                     URI(currentUrl).resolve(location).toString()
-                } catch (_: Throwable) {
+                } catch (_: Exception) {
                     throw SecurityException("Malformed redirect location")
                 }
                 if (!isAllowedUpdateUrl(resolved)) {
@@ -638,21 +638,16 @@ class AppUpdateManager @Inject constructor(
                 )
             }
 
-            val flavorToken = if (AppDistribution.isFossFlavor) "-foss-" else "-full-"
             var matchedAsset: ParsedAsset? = null
             var matchedAbi = ""
             for (rawAbi in supportedAbis) {
                 val abi = rawAbi.trim().lowercase(Locale.ROOT)
                 if (abi !in SUPPORTED_RELEASE_ABIS) continue
-                val flavorSuffix = "$flavorToken$abi-release.apk"
-                val legacySuffix = "-$abi-release.apk"
+                val suffix = "-$abi-release.apk"
                 val candidate = parsedAssets.firstOrNull {
-                    isSafeApkAssetName(it.name) && it.name.endsWith(flavorSuffix)
-                } ?: parsedAssets.firstOrNull {
                     isSafeApkAssetName(it.name) &&
                         !it.name.contains("-foss-") &&
-                        !it.name.contains("-full-") &&
-                        it.name.endsWith(legacySuffix)
+                        it.name.endsWith(suffix)
                 }
                 if (candidate != null) {
                     matchedAsset = candidate
@@ -662,13 +657,9 @@ class AppUpdateManager @Inject constructor(
             }
 
             if (matchedAsset == null) {
-                val flavorUniversalSuffix = "${flavorToken}universal-release.apk"
                 val fallback = parsedAssets.firstOrNull {
-                    isSafeApkAssetName(it.name) && it.name.endsWith(flavorUniversalSuffix)
-                } ?: parsedAssets.firstOrNull {
                     isSafeApkAssetName(it.name) &&
                         !it.name.contains("-foss-") &&
-                        !it.name.contains("-full-") &&
                         it.name.endsWith("-universal-release.apk")
                 }
                 if (fallback != null) {

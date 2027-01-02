@@ -153,29 +153,45 @@ internal class EmailArchiveDocumentEngine(
     private fun resolveInlineCidReferences(html: String?, parts: List<MimePart>): String? {
         if (html == null) return null
         var result: String = DocumentConverter.sanitizeUntrustedHtml(html)
+        var totalInlineBytes = 0L
         parts.forEach { part ->
+            val remainingBudget = MAX_TOTAL_INLINE_IMAGE_BYTES - totalInlineBytes
+            if (remainingBudget <= 0L) return@forEach
             val cid = part.contentId
             val loc = part.contentLocation
             val safeMime = DocumentConverter.normalizeAllowedDataImageMime(part.contentType)
             if (safeMime != null && (cid.isNotBlank() || loc.isNotBlank())) {
+                val cidReferenced = cid.isNotBlank() && result.contains("cid:$cid", ignoreCase = true)
+                val locReferenced = loc.isNotBlank() && result.contains(loc, ignoreCase = true)
+                if (!cidReferenced && !locReferenced) return@forEach
                 val decodedBytes = decodeMimeBodyBytes(part)
-                if (decodedBytes.isEmpty() || decodedBytes.size > DocumentConverter.MAX_INLINE_DATA_IMAGE_BYTES) {
+                if (decodedBytes.isEmpty() ||
+                    decodedBytes.size > DocumentConverter.MAX_INLINE_DATA_IMAGE_BYTES ||
+                    decodedBytes.size.toLong() > remainingBudget
+                ) {
                     return@forEach
                 }
                 val dataUri = "data:$safeMime;base64," + Base64.getEncoder().encodeToString(decodedBytes)
-                if (cid.isNotBlank()) {
-                    val escapedCid = Regex.escape("cid:$cid")
-                    result = Regex("""(\b(?:src|href)\s*=\s*["'])$escapedCid(["'])""", RegexOption.IGNORE_CASE)
-                        .replace(result) { m -> "${m.groupValues[1]}$dataUri${m.groupValues[2]}" }
-                    result = Regex("""(url\(\s*["']?)$escapedCid(["']?\s*\))""", RegexOption.IGNORE_CASE)
-                        .replace(result) { m -> "${m.groupValues[1]}$dataUri${m.groupValues[2]}" }
+                val imgSize = decodedBytes.size.toLong()
+                fun replaceIfWithinBudget(regex: Regex) {
+                    result = regex.replace(result) { m ->
+                        if (totalInlineBytes + imgSize <= MAX_TOTAL_INLINE_IMAGE_BYTES) {
+                            totalInlineBytes += imgSize
+                            "${m.groupValues[1]}$dataUri${m.groupValues[2]}"
+                        } else {
+                            m.value
+                        }
+                    }
                 }
-                if (loc.isNotBlank()) {
+                if (cidReferenced) {
+                    val escapedCid = Regex.escape("cid:$cid")
+                    replaceIfWithinBudget(Regex("""(\b(?:src|href)\s*=\s*["'])$escapedCid(["'])""", RegexOption.IGNORE_CASE))
+                    replaceIfWithinBudget(Regex("""(url\(\s*["']?)$escapedCid(["']?\s*\))""", RegexOption.IGNORE_CASE))
+                }
+                if (locReferenced) {
                     val escapedLoc = Regex.escape(loc)
-                    result = Regex("""(\b(?:src|href)\s*=\s*["'])$escapedLoc(["'])""", RegexOption.IGNORE_CASE)
-                        .replace(result) { m -> "${m.groupValues[1]}$dataUri${m.groupValues[2]}" }
-                    result = Regex("""(url\(\s*["']?)$escapedLoc(["']?\s*\))""", RegexOption.IGNORE_CASE)
-                        .replace(result) { m -> "${m.groupValues[1]}$dataUri${m.groupValues[2]}" }
+                    replaceIfWithinBudget(Regex("""(\b(?:src|href)\s*=\s*["'])$escapedLoc(["'])""", RegexOption.IGNORE_CASE))
+                    replaceIfWithinBudget(Regex("""(url\(\s*["']?)$escapedLoc(["']?\s*\))""", RegexOption.IGNORE_CASE))
                 }
             }
         }
@@ -198,7 +214,8 @@ internal class EmailArchiveDocumentEngine(
         return MimePart(headers, bodyBytes)
     }
 
-    private fun flattenMimeParts(part: MimePart): List<MimePart> {
+    private fun flattenMimeParts(part: MimePart, depth: Int = 0): List<MimePart> {
+        if (depth >= MAX_MIME_DEPTH) return listOf(part)
         val boundary = part.boundary
         if (part.contentType.startsWith("multipart/") && !boundary.isNullOrBlank()) {
             val rawText = String(part.rawBody, Charsets.ISO_8859_1)
@@ -210,9 +227,15 @@ internal class EmailArchiveDocumentEngine(
                     val startMatch = matches[idx]
                     if (startMatch.groupValues[1] == "--") break
                     val endMatch = matches[idx + 1]
-                    val segment = rawText.substring(startMatch.range.last + 1, endMatch.range.first)
+                    val sliceStart = startMatch.range.last + 1
+                    val sliceEnd = endMatch.range.first
+                    if (sliceStart > sliceEnd) continue
+                    val segment = rawText.substring(sliceStart, sliceEnd)
                     if (segment.isNotEmpty()) {
-                        children += flattenMimeParts(parseMimePart(segment.toByteArray(Charsets.ISO_8859_1)))
+                        children += flattenMimeParts(
+                            parseMimePart(segment.toByteArray(Charsets.ISO_8859_1)),
+                            depth + 1
+                        )
                     }
                     if (endMatch.groupValues[1] == "--") break
                 }
@@ -305,6 +328,9 @@ internal class EmailArchiveDocumentEngine(
     }
 
     companion object {
+        internal const val MAX_MIME_DEPTH = 16
+        internal const val MAX_TOTAL_INLINE_IMAGE_BYTES = 32L * 1024L * 1024L
+
         internal fun extractHeaderParam(headerValue: String?, paramName: String): String? {
             if (headerValue.isNullOrBlank()) return null
             val regex = Regex("(?:^|;)\\s*$paramName\\s*=\\s*(?:\"([^\"]*)\"|([^;\\s]+))", RegexOption.IGNORE_CASE)

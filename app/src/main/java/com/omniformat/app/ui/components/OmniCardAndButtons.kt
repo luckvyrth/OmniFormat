@@ -298,7 +298,6 @@ fun GlassIconButton(
                     refraction = 3.dp,
                     magnification = 1.0f,
                     blurOverride = 12.dp,
-                    dispersionScale = 0f,
                     originProvider = { buttonOrigin.value },
                     modifier = Modifier.matchParentSize()
                 )

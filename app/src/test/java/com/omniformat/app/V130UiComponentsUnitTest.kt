@@ -125,7 +125,7 @@ class V130UiComponentsUnitTest {
         assertTrue("TaskRecordCard.kt must render OmniUiIcons.Info", taskCardSrc.contains("OmniUiIcons.Info"))
         assertTrue(
             "TaskRecordCard.kt must localize inspection contentDescription",
-            taskCardSrc.contains("inspectionDialogCopy(resolveInspectionAppLanguage(strings)).title")
+            taskCardSrc.contains("inspectionDialogCopy(strings).title")
         )
         assertTrue(
             "TaskRecordCard.kt Info button must enforce widthIn(min = 28.dp)",

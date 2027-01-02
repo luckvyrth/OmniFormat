@@ -1,0 +1,394 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>ComplexCondition:AnimatedWebpEncoder.kt:AnimatedWebpEncoder$singleWebp[0] != 'R'.code.toByte() || singleWebp[1] != 'I'.code.toByte() || singleWebp[2] != 'F'.code.toByte() || singleWebp[3] != 'F'.code.toByte() || singleWebp[8] != 'W'.code.toByte() || singleWebp[9] != 'E'.code.toByte() || singleWebp[10] != 'B'.code.toByte() || singleWebp[11] != 'P'.code.toByte()</ID>
+    <ID>ComplexCondition:AppUpdateManager.kt:AppUpdateManager$lastReportedBytes &lt; 0L || downloadedBytes - lastReportedBytes &gt;= PROGRESS_REPORT_STEP_BYTES || (totalBytes &gt; 0L &amp;&amp; downloadedBytes == totalBytes)</ID>
+    <ID>ComplexCondition:AppUpdateManager.kt:AppUpdateManager.Companion$(uriPort != -1 &amp;&amp; uriPort != 443) || (urlPort != -1 &amp;&amp; urlPort != 443)</ID>
+    <ID>ComplexCondition:AppUpdateManager.kt:AppUpdateManager.Companion$rawPath.contains("..") || rawPath.contains("%2e", ignoreCase = true) || rawPath.contains("%2f", ignoreCase = true) || rawPath.contains("%5c", ignoreCase = true)</ID>
+    <ID>ComplexCondition:ArchiveConverter.kt:ArchiveConverter$err is ConversionException || err is CancellationException || err is IllegalArgumentException || err is Error</ID>
+    <ID>ComplexCondition:ArchiveConverter.kt:ArchiveConverter.Companion$bytes.size &gt;= 3 &amp;&amp; bytes[0] == 0xEF.toByte() &amp;&amp; bytes[1] == 0xBB.toByte() &amp;&amp; bytes[2] == 0xBF.toByte()</ID>
+    <ID>ComplexCondition:BarcodeCodecEngine.kt:BarcodeCodecEngine.Companion$width &lt;= 0 || height &lt;= 0 || width &gt; MAX_EXPORT_SIZE_PX || height &gt; MAX_EXPORT_SIZE_PX</ID>
+    <ID>ComplexCondition:BrotliLiteEncoder.kt:BrotliLiteEncoder$data[candidate] == b0 &amp;&amp; data[candidate + 1] == b1 &amp;&amp; data[candidate + 2] == b2 &amp;&amp; data[candidate + 3] == b3</ID>
+    <ID>ComplexCondition:BrotliLiteEncoder.kt:BrotliLiteEncoder$len &gt; bestLen || (len == bestLen &amp;&amp; dist == lastDist &amp;&amp; bestDist != lastDist)</ID>
+    <ID>ComplexCondition:CommonConversionConfigSection.kt:!isSingleOutputNameFlow &amp;&amp; totalCount &gt; 1 &amp;&amp; previewTargetFormat != null &amp;&amp; sampleDisplayName != null</ID>
+    <ID>ComplexCondition:ConversionCoordinator.kt:ConversionCoordinator$!allowEmptySources &amp;&amp; (sources.isEmpty() || sources.any { !it.exists() || !it.isFile || !it.canRead() })</ID>
+    <ID>ComplexCondition:ConversionNotifier.kt:ConversionNotifier.Companion$task.isStitchImage || task.isImageWatermark || task.isImageGridSplit || task.isLivePhotoExtract</ID>
+    <ID>ComplexCondition:ConversionWorker.kt:ConversionWorker$latest != null &amp;&amp; latest.status.isActive &amp;&amp; (jobId.isBlank() || latest.jobId == jobId)</ID>
+    <ID>ComplexCondition:ConversionWorker.kt:ConversionWorker$task.sourcePaths.size != 1 || task.sourceFormat.category != MediaCategory.IMAGE || !targetDecodableByImageDecoder || task.isStitchImage || task.isLivePhotoExtract || task.pdfAction == com.omniformat.app.domain.model.PdfTaskAction.A4_LAYOUT</ID>
+    <ID>ComplexCondition:DataCodecSupport.kt:DataCodecSupport$(trimmed.startsWith("\"") &amp;&amp; trimmed.endsWith("\"")) || (trimmed.startsWith("'") &amp;&amp; trimmed.endsWith("'"))</ID>
+    <ID>ComplexCondition:DataCodecSupport.kt:DataCodecSupport$ch == '"' &amp;&amp; !inSingle &amp;&amp; (i == 0 || input[i - 1] != '\\')</ID>
+    <ID>ComplexCondition:DataCodecSupport.kt:DataCodecSupport$ch == '"' &amp;&amp; !inSingle &amp;&amp; (i == 0 || line[i - 1] != '\\')</ID>
+    <ID>ComplexCondition:DataCodecSupport.kt:DataCodecSupport$ch == '"' &amp;&amp; !inSingle &amp;&amp; (i == 0 || text[i - 1] != '\\')</ID>
+    <ID>ComplexCondition:DataCodecSupport.kt:DataCodecSupport$ch == ':' &amp;&amp; !inSingle &amp;&amp; !inDouble &amp;&amp; (i + 1 == text.length || text[i + 1] == ' ')</ID>
+    <ID>ComplexCondition:DataCodecSupport.kt:DataCodecSupport$emitHeader &amp;&amp; prefix.isNotEmpty() &amp;&amp; (scalars.isNotEmpty() || (subTables.isEmpty() &amp;&amp; arrayTables.isEmpty()))</ID>
+    <ID>ComplexCondition:DataCodecSupport.kt:DataCodecSupport$idx &lt; lines.size &amp;&amp; (lines[idx].indent &gt; mapIndent || (lines[idx].indent == mapIndent &amp;&amp; (lines[idx].content == "-" || lines[idx].content.startsWith("- "))))</ID>
+    <ID>ComplexCondition:DataCodecSupport.kt:DataCodecSupport$key.isNotEmpty() &amp;&amp; key.all { it.isLetterOrDigit() || it == '_' || it == '-' }</ID>
+    <ID>ComplexCondition:DataCodecSupport.kt:DataCodecSupport$prefix.isNotEmpty() &amp;&amp; scalars.isNotEmpty() &amp;&amp; (subTables.isNotEmpty() || arrayTables.isNotEmpty())</ID>
+    <ID>ComplexCondition:DataCodecSupport.kt:DataCodecSupport$s.isEmpty() || s.contains('\n') || s.contains(':') || s.contains('#') || s.startsWith('-') || s.startsWith('[') || s.startsWith('{') || s in setOf("true", "false", "null", "~")</ID>
+    <ID>ComplexCondition:DocumentConverter.kt:DocumentConverter$basePrefix != null &amp;&amp; canonicalCand != null &amp;&amp; canonicalCand.startsWith(basePrefix) &amp;&amp; candidate.isFile &amp;&amp; candidate.length() in 1..(16L * 1024L * 1024L)</ID>
+    <ID>ComplexCondition:DocumentConverter.kt:DocumentConverter$block.firstLineIndentPt &gt;= 2f &amp;&amp; ssb.isNotEmpty() &amp;&amp; block.alignment != 1 &amp;&amp; block.alignment != 2</ID>
+    <ID>ComplexCondition:DocumentConverter.kt:DocumentConverter$block.imageWidthPt != null &amp;&amp; block.imageHeightPt != null &amp;&amp; block.imageWidthPt &gt; 4f &amp;&amp; block.imageHeightPt &gt; 4f</ID>
+    <ID>ComplexCondition:DocumentConverter.kt:DocumentConverter.Companion$bytes.size &gt;= 3 &amp;&amp; bytes[0] == 0xEF.toByte() &amp;&amp; bytes[1] == 0xBB.toByte() &amp;&amp; bytes[2] == 0xBF.toByte()</ID>
+    <ID>ComplexCondition:DocxDocumentEngine.kt:DocxDocumentEngine$block.imageWidthPt != null &amp;&amp; block.imageHeightPt != null &amp;&amp; block.imageWidthPt &gt; 4f &amp;&amp; block.imageHeightPt &gt; 4f</ID>
+    <ID>ComplexCondition:DocxDocumentEngine.kt:DocxDocumentEngine$cx != null &amp;&amp; cy != null &amp;&amp; cx &gt; 0L &amp;&amp; cy &gt; 0L</ID>
+    <ID>ComplexCondition:DocxDocumentEngine.kt:DocxDocumentEngine$hasBold || explicitNoBold || run.isItalic || run.isUnderline || run.isStrike || hasFonts || halfPt != null || hasColor</ID>
+    <ID>ComplexCondition:DocxDocumentEngine.kt:DocxDocumentEngine$lineVal != null &amp;&amp; lineVal &gt; 0f &amp;&amp; (rule.isEmpty() || rule == "auto")</ID>
+    <ID>ComplexCondition:DocxDocumentEngine.kt:DocxDocumentEngine$prev != null &amp;&amp; prev.isBold == run.isBold &amp;&amp; prev.isItalic == run.isItalic &amp;&amp; prev.isUnderline == run.isUnderline &amp;&amp; prev.isStrike == run.isStrike &amp;&amp; prev.isCode == run.isCode &amp;&amp; prev.fontSizePt == run.fontSizePt &amp;&amp; prev.colorHex == run.colorHex &amp;&amp; prev.fontFamily == run.fontFamily</ID>
+    <ID>ComplexCondition:DocxDocumentEngine.kt:DocxDocumentEngine$v != null &amp;&amp; v &gt; 0f &amp;&amp; (r.isEmpty() || r == "auto")</ID>
+    <ID>ComplexCondition:DocxDocumentEngine.kt:DocxDocumentEngine$wTw != null &amp;&amp; hTw != null &amp;&amp; wTw &gt; 1000f &amp;&amp; hTw &gt; 1000f</ID>
+    <ID>ComplexCondition:EmailArchiveDocumentEngine.kt:EmailArchiveDocumentEngine$bytes[i] == '\r'.code.toByte() &amp;&amp; bytes[i + 1] == '\n'.code.toByte() &amp;&amp; bytes[i + 2] == '\r'.code.toByte() &amp;&amp; bytes[i + 3] == '\n'.code.toByte()</ID>
+    <ID>ComplexCondition:EmailArchiveDocumentEngine.kt:EmailArchiveDocumentEngine$i + 1 &lt; bytes.size &amp;&amp; bytes[i + 1] == '\r'.code.toByte() &amp;&amp; i + 2 &lt; bytes.size &amp;&amp; bytes[i + 2] == '\n'.code.toByte()</ID>
+    <ID>ComplexCondition:EpubDocumentEngine.kt:EpubDocumentEngine$(block.headingLevel == 1 || block.headingLevel == 2 || isNovelChapterHeading(block.text.trim())) &amp;&amp; block.text.isNotBlank()</ID>
+    <ID>ComplexCondition:EpubDocumentEngine.kt:EpubDocumentEngine$(trimmed.startsWith("# ") || trimmed.startsWith("## ")) &amp;&amp; chapters.isEmpty() &amp;&amp; buffer.isEmpty()</ID>
+    <ID>ComplexCondition:EpubDocumentEngine.kt:EpubDocumentEngine$last == '，' || last == '。' || last == '”' || last == '’' || last == ','</ID>
+    <ID>ComplexCondition:EpubDocumentEngine.kt:EpubDocumentEngine$mediaType.contains("html", ignoreCase = true) || path.endsWith(".xhtml", true) || path.endsWith(".html", true) || path.endsWith(".htm", true)</ID>
+    <ID>ComplexCondition:FontConverter.kt:FontConverter$flavor != SFNT_TRUETYPE &amp;&amp; flavor != SFNT_OTTO &amp;&amp; flavor != SFNT_APPLE_TRUE &amp;&amp; flavor != SFNT_TYP1</ID>
+    <ID>ComplexCondition:FormatSniffer.kt:FormatSniffer$(bytes[0] == 0x49.toByte() &amp;&amp; bytes[1] == 0x49.toByte() &amp;&amp; bytes[2] == 0x2A.toByte() &amp;&amp; bytes[3] == 0x00.toByte()) || (bytes[0] == 0x4D.toByte() &amp;&amp; bytes[1] == 0x4D.toByte() &amp;&amp; bytes[2] == 0x00.toByte() &amp;&amp; bytes[3] == 0x2A.toByte())</ID>
+    <ID>ComplexCondition:FormatSniffer.kt:FormatSniffer$(bytes[0] == 0xFF.toByte() &amp;&amp; bytes[1] == 0xFE.toByte()) || (bytes[0] == 0xFE.toByte() &amp;&amp; bytes[1] == 0xFF.toByte())</ID>
+    <ID>ComplexCondition:FormatSniffer.kt:FormatSniffer$bytes.size &gt;= 12 &amp;&amp; ((bytes[0] == 0x00.toByte() &amp;&amp; bytes[1] == 0x01.toByte() &amp;&amp; bytes[2] == 0x00.toByte() &amp;&amp; bytes[3] == 0x00.toByte()) || bytes.startsWithAscii("true"))</ID>
+    <ID>ComplexCondition:FormatSniffer.kt:FormatSniffer$bytes.size &gt;= 16 &amp;&amp; bytes[0] == 0.toByte() &amp;&amp; bytes[1] == 0.toByte() &amp;&amp; bytes[2] == 1.toByte() &amp;&amp; bytes[3] == 0.toByte()</ID>
+    <ID>ComplexCondition:FormatSniffer.kt:FormatSniffer$bytes.size &gt;= 3 &amp;&amp; bytes[0] == 'P'.code.toByte() &amp;&amp; bytes[1] in '1'.code.toByte()..'6'.code.toByte() &amp;&amp; (bytes[2] == ' '.code.toByte() || bytes[2] == '\n'.code.toByte() || bytes[2] == '\r'.code.toByte() || bytes[2] == '\t'.code.toByte())</ID>
+    <ID>ComplexCondition:FormatSniffer.kt:FormatSniffer$bytes.size &gt;= 377 &amp;&amp; bytes[0] == 0x47.toByte() &amp;&amp; bytes[188] == 0x47.toByte() &amp;&amp; bytes[376] == 0x47.toByte()</ID>
+    <ID>ComplexCondition:FormatSniffer.kt:FormatSniffer$bytes.size &gt;= 6 &amp;&amp; bytes.startsWithAscii("8BPS") &amp;&amp; bytes[4] == 0.toByte() &amp;&amp; (bytes[5] == 1.toByte() || bytes[5] == 2.toByte())</ID>
+    <ID>ComplexCondition:FormatSniffer.kt:FormatSniffer$bytes.size &gt;= 6 &amp;&amp; bytes[0] == 0x0B.toByte() &amp;&amp; bytes[1] == 0x77.toByte() &amp;&amp; ((bytes[4].toInt() and 0xC0) ushr 6) != 3</ID>
+    <ID>ComplexCondition:FormatSniffer.kt:FormatSniffer$bytes.size &gt;= 6 &amp;&amp; bytes[0] == 0x37.toByte() &amp;&amp; bytes[1] == 0x7A.toByte() &amp;&amp; bytes[2] == 0xBC.toByte() &amp;&amp; bytes[3] == 0xAF.toByte() &amp;&amp; bytes[4] == 0x27.toByte() &amp;&amp; bytes[5] == 0x1C.toByte()</ID>
+    <ID>ComplexCondition:FormatSniffer.kt:FormatSniffer$bytes.size &gt;= 6 &amp;&amp; bytes[0] == 0x52.toByte() &amp;&amp; bytes[1] == 0x61.toByte() &amp;&amp; bytes[2] == 0x72.toByte() &amp;&amp; bytes[3] == 0x21.toByte() &amp;&amp; bytes[4] == 0x1A.toByte() &amp;&amp; bytes[5] == 0x07.toByte()</ID>
+    <ID>ComplexCondition:FormatSniffer.kt:FormatSniffer$bytes.size &gt;= 6 &amp;&amp; bytes[0] == 0xFD.toByte() &amp;&amp; bytes[1] == 0x37.toByte() &amp;&amp; bytes[2] == 0x7A.toByte() &amp;&amp; bytes[3] == 0x58.toByte() &amp;&amp; bytes[4] == 0x5A.toByte() &amp;&amp; bytes[5] == 0x00.toByte()</ID>
+    <ID>ComplexCondition:FormatSniffer.kt:FormatSniffer$bytes.size &gt;= 8 &amp;&amp; bytes[0] == 0x89.toByte() &amp;&amp; bytes[1] == 0x50.toByte() &amp;&amp; bytes[2] == 0x4E.toByte() &amp;&amp; bytes[3] == 0x47.toByte()</ID>
+    <ID>ComplexCondition:FormatSniffer.kt:FormatSniffer$bytes[0] == 0x00.toByte() &amp;&amp; bytes[1] == 0x00.toByte() &amp;&amp; bytes[2] == 0x01.toByte() &amp;&amp; bytes[3] == 0xBA.toByte()</ID>
+    <ID>ComplexCondition:FormatSniffer.kt:FormatSniffer$bytes[0] == 0x1A.toByte() &amp;&amp; bytes[1] == 0x45.toByte() &amp;&amp; bytes[2] == 0xDF.toByte() &amp;&amp; bytes[3] == 0xA3.toByte()</ID>
+    <ID>ComplexCondition:FormatSniffer.kt:FormatSniffer$bytes[0] == 0x46.toByte() &amp;&amp; bytes[1] == 0x4C.toByte() &amp;&amp; bytes[2] == 0x56.toByte() &amp;&amp; bytes[3] == 0x01.toByte()</ID>
+    <ID>ComplexCondition:FormatSniffer.kt:FormatSniffer$bytes[0] == 0x50.toByte() &amp;&amp; bytes[1] == 0x4B.toByte() &amp;&amp; ((bytes[2] == 0x03.toByte() &amp;&amp; bytes[3] == 0x04.toByte()) || (bytes[2] == 0x05.toByte() &amp;&amp; bytes[3] == 0x06.toByte()))</ID>
+    <ID>ComplexCondition:FormatSniffer.kt:FormatSniffer$extFormat != null &amp;&amp; extFormat != FileFormat.PDF &amp;&amp; extFormat !in LEGACY_OFFICE_FORMATS &amp;&amp; extFormat !in ZIP_CONTAINER_FORMATS &amp;&amp; extFormat.category in TEXT_OR_DATA_CATEGORIES</ID>
+    <ID>ComplexCondition:HomeTabContent.kt:(showFilterToggle &amp;&amp; onToggleFilter != null) || (showSelectToggle &amp;&amp; onToggleSelectMode != null)</ID>
+    <ID>ComplexCondition:HomeTabContent.kt:recentTasks.isNotEmpty() &amp;&amp; (historyFilterExpanded || historySearchQuery.isNotBlank() || selectedHistoryFilter != HomeHistoryFilter.ALL)</ID>
+    <ID>ComplexCondition:ImageConverter.kt:ImageConverter$(sourceFormat == FileFormat.GIF || sourceFormat == FileFormat.APNG) &amp;&amp; targetFormat == FileFormat.WEBP &amp;&amp; !editOptions.hasAnyTransform</ID>
+    <ID>ComplexCondition:ImageConverter.kt:ImageConverter$minX == 0 &amp;&amp; minY == 0 &amp;&amp; maxX == w - 1 &amp;&amp; maxY == h - 1</ID>
+    <ID>ComplexCondition:ImageConverter.kt:ImageConverter$orientation == ExifInterface.ORIENTATION_ROTATE_90 || orientation == ExifInterface.ORIENTATION_ROTATE_270 || orientation == ExifInterface.ORIENTATION_TRANSPOSE || orientation == ExifInterface.ORIENTATION_TRANSVERSE</ID>
+    <ID>ComplexCondition:ImagePrivacyAndLivePhotoEngine.kt:ImagePrivacyAndLivePhotoEngine$boxStart &gt; 0L &amp;&amp; scanBuf[k + 4] == 'f'.code.toByte() &amp;&amp; scanBuf[k + 5] == 't'.code.toByte() &amp;&amp; scanBuf[k + 6] == 'y'.code.toByte() &amp;&amp; scanBuf[k + 7] == 'p'.code.toByte() &amp;&amp; isFtypBoxAt(scanBuf, k, requireVideoBrand = isHeic)</ID>
+    <ID>ComplexCondition:ImagePrivacyAndLivePhotoEngine.kt:ImagePrivacyAndLivePhotoEngine$bytes[4] != 'f'.code.toByte() || bytes[5] != 't'.code.toByte() || bytes[6] != 'y'.code.toByte() || bytes[7] != 'p'.code.toByte()</ID>
+    <ID>ComplexCondition:ImagePrivacyAndLivePhotoEngine.kt:ImagePrivacyAndLivePhotoEngine$bytes[i] == 'f'.code.toByte() &amp;&amp; bytes[i + 1] == 't'.code.toByte() &amp;&amp; bytes[i + 2] == 'y'.code.toByte() &amp;&amp; bytes[i + 3] == 'p'.code.toByte()</ID>
+    <ID>ComplexCondition:ImagePrivacyAndLivePhotoEngine.kt:ImagePrivacyAndLivePhotoEngine.Companion$idx &lt; bytes.size &amp;&amp; (bytes[idx] == ' '.code.toByte() || bytes[idx] == '\n'.code.toByte() || bytes[idx] == '\r'.code.toByte() || bytes[idx] == '\t'.code.toByte())</ID>
+    <ID>ComplexCondition:ImagePrivacyAndLivePhotoEngine.kt:ImagePrivacyAndLivePhotoEngine.Companion$w &lt;= 0 || h &lt;= 0 || w &gt; 12000 || h &gt; 12000</ID>
+    <ID>ComplexCondition:ImagePrivacyAndLivePhotoEngine.kt:ImagePrivacyAndLivePhotoEngine.Companion$width &lt;= 0 || height &lt;= 0 || width &gt; 12000 || height &gt; 12000</ID>
+    <ID>ComplexCondition:LegacyDocParser.kt:LegacyDocParser$data[i] == 0x89.toByte() &amp;&amp; data[i + 1] == 0x50.toByte() &amp;&amp; data[i + 2] == 0x4E.toByte() &amp;&amp; data[i + 3] == 0x47.toByte() &amp;&amp; data[i + 4] == 0x0D.toByte() &amp;&amp; data[i + 5] == 0x0A.toByte() &amp;&amp; data[i + 6] == 0x1A.toByte() &amp;&amp; data[i + 7] == 0x0A.toByte()</ID>
+    <ID>ComplexCondition:LegacyDocParser.kt:LegacyDocParser$m == 0xE0 || m == 0xE1 || m == 0xDB || m == 0xC0 || m == 0xC2</ID>
+    <ID>ComplexCondition:LegacyOle2Container.kt:Ole2CompoundFile.Companion$current in fat.indices &amp;&amp; current != END_OF_CHAIN &amp;&amp; chain.size &lt; MAX_CHAIN_SECTORS &amp;&amp; seen.add(current)</ID>
+    <ID>ComplexCondition:LegacyOle2Container.kt:Ole2CompoundFile.Companion$difatSect &gt;= 0 &amp;&amp; remaining &gt; 0 &amp;&amp; seenDifat.add(difatSect) &amp;&amp; ids.size &lt; MAX_FAT_SECTORS</ID>
+    <ID>ComplexCondition:LegacyOle2Container.kt:Ole2CompoundFile.Companion$difatSect &gt;= 0 &amp;&amp; remainingDifat &gt; 0 &amp;&amp; seenDifat.add(difatSect) &amp;&amp; fatSectIds.size &lt; MAX_PEEK_FAT_SECTORS</ID>
+    <ID>ComplexCondition:MediaConverter.kt:MediaConverter$(sourceFormat.category == MediaCategory.VIDEO || sourceFormat == FileFormat.GIF || sourceFormat == FileFormat.APNG) &amp;&amp; targetFormat == FileFormat.WEBP</ID>
+    <ID>ComplexCondition:MediaConverter.kt:MediaConverter$probed.durationMs &gt; 0L &amp;&amp; kotlin.math.abs(clampedSpeed - 1.0f) &gt;= 0.01f &amp;&amp; (targetFormat.category == MediaCategory.AUDIO || targetFormat.category == MediaCategory.VIDEO)</ID>
+    <ID>ComplexCondition:MediaFileInspector.kt:MediaFileInspector.Companion$readLen &gt;= 6 &amp;&amp; (magicInt == 0x00010000 || tag == "true" || tag == "OTTO")</ID>
+    <ID>ComplexCondition:OcrLayoutBuilder.kt:OcrLayoutBuilder$jumpedColumn || largeVerticalGap || newParagraphIndent || prevWasShortCompleteSentence || alignChanged</ID>
+    <ID>ComplexCondition:OcrLayoutBuilder.kt:OcrLayoutBuilder$leftCount &gt;= 3 &amp;&amp; rightCount &gt;= 3 &amp;&amp; crossNarrowCount &lt;= 2 &amp;&amp; crossNarrowCount &lt; min(leftCount, rightCount)</ID>
+    <ID>ComplexCondition:OcrLayoutBuilder.kt:OcrLayoutBuilder$looksCenteredTitle || (row.cells.size == 1 &amp;&amp; isTallLine &amp;&amp; isShortLine) || looksChapterHeading</ID>
+    <ID>ComplexCondition:OcrLayoutBuilder.kt:OcrLayoutBuilder$marker == "•" || marker == "·" || marker == "●" || marker == "▪" || marker == "◦" || marker == "-" || marker == "*"</ID>
+    <ID>ComplexCondition:OcrLayoutBuilder.kt:OcrLayoutBuilder$prevLast == '-' &amp;&amp; sb.length &gt;= 2 &amp;&amp; sb[sb.length - 2].isLetter() &amp;&amp; nextFirst.isLetter()</ID>
+    <ID>ComplexCondition:OfficeDocumentEngine.kt:OfficeOoxmlSupport$bytes.size &gt;= 10 &amp;&amp; bytes[0] == 'G'.code.toByte() &amp;&amp; bytes[1] == 'I'.code.toByte() &amp;&amp; bytes[2] == 'F'.code.toByte()</ID>
+    <ID>ComplexCondition:OfficeDocumentEngine.kt:OfficeOoxmlSupport$bytes.size &gt;= 24 &amp;&amp; bytes[0] == 0x89.toByte() &amp;&amp; bytes[1] == 0x50.toByte() &amp;&amp; bytes[2] == 0x4E.toByte() &amp;&amp; bytes[3] == 0x47.toByte()</ID>
+    <ID>ComplexCondition:OfflineOcrEngine.kt:OfflineOcrEngine$estW &lt;= 0L || estH &lt;= 0L || estW &gt; maxSide || estH &gt; maxSide || estW * estH &gt; maxPixels</ID>
+    <ID>ComplexCondition:OfflineOcrEngine.kt:OfflineOcrEngine.Companion$origWidthPt != null &amp;&amp; origHeightPt != null &amp;&amp; origWidthPt &gt; 36f &amp;&amp; origHeightPt &gt; 36f</ID>
+    <ID>ComplexCondition:PdfLayoutExtractor.kt:PdfLayoutExtractor$!prevEndedShort &amp;&amp; nextLine.segments.size == 1 &amp;&amp; parseListPrefix(nextLine.text) == null &amp;&amp; !SECTION_HEADING_REGEX.matches(nextLine.text.trim()) &amp;&amp; abs(nextLine.xLeft - firstLine.xLeft) &lt;= 8f &amp;&amp; baselineStep &lt;= firstLine.fontSizePt * 1.85f &amp;&amp; abs(nextLine.fontSizePt - firstLine.fontSizePt) &lt;= 1.0f &amp;&amp; nextLine.isBold == firstLine.isBold &amp;&amp; nextAlign == align &amp;&amp; grouped.size &lt; 3</ID>
+    <ID>ComplexCondition:PdfLayoutExtractor.kt:PdfLayoutExtractor$a.xMin - padX &lt;= b.xMax &amp;&amp; a.xMax + padX &gt;= b.xMin &amp;&amp; a.yMin - padY &lt;= b.yMax &amp;&amp; a.yMax + padY &gt;= b.yMin</ID>
+    <ID>ComplexCondition:PdfLayoutExtractor.kt:PdfLayoutExtractor$firstCh != null &amp;&amp; !isCjkChar(lastCh) &amp;&amp; !isCjkChar(firstCh) &amp;&amp; !lastCh.isWhitespace()</ID>
+    <ID>ComplexCondition:PdfLayoutExtractor.kt:PdfLayoutExtractor$isFixedPitch || lower.contains("mono") || lower.contains("courier") || lower.contains("consola") || lower.contains("menlo") || lower.contains("code")</ID>
+    <ID>ComplexCondition:PdfLayoutExtractor.kt:PdfLayoutExtractor$isSerifFlag || lower.contains("serif") || lower.contains("times") || lower.contains("georgia") || lower.contains("song") || lower.contains("simsun") || lower.contains("mincho") || lower.contains("ming") || lower.contains("fangsong") || lower.contains("kaiti")</ID>
+    <ID>ComplexCondition:PdfLayoutExtractor.kt:PdfLayoutExtractor$prev != null &amp;&amp; prev.isBold == run.isBold &amp;&amp; prev.isItalic == run.isItalic &amp;&amp; prev.isUnderline == run.isUnderline &amp;&amp; prev.isStrike == run.isStrike &amp;&amp; prev.isCode == run.isCode &amp;&amp; prev.colorHex == run.colorHex &amp;&amp; prev.fontFamily == run.fontFamily &amp;&amp; (prev.fontSizePt == run.fontSizePt || (prev.fontSizePt != null &amp;&amp; run.fontSizePt != null &amp;&amp; abs(prev.fontSizePt - run.fontSizePt) &lt;= 0.5f))</ID>
+    <ID>ComplexCondition:PdfLayoutExtractor.kt:PdfLayoutExtractor$prevG != null &amp;&amp; prevG.text == g.text &amp;&amp; abs(g.xLeft - prevG.xLeft) &lt;= 0.6f &amp;&amp; abs(g.yBottom - prevG.yBottom) &lt;= 0.6f</ID>
+    <ID>ComplexCondition:PdfLayoutExtractor.kt:PdfLayoutExtractor.PositionedImageExtractor$estW &lt;= 0L || estH &lt;= 0L || estW &gt; safeMaxSide || estH &gt; safeMaxSide || estW * estH &gt; maxPixels</ID>
+    <ID>ComplexCondition:PdfLayoutExtractor.kt:PdfLayoutExtractor.PositionedImageExtractor$p0 == null || p1 == null || p2 == null || p3 == null</ID>
+    <ID>ComplexCondition:PdfLayoutExtractor.kt:PdfLayoutExtractor.PositionedImageExtractor$x + w &lt; -5f || x &gt; pageWidthPt + 5f || y + h &lt; -5f || y &gt; pageHeightPt + 5f</ID>
+    <ID>ComplexCondition:PdfLayoutExtractor.kt:PdfLayoutExtractor.PositionedImageExtractor$xLeft + drawW &lt; -10f || xLeft &gt; pageWidthPt + 10f || yTop + drawH &lt; -10f || yTop &gt; pageHeightPt + 10f</ID>
+    <ID>ComplexCondition:PdfToolbox.kt:PdfToolbox$estW &lt;= 0L || estH &lt;= 0L || estW &gt; maxImageSide || estH &gt; maxImageSide || estW * estH &gt; maxPixels</ID>
+    <ID>ComplexCondition:PrivacySecurityEngine.kt:PrivacyRedactionMath$i &lt; n &amp;&amp; !xml[i].isWhitespace() &amp;&amp; xml[i] != '/' &amp;&amp; xml[i] != '&gt;'</ID>
+    <ID>ComplexCondition:PrivacySecurityEngine.kt:PrivacyRedactionMath$i &lt; n &amp;&amp; !xml[i].isWhitespace() &amp;&amp; xml[i] != '=' &amp;&amp; xml[i] != '/' &amp;&amp; xml[i] != '&gt;'</ID>
+    <ID>ComplexCondition:PrivacySecurityEngine.kt:PrivacySecurityEngine$kl == "major_brand" || kl == "minor_version" || kl == "compatible_brands" || kl == "language"</ID>
+    <ID>ComplexCondition:RouteBWorkspacePanels.kt:(gx != null &amp;&amp; gx != lastGX) || (gy != null &amp;&amp; gy != lastGY)</ID>
+    <ID>ComplexCondition:SafeBitmapDecoder.kt:SafeBitmapDecoder$bytes.isEmpty() || offset &lt; 0 || length &lt;= 0 || offset &gt; bytes.size - length</ID>
+    <ID>ComplexCondition:SubtitleConverter.kt:SubtitleConverter$firstUpper.startsWith("WEBVTT") || firstUpper.startsWith("NOTE") || firstUpper.startsWith("STYLE") || firstUpper.startsWith("REGION")</ID>
+    <ID>ComplexCondition:ToolOptionsPanelHost.kt:isLosslessWorkflow || isSoftMuxSub || isOcrTextExport || isFastLosslessTrim</ID>
+    <ID>ComplexCondition:ToolOptionsPanelHost.kt:stagedFiles.size &gt; 1 &amp;&amp; selectedTarget == FileFormat.PDF &amp;&amp; stagedFiles.all { it.format.category == MediaCategory.IMAGE } &amp;&amp; !spec.supportsImageReordering</ID>
+    <ID>ComplexCondition:ToolOptionsPanelHost.kt:toolId == ToolWorkspaceId.WORKFLOW_PDF_IMAGES || (toolId == ToolWorkspaceId.CATEGORY_DOCUMENT &amp;&amp; (selectedTarget == FileFormat.PNG || selectedTarget == FileFormat.JPG))</ID>
+    <ID>ComplexCondition:ToolWorkspaceController.kt:ToolWorkspaceController$spec.isArchiveExtractWorkspace &amp;&amp; files.size == 1 &amp;&amp; ws.toolArchiveEntries.isNotEmpty() &amp;&amp; ws.toolArchiveSelectedPaths.isEmpty()</ID>
+    <ID>ComplexCondition:ToolWorkspaceController.kt:ToolWorkspaceController$spec.isMediaTrimWorkspace || spec.isPdfSignWorkspace || spec.isPrivacyRedactWorkspace || spec.isQrBarcodeWorkspace</ID>
+    <ID>ComplexCondition:ToolWorkspaceController.kt:ToolWorkspaceController$wasFirstPdf &amp;&amp; remaining.isNotEmpty() &amp;&amp; (toolId == ToolWorkspaceId.WORKFLOW_PDF_SPLIT || toolId == ToolWorkspaceId.WORKFLOW_PDF_SIGN)</ID>
+    <ID>ComplexCondition:ToolWorkspaceScreen.kt:stagedFiles.size == 1 &amp;&amp; (state.toolArchiveBrowserLoading || state.toolArchiveEntries.isNotEmpty() || state.toolArchiveBrowserError != null)</ID>
+    <ID>ComplexCondition:ToolWorkspaceTaskBuilder.kt:ToolWorkspaceTaskBuilder$isExtractArchive &amp;&amp; targetList.size == 1 &amp;&amp; ws.toolArchiveEntries.isNotEmpty() &amp;&amp; ws.toolArchiveSelectedPaths.size &lt; ws.toolArchiveEntries.size</ID>
+    <ID>ComplexCondition:UriCacheRepository.kt:UriCacheRepository$!allowInternalFileProvider || rawAuthority != selfFileProvider || !normalizedPath.startsWith("/downloads/") || hasParentTraversal || lowerPath.contains("/import_staging/") || lowerPath.contains("/export_temp/")</ID>
+    <ID>ComplexCondition:UriCacheRepository.kt:UriCacheRepository.Companion$rawAuthority == pkg || rawAuthority.startsWith("$pkg.") || hostAuthority == pkg || hostAuthority.startsWith("$pkg.")</ID>
+    <ID>ComplexCondition:XlsxDocumentEngine.kt:XlsxDocumentEngine$(type.isBlank() || type == "n") &amp;&amp; styleIdx != null &amp;&amp; styleIdx in dateStyleIndices</ID>
+    <ID>ComplexCondition:XlsxDocumentEngine.kt:XlsxDocumentEngine$delimiter in cell || '"' in cell || '\n' in cell || '\r' in cell</ID>
+    <ID>ComplexCondition:XlsxDocumentEngine.kt:XlsxDocumentEngine.Companion$first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r' || first == '\n'</ID>
+    <ID>ComposableParamOrder:AboutScreen.kt:@OptIn(ExperimentalLayoutApi::class) @Composable fun AboutScreenContent</ID>
+    <ID>ComposableParamOrder:AdaptiveLayout.kt:@Composable fun FloatingGlassNavRail</ID>
+    <ID>ComposableParamOrder:AppearanceSettingsScreen.kt:@Composable fun AppearanceSettingsScreen</ID>
+    <ID>ComposableParamOrder:CommonConversionConfigSection.kt:@Composable fun OutputFileNameSection</ID>
+    <ID>ComposableParamOrder:CommonConversionConfigSection.kt:@Composable fun TargetFormatHeaderRow</ID>
+    <ID>ComposableParamOrder:ContinueProcessingSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable fun ContinueProcessingSheet</ID>
+    <ID>ComposableParamOrder:ConversionConfigSheet.kt:@Composable fun BatchNameTemplateBar</ID>
+    <ID>ComposableParamOrder:ConversionConfigSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable fun ConversionConfigSheet</ID>
+    <ID>ComposableParamOrder:FormatGridComponents.kt:@Composable fun &lt;T&gt; PrecisionCategoryGrid</ID>
+    <ID>ComposableParamOrder:FormatGridComponents.kt:@Composable fun FormatTargetSelectorGrid</ID>
+    <ID>ComposableParamOrder:GlassSurface.kt:@Composable fun FloatingGlassNavBar</ID>
+    <ID>ComposableParamOrder:HomeTabContent.kt:@Composable private fun BatchBarActionTile</ID>
+    <ID>ComposableParamOrder:MediaSplitAndFramesPanel.kt:@Composable fun VideoFramesOptionsPanel</ID>
+    <ID>ComposableParamOrder:OpenSourceLicensesScreen.kt:@Composable fun OpenSourceLicensesScreen</ID>
+    <ID>ComposableParamOrder:PipelineSheets.kt:@Composable fun PipelineEditorScreen</ID>
+    <ID>ComposableParamOrder:PipelineSheets.kt:@Composable fun PipelineRunnerScreen</ID>
+    <ID>ComposableParamOrder:QrBarcodeWorkspacePanel.kt:@Composable fun QrBarcodeWorkspacePanel</ID>
+    <ID>ComposableParamOrder:QuickShareOverlaySheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable fun QuickShareOverlaySheet</ID>
+    <ID>ComposableParamOrder:RouteCWorkspacePanels.kt:@Composable fun ArchiveEntryBrowserPanel</ID>
+    <ID>ComposableParamOrder:SettingsAndStorageSheet.kt:@Composable fun SettingsCardsColumn</ID>
+    <ID>ComposableParamOrder:SettingsStorageSection.kt:@Composable internal fun SettingsPillActionButton</ID>
+    <ID>ComposableParamOrder:StagedWorkspaceFileCard.kt:@Composable internal fun StagedWorkspaceFileCard</ID>
+    <ID>ComposableParamOrder:TaskRecordCard.kt:@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class) @Composable fun TaskRecordCard</ID>
+    <ID>ComposableParamOrder:ToolWorkspaceScreen.kt:@OptIn(ExperimentalLayoutApi::class) @Composable fun ToolWorkspaceContent</ID>
+    <ID>ComposableParamOrder:ToolsScreen.kt:@Composable fun ToolsTabContent</ID>
+    <ID>ComposableParamOrder:ToolsScreen.kt:@Composable private fun CategoryToolTile</ID>
+    <ID>ComposableParamOrder:ToolsScreen.kt:@Composable private fun ToolboxEntryCard</ID>
+    <ID>ComposableParamOrder:Track1WorkspacePanels.kt:@Composable fun MediaSpeedVolumePanel</ID>
+    <ID>ComposableParamOrder:Track1WorkspacePanels.kt:@Composable fun PdfWatermarkOptionsPanel</ID>
+    <ID>EmptyFunctionBlock:DuotoneThemeTest.kt:DuotoneThemeTest.InMemorySharedPreferences${}</ID>
+    <ID>LambdaParameterInRestartableEffect:HomeScreen.kt:onAction: (OmniUiAction) -&gt; Unit</ID>
+    <ID>LargeClass:ArchiveConverter.kt:ArchiveConverter</ID>
+    <ID>LargeClass:BackupAndUpdateController.kt:BackupAndUpdateController</ID>
+    <ID>LargeClass:Batch2RegressionTest.kt:Batch2RegressionTest</ID>
+    <ID>LargeClass:BrotliLiteEncoder.kt:BrotliLiteEncoder</ID>
+    <ID>LargeClass:ConversionCoordinator.kt:ConversionCoordinator</ID>
+    <ID>LargeClass:ConversionErrorFormatter.kt:ConversionErrorFormatter</ID>
+    <ID>LargeClass:DataCodecSupport.kt:DataCodecSupport</ID>
+    <ID>LargeClass:DocumentConverter.kt:DocumentConverter</ID>
+    <ID>LargeClass:DocumentSuiteEngine.kt:DocumentSuiteEngine</ID>
+    <ID>LargeClass:DocxDocumentEngine.kt:DocxDocumentEngine</ID>
+    <ID>LargeClass:EpubDocumentEngine.kt:EpubDocumentEngine</ID>
+    <ID>LargeClass:FontConverter.kt:FontConverter</ID>
+    <ID>LargeClass:HistoryTaskController.kt:HistoryTaskController</ID>
+    <ID>LargeClass:HomeViewModel.kt:HomeViewModel : ViewModel</ID>
+    <ID>LargeClass:ImageConverter.kt:ImageConverter</ID>
+    <ID>LargeClass:ImagePrivacyAndLivePhotoEngine.kt:ImagePrivacyAndLivePhotoEngine</ID>
+    <ID>LargeClass:MediaConverter.kt:MediaConverter</ID>
+    <ID>LargeClass:MediaFileInspector.kt:MediaFileInspector</ID>
+    <ID>LargeClass:OfdDocumentEngine.kt:OfdDocumentEngine</ID>
+    <ID>LargeClass:OfflineOcrEngine.kt:OfflineOcrEngine</ID>
+    <ID>LargeClass:OmniBrandIcons.kt:OmniBrandIcons</ID>
+    <ID>LargeClass:OmniUiIcons.kt:OmniUiIcons</ID>
+    <ID>LargeClass:PdfLayoutExtractor.kt:PdfLayoutExtractor</ID>
+    <ID>LargeClass:PdfToolbox.kt:PdfToolbox</ID>
+    <ID>LargeClass:PipelineExecutor.kt:PipelineExecutor</ID>
+    <ID>LargeClass:PrivacySecurityEngine.kt:PrivacyRedactionMath</ID>
+    <ID>LargeClass:PrivacySecurityEngine.kt:PrivacySecurityEngine</ID>
+    <ID>LargeClass:TaskRepository.kt:TaskRepository</ID>
+    <ID>LargeClass:ToolWorkspaceController.kt:ToolWorkspaceController</ID>
+    <ID>LargeClass:ToolWorkspaceTaskBuilder.kt:ToolWorkspaceTaskBuilder</ID>
+    <ID>LargeClass:VideoToolbox.kt:VideoToolbox</ID>
+    <ID>LoopWithTooManyJumpStatements:AppUpdateManager.kt:AppUpdateManager$for</ID>
+    <ID>LoopWithTooManyJumpStatements:AppUpdateManager.kt:AppUpdateManager$while</ID>
+    <ID>LoopWithTooManyJumpStatements:AppUpdateManager.kt:AppUpdateManager.Companion$for</ID>
+    <ID>LoopWithTooManyJumpStatements:ArchiveConverter.kt:ArchiveConverter$for</ID>
+    <ID>LoopWithTooManyJumpStatements:ArchiveConverter.kt:ArchiveConverter$while</ID>
+    <ID>LoopWithTooManyJumpStatements:BrotliLiteEncoder.kt:BrotliLiteEncoder$while</ID>
+    <ID>LoopWithTooManyJumpStatements:DataCodecSupport.kt:DataCodecSupport$for</ID>
+    <ID>LoopWithTooManyJumpStatements:DataCodecSupport.kt:DataCodecSupport$while</ID>
+    <ID>LoopWithTooManyJumpStatements:DocumentConverter.kt:DocumentConverter$while</ID>
+    <ID>LoopWithTooManyJumpStatements:DocumentConverter.kt:DocumentConverter.Companion$for</ID>
+    <ID>LoopWithTooManyJumpStatements:DocumentConverter.kt:DocumentConverter.Companion$while</ID>
+    <ID>LoopWithTooManyJumpStatements:DocxDocumentEngine.kt:DocxDocumentEngine$for</ID>
+    <ID>LoopWithTooManyJumpStatements:EmailArchiveDocumentEngine.kt:EmailArchiveDocumentEngine$for</ID>
+    <ID>LoopWithTooManyJumpStatements:ImagePrivacyAndLivePhotoEngine.kt:ImagePrivacyAndLivePhotoEngine$while</ID>
+    <ID>LoopWithTooManyJumpStatements:ImagePrivacyAndLivePhotoEngine.kt:ImagePrivacyAndLivePhotoEngine.Companion$for</ID>
+    <ID>LoopWithTooManyJumpStatements:ImageTargetSizeEngine.kt:ImageTargetSizeEngine$for</ID>
+    <ID>LoopWithTooManyJumpStatements:LegacyDocParser.kt:LegacyDocParser$for</ID>
+    <ID>LoopWithTooManyJumpStatements:LegacyDocParser.kt:LegacyDocParser$while</ID>
+    <ID>LoopWithTooManyJumpStatements:LegacyOfficeBinaryReaders.kt:LegacyXlsParser$while</ID>
+    <ID>LoopWithTooManyJumpStatements:LegacyOle2Container.kt:Ole2CompoundFile$for</ID>
+    <ID>LoopWithTooManyJumpStatements:LegacyOle2Container.kt:Ole2CompoundFile.Companion$for</ID>
+    <ID>LoopWithTooManyJumpStatements:MediaFileInspector.kt:MediaFileInspector$for</ID>
+    <ID>LoopWithTooManyJumpStatements:MediaFileInspector.kt:MediaFileInspector$while</ID>
+    <ID>LoopWithTooManyJumpStatements:MediaStoreOutputWriter.kt:MediaStoreOutputWriter$for</ID>
+    <ID>LoopWithTooManyJumpStatements:OcrLayoutBuilder.kt:OcrLayoutBuilder$for</ID>
+    <ID>LoopWithTooManyJumpStatements:OcrPlatformBackend.kt:OcrPlatformBackend$for</ID>
+    <ID>LoopWithTooManyJumpStatements:OfdDocumentEngine.kt:OfdDocumentEngine$while</ID>
+    <ID>LoopWithTooManyJumpStatements:OfficeDocumentEngine.kt:OfficeOoxmlSupport$while</ID>
+    <ID>LoopWithTooManyJumpStatements:OfflineOcrEngine.kt:OfflineOcrEngine$for</ID>
+    <ID>LoopWithTooManyJumpStatements:PdfLayoutExtractor.kt:PdfLayoutExtractor$for</ID>
+    <ID>LoopWithTooManyJumpStatements:PdfLayoutExtractor.kt:PdfLayoutExtractor$while</ID>
+    <ID>LoopWithTooManyJumpStatements:PdfToolbox.kt:PdfToolbox$for</ID>
+    <ID>LoopWithTooManyJumpStatements:PdfToolbox.kt:PdfToolbox.Companion$for</ID>
+    <ID>LoopWithTooManyJumpStatements:PrivacySecurityEngine.kt:PrivacyRedactionMath$for</ID>
+    <ID>LoopWithTooManyJumpStatements:PrivacySecurityEngine.kt:PrivacyRedactionMath$while</ID>
+    <ID>LoopWithTooManyJumpStatements:PrivacySecurityEngine.kt:PrivacyRedactionMath.&lt;no name provided&gt;$for</ID>
+    <ID>LoopWithTooManyJumpStatements:PrivacySecurityEngine.kt:PrivacySecurityEngine$while</ID>
+    <ID>LoopWithTooManyJumpStatements:RarArchiveBridge.kt:RarArchiveBridge$for</ID>
+    <ID>LoopWithTooManyJumpStatements:RoutePlanner.kt:RoutePlanner$for</ID>
+    <ID>LoopWithTooManyJumpStatements:RoutePlanner.kt:RoutePlanner$while</ID>
+    <ID>LoopWithTooManyJumpStatements:SafeParsingGuards.kt:BoundedStreamReader$while</ID>
+    <ID>LoopWithTooManyJumpStatements:SubtitleConverter.kt:SubtitleConverter$for</ID>
+    <ID>LoopWithTooManyJumpStatements:UriCacheRepository.kt:UriCacheRepository$while</ID>
+    <ID>MatchingDeclarationName:AboutScreen.kt:OmniAboutConfig</ID>
+    <ID>MatchingDeclarationName:FileInspectionDialog.kt:InspectionDialogCopy</ID>
+    <ID>MatchingDeclarationName:LegacyOle2Container.kt:Ole2CompoundFile</ID>
+    <ID>MatchingDeclarationName:OmniSlider.kt:MagneticSnapResult</ID>
+    <ID>MatchingDeclarationName:QrBarcodeWorkspacePanel.kt:BarcodeColorPresets</ID>
+    <ID>MatchingDeclarationName:RouteBWorkspacePanels.kt:RouteBPreviewCache</ID>
+    <ID>ParameterNaming:CommonConversionConfigSection.kt:onToggleEnabled: (Boolean) -&gt; Unit</ID>
+    <ID>ParameterNaming:FormatGridComponents.kt:onToggleExpanded: (() -&gt; Unit)? = null</ID>
+    <ID>ParameterNaming:PipelineSheets.kt:onDirtyStateChanged: (Boolean) -&gt; Unit = {}</ID>
+    <ID>ParameterNaming:PipelineSheets.kt:onHeaderStateChanged: (canSave: Boolean, onSave: () -&gt; Unit) -&gt; Unit = { _, _ -&gt; }</ID>
+    <ID>ParameterNaming:RouteBWorkspacePanels.kt:onSignatureSaved: (String) -&gt; Unit</ID>
+    <ID>RethrowCaughtException:BackupAndUpdateController.kt:BackupAndUpdateController$throw cancel</ID>
+    <ID>StringShouldBeRawString:ArchitectureGuardrailTest.kt:ArchitectureGuardrailTest$"AndroidManifest.xml must remove &lt;$tag android:name=\"$componentName\" tools:node=\"remove\" /&gt;"</ID>
+    <ID>StringShouldBeRawString:AuditFixesRegressionTest.kt:AuditFixesRegressionTest$"P6\n10000 10000\n255\n"</ID>
+    <ID>StringShouldBeRawString:BarcodeCodecEngine.kt:BarcodeCodecEngine.Companion$"&lt;?xml version=\"1.0\" encoding=\"UTF-8\"?&gt;\n"</ID>
+    <ID>StringShouldBeRawString:BarcodeCodecEngine.kt:BarcodeCodecEngine.Companion$"&lt;svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 "</ID>
+    <ID>StringShouldBeRawString:BarcodeCodecEngine.kt:BarcodeCodecEngine.Companion$"\" shape-rendering=\"crispEdges\"&gt;\n"</ID>
+    <ID>StringShouldBeRawString:Batch1RegressionTest.kt:Batch1RegressionTest$"{\\rtf1\\ansi Hello OmniFormat\\par Second paragraph.}"</ID>
+    <ID>StringShouldBeRawString:Batch2RegressionTest.kt:Batch2RegressionTest$"&lt;html&gt;&lt;body&gt;&lt;p&gt;See logo.png in prose&lt;/p&gt;&lt;img src=\"logo.png\"/&gt;&lt;/body&gt;&lt;/html&gt;\r\n"</ID>
+    <ID>StringShouldBeRawString:Batch2RegressionTest.kt:Batch2RegressionTest$"BEGIN:VCARD\nVERSION:2.1\nFN;CHARSET=GBK;ENCODING=QUOTED-PRINTABLE:$gbkHex\nEND:VCARD"</ID>
+    <ID>StringShouldBeRawString:Batch2RegressionTest.kt:Batch2RegressionTest$"Content-Type: multipart/related; boundary=\"b123\"\r\n\r\n"</ID>
+    <ID>StringShouldBeRawString:ConversionErrorFormatter.kt:ConversionErrorFormatter$"[\\u4e00-\\u9fff\\u3400-\\u4dbf]"</ID>
+    <ID>StringShouldBeRawString:DataCodecSupport.kt:DataCodecSupport$"# $title\n\n_(No data)_\n"</ID>
+    <ID>StringShouldBeRawString:DataCodecSupport.kt:DataCodecSupport$"^(\\d{4})(\\d{2})(\\d{2})(?:T(\\d{2})(\\d{2})(\\d{2})?(Z)?)?$"</ID>
+    <ID>StringShouldBeRawString:DocumentConverter.kt:DocumentConverter$"&lt;(style|script|head)[\\s\\S]*?&lt;/\\1&gt;"</ID>
+    <ID>StringShouldBeRawString:DocumentConverter.kt:DocumentConverter$"&lt;(style|script|head|noscript)[\\s\\S]*?&lt;/\\1&gt;"</ID>
+    <ID>StringShouldBeRawString:DocumentConverter.kt:DocumentConverter$"&lt;img src=\"data:$safeMime;base64,$b64\" alt=\"${escapeHtml(block.imageName)}\" style=\"${widthCss}height:auto;border-radius:4px;\"/&gt;"</ID>
+    <ID>StringShouldBeRawString:DocumentConverter.kt:DocumentConverter$"&lt;meta\\s+[^&gt;]*charset\\s*=\\s*['\"]?([a-zA-Z0-9._-]+)['\"]?[^&gt;]*&gt;"</ID>
+    <ID>StringShouldBeRawString:DocumentConverter.kt:DocumentConverter$"&lt;t[hd]\\b[^&gt;]*&gt;([\\s\\S]*?)&lt;/t[hd]&gt;"</ID>
+    <ID>StringShouldBeRawString:DocumentConverter.kt:DocumentConverter$"&lt;tr\\b[^&gt;]*&gt;([\\s\\S]*?)&lt;/tr&gt;"</ID>
+    <ID>StringShouldBeRawString:DocumentConverter.kt:DocumentConverter$"\n\\s*\n"</ID>
+    <ID>StringShouldBeRawString:DocumentConverter.kt:DocumentConverter.Companion$"^!\\[([^\\]]*)\\]\\(([^)]+)\\)$"</ID>
+    <ID>StringShouldBeRawString:DocumentConverter.kt:DocumentConverter.Companion$"^(第[零〇一二两三四五六七八九十百0-9]+[章节条款回]|\\d+(?:\\.\\d+){0,2}[\\s、.])\\s*\\S{2,36}$"</ID>
+    <ID>StringShouldBeRawString:DocumentConverter.kt:DocumentConverter.Companion$"^\\|?\\s*:?-{3,}:?\\s*(?:\\|\\s*:?-{3,}:?\\s*)*\\|?$"</ID>
+    <ID>StringShouldBeRawString:DocumentConverter.kt:DocumentConverter.Companion$"charset\\s*=\\s*['\"]?([a-zA-Z0-9._-]+)"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$" w:line=\"$lineVal\" w:lineRule=\"auto\""</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;/w:tcPr&gt;&lt;w:p&gt;&lt;w:pPr&gt;&lt;w:spacing w:before=\"0\" w:after=\"40\" w:line=\"240\" w:lineRule=\"auto\"/&gt;&lt;/w:pPr&gt;&lt;w:r&gt;&lt;w:rPr&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:bottom w:w=\"80\" w:type=\"dxa\"/&gt;&lt;w:right w:w=\"120\" w:type=\"dxa\"/&gt;&lt;/w:tblCellMar&gt;&lt;/w:tblPr&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:ind w:left=\"180\" w:right=\"180\"/&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/&gt;&lt;/w:tblBorders&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:p&gt;&lt;w:pPr&gt;&lt;w:spacing w:before=\"0\" w:after=\"0\"/&gt;&lt;/w:pPr&gt;&lt;w:r&gt;&lt;w:br w:type=\"page\"/&gt;&lt;/w:r&gt;&lt;/w:p&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:pBdr&gt;&lt;w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"CBD5E1\"/&gt;&lt;/w:pBdr&gt;&lt;/w:pPr&gt;&lt;/w:p&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:pBdr&gt;&lt;w:left w:val=\"single\" w:sz=\"18\" w:space=\"8\" w:color=\"94A3B8\"/&gt;&lt;/w:pBdr&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:rFonts w:ascii=\"$latin\" w:hAnsi=\"$latin\" w:eastAsia=\"$cjk\" w:cs=\"$latin\"/&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F1F5F9\"/&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F3F4F6\"/&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:sz w:val=\"$halfPt\"/&gt;&lt;w:szCs w:val=\"$halfPt\"/&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:sz w:val=\"20\"/&gt;&lt;w:szCs w:val=\"20\"/&gt;&lt;/w:rPr&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:tab w:val=\"left\" w:pos=\"$posTw\"/&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:tbl&gt;&lt;w:tblPr&gt;&lt;w:tblW w:w=\"$contentWidthTwips\" w:type=\"dxa\"/&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:tblBorders&gt;&lt;w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:tblCellMar&gt;&lt;w:top w:w=\"80\" w:type=\"dxa\"/&gt;&lt;w:left w:w=\"120\" w:type=\"dxa\"/&gt;"</ID>
+    <ID>StringShouldBeRawString:DocxDocumentEngine.kt:DocxDocumentEngine$"&lt;w:tc&gt;&lt;w:tcPr&gt;&lt;w:tcW w:w=\"$cellW\" w:type=\"dxa\"/&gt;"</ID>
+    <ID>StringShouldBeRawString:EmailArchiveDocumentEngine.kt:EmailArchiveDocumentEngine$"=\\?([^?]+)\\?([BQ])\\?([^?]*)\\?="</ID>
+    <ID>StringShouldBeRawString:EmailArchiveDocumentEngine.kt:EmailArchiveDocumentEngine$"[\\\\/:*?\"&lt;&gt;|]"</ID>
+    <ID>StringShouldBeRawString:EmailArchiveDocumentEngine.kt:EmailArchiveDocumentEngine.Companion$"(?:^|;)\\s*$paramName\\s*=\\s*(?:\"([^\"]*)\"|([^;\\s]+))"</ID>
+    <ID>StringShouldBeRawString:EpubDocumentEngine.kt:EpubDocumentEngine$"## $secTitle\n\n${lines.joinToString("\n\n")}"</ID>
+    <ID>StringShouldBeRawString:FolderBatchConvertEngine.kt:FolderBatchConvertEngine.Companion$"[*?\"&lt;&gt;|:\\u0000-\\u001F]"</ID>
+    <ID>StringShouldBeRawString:ImagePrivacyAndLivePhotoEngine.kt:ImagePrivacyAndLivePhotoEngine$"MicroVideoOffset=\"(\\d+)\""</ID>
+    <ID>StringShouldBeRawString:LegacyDocParser.kt:LegacyDocParser$"&lt;(style|script|head)[\\s\\S]*?&lt;/\\1&gt;"</ID>
+    <ID>StringShouldBeRawString:LegacyDocParser.kt:LegacyDocParser$"^(第[零〇一二两三四五六七八九十百0-9]+[章节条款回]|\\d+(?:\\.\\d+){0,2}[\\s、.])\\s*\\S{2,38}$"</ID>
+    <ID>StringShouldBeRawString:LegacyDocParser.kt:LegacyDocParser$"boundary=\"?([^\";\\r\\n]+)\"?"</ID>
+    <ID>StringShouldBeRawString:LegacyOfficeBinaryReaders.kt:LegacyXlsParser$"&lt;(?:ss:)?Worksheet\\b([^&gt;]*)&gt;([\\s\\S]*?)&lt;/(?:ss:)?Worksheet&gt;"</ID>
+    <ID>StringShouldBeRawString:MediaFileInspector.kt:MediaFileInspector$"[\\r\\n\\t]+"</ID>
+    <ID>StringShouldBeRawString:MediaStoreOutputWriter.kt:MediaStoreOutputWriter$"[\\\\/:*?\"&lt;&gt;|\\u0000-\\u001F]"</ID>
+    <ID>StringShouldBeRawString:MediaStoreOutputWriter.kt:MediaStoreOutputWriter.Companion$"[\\\\/:*?\"&lt;&gt;|\\u0000-\\u001F]"</ID>
+    <ID>StringShouldBeRawString:OcrLayoutBuilder.kt:OcrLayoutBuilder$"\n\n---\n\n"</ID>
+    <ID>StringShouldBeRawString:OfflineOcrEngine.kt:OfflineOcrEngine.Companion$"[\\r\\n\\t]+"</ID>
+    <ID>StringShouldBeRawString:OfflineOcrEngine.kt:OfflineOcrEngine.Companion$"\n\n---\n\n"</ID>
+    <ID>StringShouldBeRawString:P2OfficeDocumentTest.kt:P2OfficeDocumentTest$"{\\rtf1\\ansi{\\fonttbl{\\f0 Arial;}}Hello RTF DOC\\par Second Line}"</ID>
+    <ID>StringShouldBeRawString:P2SpecializedDocTest.kt:P2SpecializedDocTest$"MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"B\"\r\n\r\n--B--"</ID>
+    <ID>StringShouldBeRawString:P2SpecializedDocTest.kt:P2SpecializedDocTest$"MIME-Version: 1.0\r\nFrom: a@b.com\r\nSubject: Hello\r\n\r\nBody"</ID>
+    <ID>StringShouldBeRawString:P2SpecializedDocTest.kt:P2SpecializedDocTest$"{\\rtf1\\ansi\\ansicpg936 \\'d6\\'d0\\'ce\\'c4\\par \\'b2\\'e2\\'ca\\'d4}"</ID>
+    <ID>StringShouldBeRawString:P2SpecializedDocTest.kt:P2SpecializedDocTest$"{\\rtf1\\ansi{\\fonttbl{\\f0 Arial;}}Hello}"</ID>
+    <ID>StringShouldBeRawString:P2SpecializedDocTest.kt:P2SpecializedDocTest$"中文折\n行测试\nhello\nworld"</ID>
+    <ID>StringShouldBeRawString:P3ImagePrivacyAndLivePhotoTest.kt:P3ImagePrivacyAndLivePhotoTest$"P3\n2 2\n255\n255 0 0 0 255 0 0 0 255 255 255 255\n"</ID>
+    <ID>StringShouldBeRawString:PackageBRegressionTest.kt:PackageBRegressionTest$"/storage/emulated/0/it\\'s \\[sub\\]\\:a\\\\b.srt"</ID>
+    <ID>StringShouldBeRawString:PdfLayoutExtractor.kt:PdfLayoutExtractor$"^((\\d{1,3}(?:\\.(?!\\d)|．|[、)）])|[（(]\\d{1,3}[）)])\\s*)"</ID>
+    <ID>StringShouldBeRawString:PdfLayoutExtractor.kt:PdfLayoutExtractor$"^(第[零〇一二两三四五六七八九十百0-9]+[章节条款回]|\\d+(?:\\.\\d+){0,2}[\\s、.])\\s*\\S{2,42}$"</ID>
+    <ID>StringShouldBeRawString:PdfLayoutExtractor.kt:PdfLayoutExtractor$"^\\d+(\\.\\d+)*\\.?$"</ID>
+    <ID>StringShouldBeRawString:PhaseADocFidelityTest.kt:PhaseADocFidelityTest$"&lt;w:tabs&gt;&lt;w:tab w:val=\"left\" w:pos=\"6280\"/&gt;&lt;/w:tabs&gt;"</ID>
+    <ID>StringShouldBeRawString:PrivacySecurityEngine.kt:PrivacyRedactionMath$"[\\r\\n\\t]+"</ID>
+    <ID>StringShouldBeRawString:PrivacySecurityEngine.kt:PrivacyRedactionMath$"[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\r\\n\\t]+"</ID>
+    <ID>StringShouldBeRawString:PrivacySecurityEngine.kt:PrivacyRedactionMath.&lt;no name provided&gt;$"[\\r\\n\\t]+"</ID>
+    <ID>StringShouldBeRawString:RouteBDocSuiteUnitTest.kt:RouteBDocSuiteUnitTest$"\\d{4}-\\d{2}-\\d{2}"</ID>
+    <ID>StringShouldBeRawString:RouteBDocSuiteUnitTest.kt:RouteBDocSuiteUnitTest$"\\d{4}/\\d{2}/\\d{2}"</ID>
+    <ID>StringShouldBeRawString:SpecializedDocumentEngine.kt:SpecializedDocSupport$"&lt;h([1-6])[^&gt;]*&gt;([\\s\\S]*?)&lt;/h\\1&gt;"</ID>
+    <ID>StringShouldBeRawString:SpecializedDocumentEngine.kt:SpecializedDocSupport$"\n\n" + "#".repeat(m.groupValues[1].toIntOrNull() ?: 2) + " " + m.groupValues[2].trim() + "\n\n"</ID>
+    <ID>StringShouldBeRawString:SpecializedDocumentEngine.kt:SpecializedDocSupport$"^(?:序章|序言|前言|引子|楔子|内容简介|作品相关|后记|尾声|终章|番外(?:\\s*[一二三四五六七八九十0-9]+)?)(?:[\\s:：·\\-—.].*)?$"</ID>
+    <ID>StringShouldBeRawString:SpecializedDocumentEngine.kt:SpecializedDocSupport$"^(?:正文\\s*)?(?:第\\s*[零〇一二两三四五六七八九十百千万0-9]+\\s*[章节回卷集部篇话幕]|Chapter\\s+(?:[IVXLCDM]+|\\d+)|Section\\s+\\d+|Part\\s+(?:[IVXLCDM]+|\\d+))(?:[\\s:：·\\-—.].*)?$"</ID>
+    <ID>StringShouldBeRawString:SubtitleConverter.kt:SubtitleConverter$" &lt;/div&gt;\n &lt;/body&gt;\n&lt;/tt&gt;\n"</ID>
+    <ID>StringShouldBeRawString:SubtitleConverter.kt:SubtitleConverter$"WrapStyle: 0\nScaledBorderAndShadow: yes\nPlayResX: 1920\nPlayResY: 1080\n\n"</ID>
+    <ID>StringShouldBeRawString:SubtitleConverter.kt:SubtitleConverter.Companion$"\\[(\\d{1,3}):(\\d{2})(?:\\.(\\d{1,3}))?\\]"</ID>
+    <ID>StringShouldBeRawString:SubtitleConverter.kt:SubtitleConverter.Companion$"\\n\\s*\\n+"</ID>
+    <ID>StringShouldBeRawString:SubtitleConverter.kt:SubtitleConverter.Companion$"\\{\\\\[^}]*\\}"</ID>
+    <ID>StringShouldBeRawString:SubtitleDataArchiveTest.kt:SubtitleDataArchiveTest$"name,note,score\n\"Alice, B.\",\"He said \"\"hi\"\"\",98"</ID>
+    <ID>StringShouldBeRawString:ToolWorkspaceTaskBuilder.kt:ToolWorkspaceTaskBuilder$"[\\\\/:*?\"&lt;&gt;|\\u0000-\\u001F]"</ID>
+    <ID>StringShouldBeRawString:Track1ToolkitUnitTest.kt:Track1ToolkitUnitTest$"Name\tScore\tGrade\nAlice\t98\tA"</ID>
+    <ID>StringShouldBeRawString:UriCacheRepository.kt:UriCacheRepository$"[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]"</ID>
+    <ID>StringShouldBeRawString:UserPreferencesRepository.kt:UserPreferencesRepository.Companion$"[\\\\/:*?\"&lt;&gt;|.]"</ID>
+    <ID>StringShouldBeRawString:UserPreferencesRepository.kt:UserPreferencesRepository.Companion$"[\\u0000-\\u001F\\u007F]"</ID>
+    <ID>StringShouldBeRawString:V121SafeParsingUnitTest.kt:V121SafeParsingUnitTest$"&lt;!\tentity\tlol \"x\"&gt;"</ID>
+    <ID>StringShouldBeRawString:V130IconsAndBuildHygieneTest.kt:V130IconsAndBuildHygieneTest$"AndroidManifest.xml must remove &lt;$tag android:name=\"$componentName\" tools:node=\"remove\" /&gt;"</ID>
+    <ID>StringShouldBeRawString:V130WidgetPrivacyAndOcrOutlineTest.kt:V130WidgetPrivacyAndOcrOutlineTest$"\n\n---\n\n# 补充协议\n\n"</ID>
+    <ID>StringShouldBeRawString:V131EngineAndScrubTest.kt:V131EngineAndScrubTest$"/tmp/dir\\,1\\;2/it\\'s \\[sub\\]\\:a\\\\b.srt"</ID>
+    <ID>StringShouldBeRawString:V131SecurityHardeningTest.kt:V131SecurityHardeningTest$"C:\\app\\private\\cache"</ID>
+    <ID>StringShouldBeRawString:V131SecurityHardeningTest.kt:V131SecurityHardeningTest$"C:\\app\\private\\cache\\sig.png"</ID>
+    <ID>StringShouldBeRawString:V131SecurityHardeningTest.kt:V131SecurityHardeningTest$"\\data\\data\\$pkg\\files\\secret"</ID>
+    <ID>StringShouldBeRawString:V140Stage4FeatureCBarcodeTest.kt:V140Stage4FeatureCBarcodeTest$"&lt;?xml version=\"1.0\" encoding=\"UTF-8\"?&gt;"</ID>
+    <ID>StringShouldBeRawString:V140Stage4FeatureCBarcodeTest.kt:V140Stage4FeatureCBarcodeTest$"&lt;rect width=\"32\" height=\"32\""</ID>
+    <ID>StringShouldBeRawString:V140Stage4FlavorAndSecurityTest.kt:V140Stage4FlavorAndSecurityTest$"[\\u4e00-\\u9fff\\u3400-\\u4dbf]"</ID>
+    <ID>StringShouldBeRawString:V140Stage5FossComplianceTest.kt:V140Stage5FossComplianceTest$"[\\u4e00-\\u9fff\\u3400-\\u4dbf]"</ID>
+    <ID>StringShouldBeRawString:V140Stage5SecurityAndEngineTest.kt:V140Stage5SecurityAndEngineTest$"'=1+1,'+SUM(A1),'-2,'@cmd,'\tfoo,\"'\rbar\",Normal,\n"</ID>
+    <ID>StringShouldBeRawString:V140Stage5SecurityAndEngineTest.kt:V140Stage5SecurityAndEngineTest$"P3\n1000 1000\n255\n255 0 0\n"</ID>
+    <ID>StringShouldBeRawString:V140StructuredErrorAndEngineTest.kt:V140StructuredErrorAndEngineTest$"[\\u4e00-\\u9fff\\u3400-\\u4dbf]"</ID>
+    <ID>StringShouldBeRawString:V150PolishAndBugsTest.kt:V150PolishAndBugsTest$"[\\u4e00-\\u9fff\\u3400-\\u4dbf]"</ID>
+    <ID>StringShouldBeRawString:XlsxDocumentEngine.kt:XlsxDocumentEngine$"&lt;c r=\"$ref\" t=\"inlineStr\"&gt;&lt;is&gt;&lt;t xml:space=\"preserve\"&gt;${OfficeOoxmlSupport.escapeXml(cellValue)}&lt;/t&gt;&lt;/is&gt;&lt;/c&gt;"</ID>
+    <ID>StringShouldBeRawString:XlsxDocumentEngine.kt:XlsxDocumentEngine$"[:\\\\/?*\\[\\]\\u0000-\\u001F]"</ID>
+    <ID>StringShouldBeRawString:XlsxDocumentEngine.kt:XlsxDocumentEngine$"[\\\\/:*?\"&lt;&gt;|]"</ID>
+    <ID>StringShouldBeRawString:XlsxDocumentEngine.kt:XlsxDocumentEngine$"\"${cell.replace("\"", "\"\"")}\""</ID>
+    <ID>StringShouldBeRawString:XlsxDocumentEngine.kt:XlsxDocumentEngine$"\"[^\"]*\""</ID>
+    <ID>StringShouldBeRawString:XlsxDocumentEngine.kt:XlsxDocumentEngine$"\\[[^\\]]*\\]"</ID>
+    <ID>StringShouldBeRawString:XlsxDocumentEngine.kt:XlsxDocumentEngine.Companion$"^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$"</ID>
+    <ID>ThrowsCount:AppUpdateManager.kt:AppUpdateManager$private suspend fun openValidatedConnection: HttpsURLConnection</ID>
+    <ID>ThrowsCount:AppUpdateManager.kt:AppUpdateManager.Companion.MiniJsonParser$private fun parseString: String</ID>
+    <ID>ThrowsCount:ArchiveConverter.kt:ArchiveConverter$internal fun parseTarSize: Long</ID>
+    <ID>ThrowsCount:ArchiveConverter.kt:ArchiveConverter$private fun readZipWithCharsetFallback</ID>
+    <ID>ThrowsCount:ArchiveConverter.kt:ArchiveConverter$private suspend fun forEachArchiveEntry</ID>
+    <ID>ThrowsCount:BarcodeCodecEngine.kt:BarcodeCodecEngine$private fun renderPdfFirstPage: Bitmap</ID>
+    <ID>ThrowsCount:BarcodeCodecEngine.kt:BarcodeCodecEngine.Companion$fun encodeToBitMatrix: BitMatrix</ID>
+    <ID>ThrowsCount:BarcodeCodecEngine.kt:BarcodeCodecEngine.Companion$fun normalizeEan13: String</ID>
+    <ID>ThrowsCount:ConversionCoordinator.kt:ConversionCoordinator$private suspend fun executeArchiveOrFolderTask: ArchiveOrFolderResult</ID>
+    <ID>ThrowsCount:DataCodecSupport.kt:DataCodecSupport.JsonParser$private fun parseObject: Map&lt;String, Any?&gt;</ID>
+    <ID>ThrowsCount:DataCodecSupport.kt:DataCodecSupport.JsonParser$private fun parseString: String</ID>
+    <ID>ThrowsCount:DataCodecSupport.kt:DataCodecSupport.JsonParser$private fun parseValue: Any?</ID>
+    <ID>ThrowsCount:EpubDocumentEngine.kt:EpubDocumentEngine$suspend fun convertFromEpub</ID>
+    <ID>ThrowsCount:FontConverter.kt:FontConverter$internal fun decodeWoff1: SfntFont</ID>
+    <ID>ThrowsCount:FontConverter.kt:FontConverter$internal fun decodeWoff2: SfntFont</ID>
+    <ID>ThrowsCount:FontConverter.kt:FontConverter$internal fun extractFromTtc: SfntFont</ID>
+    <ID>ThrowsCount:FontConverter.kt:FontConverter$internal fun parseSfnt: SfntFont</ID>
+    <ID>ThrowsCount:FontConverter.kt:FontConverter$internal fun reconstructGlyfAndLoca: ReconstructedGlyf</ID>
+    <ID>ThrowsCount:FontConverter.kt:FontConverter.ByteReader$fun readUIntBase128: Int</ID>
+    <ID>ThrowsCount:ImageConverter.kt:ImageConverter$private fun applyImageEdits: Bitmap</ID>
+    <ID>ThrowsCount:ImageConverter.kt:ImageConverter$private fun encodeHeicWithHeifWriter</ID>
+    <ID>ThrowsCount:ImagePrivacyAndLivePhotoEngine.kt:ImagePrivacyAndLivePhotoEngine$private fun copyFileRange</ID>
+    <ID>ThrowsCount:ImagePrivacyAndLivePhotoEngine.kt:ImagePrivacyAndLivePhotoEngine$private fun extractFromLivp</ID>
+    <ID>ThrowsCount:ImagePrivacyAndLivePhotoEngine.kt:ImagePrivacyAndLivePhotoEngine$private fun extractFromMotionPhoto</ID>
+    <ID>ThrowsCount:ImagePrivacyAndLivePhotoEngine.kt:ImagePrivacyAndLivePhotoEngine$private fun readBoundedFileRange: ByteArray</ID>
+    <ID>ThrowsCount:LegacyDocParser.kt:LegacyDocParser$fun extractBlocks: List&lt;OfficeDocumentEngine.DocxBlock&gt;</ID>
+    <ID>ThrowsCount:LegacyDocParser.kt:LegacyDocParser$private fun extractTextFromOle2Word: String</ID>
+    <ID>ThrowsCount:LegacyOfficeBinaryReaders.kt:LegacyPptParser$fun extractSlides: List&lt;OfficeDocumentEngine.PptxSlide&gt;</ID>
+    <ID>ThrowsCount:LegacyOfficeBinaryReaders.kt:LegacyXlsParser$fun extractSheets: List&lt;OfficeDocumentEngine.XlsxSheet&gt;</ID>
+    <ID>ThrowsCount:MediaFileInspector.kt:MediaFileInspector$private suspend fun inspectOffice</ID>
+    <ID>ThrowsCount:OdfRtfDocumentEngine.kt:OdfRtfDocumentEngine$suspend fun convertOdp</ID>
+    <ID>ThrowsCount:OfdDocumentEngine.kt:OfdDocumentEngine$suspend fun convertOfd</ID>
+    <ID>ThrowsCount:OfflineBackupEngine.kt:OfflineBackupEngine.Companion$internal fun validateBackupHeaders</ID>
+    <ID>ThrowsCount:OfflineBackupEngine.kt:OfflineBackupEngine.Companion$internal suspend fun commitRestoreWithRollback: BackupRestoreSummary</ID>
+    <ID>ThrowsCount:OfflineOcrEngine.kt:OfflineOcrEngine$private suspend fun optimizeSearchablePdfStreams</ID>
+    <ID>ThrowsCount:PdfLayoutExtractor.kt:PdfLayoutExtractor$suspend fun extractRichBlocks: List&lt;OfficeDocumentEngine.DocxBlock&gt;</ID>
+    <ID>ThrowsCount:SpecializedDocumentEngine.kt:SpecializedDocumentEngine$private suspend fun convertFromCbz</ID>
+    <ID>ThrowsCount:VideoToolbox.kt:VideoToolbox$private suspend fun extractFramesViaFfmpegFallback: Int</ID>
+  </CurrentIssues>
+</SmellBaseline>

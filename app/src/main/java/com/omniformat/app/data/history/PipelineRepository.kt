@@ -68,10 +68,13 @@ class PipelineRepository @Inject constructor(
 
     suspend fun saveCustomPipeline(pipeline: ConversionPipeline): ConversionPipeline {
         require(!pipeline.isBuiltIn) { "Cannot overwrite built-in pipeline" }
+        require(pipeline.id.isNotBlank() && pipeline.id !in BUILT_IN_IDS) {
+            "Cannot overwrite built-in pipeline id"
+        }
         awaitLoaded()
         return withContext(Dispatchers.IO) {
             lock.withLock {
-                val existing = _pipelines.value.filter { !it.isBuiltIn }
+                val existing = _pipelines.value.filter { !it.isBuiltIn && it.id !in BUILT_IN_IDS }
                 val deduped = existing.filterNot {
                     it.id == pipeline.id || it.name.equals(pipeline.name.trim(), ignoreCase = true)
                 }
@@ -126,7 +129,7 @@ class PipelineRepository @Inject constructor(
                     } catch (_: IllegalArgumentException) {
                     }
                 }
-            }
+            }.distinctBy { it.id }.take(MAX_CUSTOM_PIPELINES)
         } catch (err: JSONException) {
             backupCorruptFile(bakFile, err)
             emptyList()

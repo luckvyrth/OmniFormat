@@ -17,6 +17,8 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.hilt.android)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.detekt)
+    alias(libs.plugins.roborazzi)
 }
 
 android {
@@ -27,31 +29,11 @@ android {
         applicationId = "com.omniformat.app"
         minSdk = 28
         targetSdk = 36
-        // SemVer encoded: MAJOR * 10000 + MINOR * 100 + PATCH (e.g. 1.4.0 -> 10400)
-        versionCode = 10400
-        versionName = "1.4.0"
+        // SemVer encoded: MAJOR * 10000 + MINOR * 100 + PATCH (e.g. 1.5.0 -> 10500)
+        versionCode = 10500
+        versionName = "1.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    }
-
-    flavorDimensions += "distribution"
-    productFlavors {
-        create("full") {
-            dimension = "distribution"
-            isDefault = true
-            buildConfigField("boolean", "IS_FOSS_FLAVOR", "false")
-            buildConfigField("boolean", "HAS_OFFLINE_OCR", "true")
-            buildConfigField("boolean", "HAS_RAR_SUPPORT", "true")
-            buildConfigField("boolean", "HAS_IN_APP_UPDATER", "true")
-            proguardFile("src/full/proguard-rules-full.pro")
-        }
-        create("foss") {
-            dimension = "distribution"
-            buildConfigField("boolean", "IS_FOSS_FLAVOR", "true")
-            buildConfigField("boolean", "HAS_OFFLINE_OCR", "false")
-            buildConfigField("boolean", "HAS_RAR_SUPPORT", "false")
-            buildConfigField("boolean", "HAS_IN_APP_UPDATER", "false")
-        }
     }
 
     dependenciesInfo {
@@ -143,6 +125,15 @@ android {
         buildConfig = true
     }
 
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                it.maxHeapSize = "1024m"
+            }
+        }
+    }
+
     packaging {
         jniLibs {
             // Exclude 32-bit ABIs missing FFmpegKit native libraries to prevent
@@ -156,6 +147,8 @@ android {
             // Picnic/SIKE lookup tables pulled in transitively by pdfbox-android;
             // AES-128/256 PDF encryption & decryption remain 100% intact.
             excludes += "org/bouncycastle/pqc/**"
+            excludes += "org/bouncycastle/x509/CertPathReviewerMessages*.properties"
+            excludes += "META-INF/*.version"
             // Strip unused Apache Commons Codec Beider-Morse phonetic tables and
             // kotlinx.coroutines debugger probe metadata.
             excludes += "org/apache/commons/codec/language/bm/**"
@@ -189,22 +182,41 @@ dependencies {
     implementation(libs.commons.compress)
     implementation(libs.tukaani.xz)
     implementation(libs.zip4j)
-    "fullImplementation"(libs.junrar)
+    implementation(libs.junrar)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.commonmark)
     implementation(libs.androidsvg)
     implementation(libs.pdfbox.android)
     implementation(libs.ffmpeg.kit.full.gpl)
-    "fullImplementation"(libs.mlkit.text.recognition.chinese)
-    "fullImplementation"(libs.mlkit.text.recognition.japanese)
-    "fullImplementation"(libs.mlkit.text.recognition.korean)
+    implementation(libs.mlkit.text.recognition.chinese)
+    implementation(libs.mlkit.text.recognition.japanese)
+    implementation(libs.mlkit.text.recognition.korean)
     implementation(libs.brotli.dec)
     implementation(libs.zxing.core)
 
+    detektPlugins(libs.compose.rules.detekt)
+
     testImplementation(libs.junit)
+    testImplementation(libs.konsist)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    testImplementation(libs.roborazzi.junit.rule)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
+}
+
+detekt {
+    config.setFrom(rootProject.layout.projectDirectory.file("config/detekt/detekt.yml"))
+    buildUponDefaultConfig.set(true)
+    baseline.set(rootProject.layout.projectDirectory.file("config/detekt/baseline.xml"))
+}
+
+roborazzi {
+    outputDir.set(file("src/test/snapshots/images"))
 }

@@ -100,12 +100,14 @@ internal class BackupAndUpdateController(
                     mimeTypeOverride = "application/zip"
                 )
                 uiState.update {
-                    it.copy(
-                        backup = it.backup.copy(
-                            isBackupBusy = false,
-                            showBackupExportSheet = false
+                    BannerQueue.enqueue(
+                        it.copy(
+                            backup = it.backup.copy(
+                                isBackupBusy = false,
+                                showBackupExportSheet = false
+                            )
                         ),
-                        bannerEvent = newBanner(
+                        newBanner(
                             strings().v120.backupExportSuccess(saved.displayPath),
                             BannerSeverity.SUCCESS,
                             null
@@ -117,9 +119,9 @@ internal class BackupAndUpdateController(
             } catch (t: Throwable) {
                 val localized = ConversionErrorFormatter.localizeException(t, currentLanguage())
                 uiState.update {
-                    it.copy(
-                        backup = it.backup.copy(isBackupBusy = false),
-                        bannerEvent = newBanner(localized, BannerSeverity.ERROR, null)
+                    BannerQueue.enqueue(
+                        it.copy(backup = it.backup.copy(isBackupBusy = false)),
+                        newBanner(localized, BannerSeverity.ERROR, null)
                     )
                 }
             } finally {
@@ -174,9 +176,9 @@ internal class BackupAndUpdateController(
                     withContext(Dispatchers.IO) { runCatching { tempZip.delete() } }
                     val s = strings()
                     uiState.update {
-                        it.copy(
-                            backup = it.backup.copy(isBackupBusy = false),
-                            bannerEvent = newBanner(
+                        BannerQueue.enqueue(
+                            it.copy(backup = it.backup.copy(isBackupBusy = false)),
+                            newBanner(
                                 s.v120.backupImportFailed(s.v140.backupReadFailed),
                                 BannerSeverity.ERROR,
                                 null
@@ -214,9 +216,9 @@ internal class BackupAndUpdateController(
                     ConversionErrorFormatter.localizeException(t, currentLanguage())
                 }
                 uiState.update {
-                    it.copy(
-                        backup = it.backup.copy(isBackupBusy = false),
-                        bannerEvent = newBanner(
+                    BannerQueue.enqueue(
+                        it.copy(backup = it.backup.copy(isBackupBusy = false)),
+                        newBanner(
                             s.v120.backupImportFailed(localized),
                             BannerSeverity.ERROR,
                             null
@@ -252,8 +254,9 @@ internal class BackupAndUpdateController(
                 clearBackupPasswordDialogState()
                 val s = strings()
                 uiState.update {
-                    it.copy(
-                        bannerEvent = newBanner(
+                    BannerQueue.enqueue(
+                        it,
+                        newBanner(
                             s.v120.backupImportFailed(s.v140.backupTempExpired),
                             BannerSeverity.ERROR,
                             null
@@ -301,19 +304,27 @@ internal class BackupAndUpdateController(
             withContext(Dispatchers.IO) { runCatching { backupFile.delete() } }
             reloadAppearancePreferencesIntoState()
             val s = strings()
+            val baseMsg = s.v120.backupImportSuccess(
+                summary.restoredRecipes,
+                summary.restoredPipelines,
+                summary.restoredSignatures
+            )
+            val fullMsg = if (summary.truncatedRecipes > 0 || summary.truncatedPipelines > 0) {
+                "$baseMsg · ${s.v150.backupTruncatedNotice(summary.truncatedRecipes, summary.truncatedPipelines)}"
+            } else {
+                baseMsg
+            }
             uiState.update {
-                it.copy(
-                    backup = it.backup.copy(
-                        isBackupBusy = false,
-                        pendingBackupRestorePath = null,
-                        backupPasswordError = null
+                BannerQueue.enqueue(
+                    it.copy(
+                        backup = it.backup.copy(
+                            isBackupBusy = false,
+                            pendingBackupRestorePath = null,
+                            backupPasswordError = null
+                        )
                     ),
-                    bannerEvent = newBanner(
-                        s.v120.backupImportSuccess(
-                            summary.restoredRecipes,
-                            summary.restoredPipelines,
-                            summary.restoredSignatures
-                        ),
+                    newBanner(
+                        fullMsg,
                         BannerSeverity.SUCCESS,
                         null
                     )
@@ -346,13 +357,15 @@ internal class BackupAndUpdateController(
             } else {
                 withContext(Dispatchers.IO) { runCatching { backupFile.delete() } }
                 uiState.update {
-                    it.copy(
-                        backup = it.backup.copy(
-                            isBackupBusy = false,
-                            pendingBackupRestorePath = null,
-                            backupPasswordError = null
+                    BannerQueue.enqueue(
+                        it.copy(
+                            backup = it.backup.copy(
+                                isBackupBusy = false,
+                                pendingBackupRestorePath = null,
+                                backupPasswordError = null
+                            )
                         ),
-                        bannerEvent = newBanner(
+                        newBanner(
                             s.v120.backupImportFailed(localized),
                             BannerSeverity.ERROR,
                             null
@@ -421,22 +434,24 @@ internal class BackupAndUpdateController(
                     is AppUpdateManager.CheckResult.UpToDate -> {
                         uiState.update {
                             if (updateGeneration.get() != token) return@update it
-                            it.copy(
-                                update = it.update.copy(
-                                    appUpdateState = if (userInitiated) {
-                                        AppUpdateState.UpToDate(currentVer)
-                                    } else {
-                                        AppUpdateState.Idle
-                                    }
+                            BannerQueue.enqueue(
+                                it.copy(
+                                    update = it.update.copy(
+                                        appUpdateState = if (userInitiated) {
+                                            AppUpdateState.UpToDate(currentVer)
+                                        } else {
+                                            AppUpdateState.Idle
+                                        }
+                                    )
                                 ),
-                                bannerEvent = if (userInitiated) {
+                                if (userInitiated) {
                                     newBanner(
                                         strings().appUpdate.upToDateBanner(currentVer),
                                         BannerSeverity.INFO,
                                         null
                                     )
                                 } else {
-                                    it.bannerEvent
+                                    null
                                 }
                             )
                         }
@@ -653,6 +668,15 @@ internal class BackupAndUpdateController(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    fun syncReadyApkAfterCacheClear() {
+        val currentState = uiState.value.update.appUpdateState
+        if (currentState is AppUpdateState.ReadyToInstall && !File(currentState.apkFilePath).exists()) {
+            uiState.update {
+                it.copy(update = it.update.copy(appUpdateState = AppUpdateState.Idle))
             }
         }
     }

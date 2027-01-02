@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -276,16 +277,18 @@ fun ToolsTabContent(
     }
 
     // Keep Tablet Master-Detail highlight visible when an external shortcut opens a specific tool
+    val latestSelectTopTabIdx by rememberUpdatedState(onSelectTopTabIdx)
+    val latestSelectWorkflowGroupIdx by rememberUpdatedState(onSelectWorkflowGroupIdx)
     LaunchedEffect(selectedToolId) {
         val id = selectedToolId ?: return@LaunchedEffect
         val targetGroup = ToolUiRegistry.groupFor(id)
         if (targetGroup == ToolboxGroupId.FORMATS) {
-            onSelectTopTabIdx(ToolsTopTab.FORMATS.ordinal)
+            latestSelectTopTabIdx(ToolsTopTab.FORMATS.ordinal)
         } else {
             val groupIdx = workflowGroups.indexOfFirst { it.groupId == targetGroup }
             if (groupIdx >= 0) {
-                onSelectTopTabIdx(ToolsTopTab.WORKFLOWS.ordinal)
-                onSelectWorkflowGroupIdx(groupIdx)
+                latestSelectTopTabIdx(ToolsTopTab.WORKFLOWS.ordinal)
+                latestSelectWorkflowGroupIdx(groupIdx)
             }
         }
     }

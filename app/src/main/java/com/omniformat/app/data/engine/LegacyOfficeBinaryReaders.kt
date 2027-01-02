@@ -474,6 +474,7 @@ internal object LegacyPptParser {
 
     private val WIN_1252: Charset = Charset.forName("windows-1252")
     private const val MAX_LEGACY_PPT_BYTES = 64L * 1024L * 1024L
+    internal const val MAX_PPT_CONTAINER_DEPTH = 64
 
     fun extractSlides(
         sourceFile: File,
@@ -512,7 +513,8 @@ internal object LegacyPptParser {
         val buf = ByteBuffer.wrap(stream).order(ByteOrder.LITTLE_ENDIAN)
         val slides = mutableListOf<OfficeDocumentEngine.PptxSlide>()
 
-        fun collectTextAtoms(start: Int, end: Int, sink: MutableList<String>) {
+        fun collectTextAtoms(start: Int, end: Int, sink: MutableList<String>, depth: Int = 0) {
+            if (depth > MAX_PPT_CONTAINER_DEPTH) return
             var pos = start
             while (pos + 8 <= end) {
                 val verInst = buf.getShort(pos).toInt() and 0xFFFF
@@ -524,7 +526,7 @@ internal object LegacyPptParser {
 
                 val isContainer = (verInst and 0x0F) == 0x0F
                 if (isContainer) {
-                    collectTextAtoms(payloadStart, payloadEnd, sink)
+                    collectTextAtoms(payloadStart, payloadEnd, sink, depth + 1)
                 } else if (recType == 0x0FA0) { // TextCharsAtom (UTF-16LE)
                     val safeLen = (payloadEnd - payloadStart) - ((payloadEnd - payloadStart) % 2)
                     val txt = String(stream, payloadStart, safeLen, Charsets.UTF_16LE)

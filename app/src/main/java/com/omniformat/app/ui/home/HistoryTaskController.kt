@@ -111,8 +111,9 @@ internal class HistoryTaskController(
                 }
             }
             uiState.update {
-                it.copy(
-                    bannerEvent = newBanner(
+                BannerQueue.enqueue(
+                    it,
+                    newBanner(
                         s.bannerTaskCancelled(previous.sourceName),
                         BannerSeverity.INFO,
                         null
@@ -147,8 +148,9 @@ internal class HistoryTaskController(
                 }
 
             uiState.update {
-                it.copy(
-                    bannerEvent = newBanner(
+                BannerQueue.enqueue(
+                    it,
+                    newBanner(
                         s.v131.batchCancelAllBanner(cancelled.size),
                         BannerSeverity.INFO,
                         null
@@ -174,6 +176,7 @@ internal class HistoryTaskController(
         scope.launch {
             var safeStalePaths: List<String> = emptyList()
             var staleBeforePreview: String? = null
+            var replacedPendingTaskId: String? = null
             var deletedForUndo: ConversionTask? = null
             pendingDeleteMutex.withLock {
                 taskRepository.awaitLoaded()
@@ -187,6 +190,7 @@ internal class HistoryTaskController(
                         ?.let { t -> t.sourcePaths + listOfNotNull(t.pdfSignImagePath.takeIf { it.isNotBlank() }) }
                         .orEmpty()
                     val prevPending = pendingDeletedTask
+                    replacedPendingTaskId = prevPending?.task?.id
                     pendingDeletedTask = PendingDeletedTask(
                         task = target,
                         originalIndex = originalIndex,
@@ -210,9 +214,13 @@ internal class HistoryTaskController(
             refreshLatestWidgetSummary()
             deletedForUndo?.let { deleted ->
                 val s = strings()
-                uiState.update {
-                    it.copy(
-                        bannerEvent = newBanner(
+                uiState.update { state ->
+                    val cleaned = replacedPendingTaskId?.let { prevId ->
+                        BannerQueue.removeUndoForTask(state, prevId)
+                    } ?: state
+                    BannerQueue.enqueue(
+                        cleaned,
+                        newBanner(
                             s.v140.bannerTaskDeleted(deleted.sourceName),
                             BannerSeverity.INFO,
                             BannerAction.UndoDeleteTask(deleted.id)
@@ -236,20 +244,17 @@ internal class HistoryTaskController(
             if (!restored) return@launch
             refreshLatestWidgetSummary()
             uiState.update { state ->
-                if (state.bannerEvent?.action == BannerAction.UndoDeleteTask(taskId)) {
-                    state.copy(bannerEvent = null)
-                } else {
-                    state
-                }
+                BannerQueue.removeUndoForTask(state, taskId)
             }
         }
     }
 
     /** Cleans up any deferred staged files once the Undo Snackbar expires or is dismissed. */
-    fun finalizePendingDelete() {
+    fun finalizePendingDelete(taskId: String) {
         scope.launch {
             val (pathsToClean, beforePreviewPath) = pendingDeleteMutex.withLock {
                 val pending = pendingDeletedTask ?: return@withLock emptyList<String>() to null
+                if (pending.task.id != taskId) return@withLock emptyList<String>() to null
                 pendingDeletedTask = null
                 pending.deferredCleanupPaths to pending.task.beforePreviewPath
             }
@@ -281,8 +286,9 @@ internal class HistoryTaskController(
             val s = strings()
             if (needsPasswordRequired(task)) {
                 uiState.update {
-                    it.copy(
-                        bannerEvent = newBanner(
+                    BannerQueue.enqueue(
+                        it,
+                        newBanner(
                             s.mediaExtras.taskRetryNeedsPassword,
                             BannerSeverity.ERROR,
                             null
@@ -302,8 +308,9 @@ internal class HistoryTaskController(
             }
             if (!filesReady) {
                 uiState.update {
-                    it.copy(
-                        bannerEvent = newBanner(
+                    BannerQueue.enqueue(
+                        it,
+                        newBanner(
                             s.mediaExtras.taskRetrySourceMissing,
                             BannerSeverity.ERROR,
                             null
@@ -339,8 +346,9 @@ internal class HistoryTaskController(
             }
             if (blockedForPassword) {
                 uiState.update {
-                    it.copy(
-                        bannerEvent = newBanner(
+                    BannerQueue.enqueue(
+                        it,
+                        newBanner(
                             s.mediaExtras.taskRetryNeedsPassword,
                             BannerSeverity.ERROR,
                             null
@@ -352,8 +360,9 @@ internal class HistoryTaskController(
             if (!queued) return@launch
             workScheduler.enqueue(newJobId)
             uiState.update {
-                it.copy(
-                    bannerEvent = newBanner(
+                BannerQueue.enqueue(
+                    it,
+                    newBanner(
                         s.mediaExtras.taskRetryStarted,
                         BannerSeverity.INFO,
                         null
@@ -415,8 +424,9 @@ internal class HistoryTaskController(
             val skippedCount = (allFailed.size - retriedCount).coerceAtLeast(0)
             val severity = if (retriedCount > 0) BannerSeverity.INFO else BannerSeverity.ERROR
             uiState.update {
-                it.copy(
-                    bannerEvent = newBanner(
+                BannerQueue.enqueue(
+                    it,
+                    newBanner(
                         s.v131.batchRetryFailedBanner(retriedCount, skippedCount),
                         severity,
                         null
@@ -610,8 +620,9 @@ internal class HistoryTaskController(
                     )
                 }
                 uiState.update {
-                    it.copy(
-                        bannerEvent = newBanner(
+                    BannerQueue.enqueue(
+                        it,
+                        newBanner(
                             strings().bannerRenamed(renamed.finalFileName),
                             BannerSeverity.SUCCESS,
                             null
@@ -622,8 +633,9 @@ internal class HistoryTaskController(
                 uiState.update { state ->
                     val s = strings()
                     val localized = ConversionErrorFormatter.localizeException(err, state.appearance.appLanguage)
-                    state.copy(
-                        bannerEvent = newBanner(
+                    BannerQueue.enqueue(
+                        state,
+                        newBanner(
                             s.bannerRenameFailed(localized),
                             BannerSeverity.ERROR,
                             null
@@ -637,8 +649,10 @@ internal class HistoryTaskController(
     fun clearHistoryRecords() {
         if (uiState.value.recentTasks.isEmpty()) return
         scope.launch {
+            var droppedPendingId: String? = null
             val (failedPaths, pendingPaths) = pendingDeleteMutex.withLock {
                 val pending = pendingDeletedTask
+                droppedPendingId = pending?.task?.id
                 pendingDeletedTask = null
                 val failed = taskRepository.tasks.value
                     .filter { it.status == TaskStatus.FAILED }
@@ -651,9 +665,11 @@ internal class HistoryTaskController(
                 deleteUnreferencedStaged(cleanup)
             }
             OmniQuickWidgetProvider.clearLatestTaskSummary(appContext)
-            uiState.update {
-                it.copy(
-                    bannerEvent = newBanner(
+            uiState.update { state ->
+                val cleaned = droppedPendingId?.let { BannerQueue.removeUndoForTask(state, it) } ?: state
+                BannerQueue.enqueue(
+                    cleaned,
+                    newBanner(
                         strings().bannerHistoryCleared,
                         BannerSeverity.INFO,
                         null
@@ -666,9 +682,11 @@ internal class HistoryTaskController(
     fun deleteHistoryTasks(ids: Set<String>) {
         if (ids.isEmpty()) return
         scope.launch {
+            var droppedPendingId: String? = null
             val (failedPaths, pendingPaths) = pendingDeleteMutex.withLock {
                 val pending = pendingDeletedTask
                 val droppedPendingPaths = if (pending != null && pending.task.id in ids) {
+                    droppedPendingId = pending.task.id
                     pendingDeletedTask = null
                     pending.deferredCleanupPaths
                 } else {
@@ -683,6 +701,9 @@ internal class HistoryTaskController(
             val cleanup = (failedPaths + pendingPaths).distinct()
             if (cleanup.isNotEmpty()) {
                 deleteUnreferencedStaged(cleanup)
+            }
+            droppedPendingId?.let { prevId ->
+                uiState.update { state -> BannerQueue.removeUndoForTask(state, prevId) }
             }
             val remaining = taskRepository.tasks.value.any { !it.status.isActive }
             if (!remaining) {
@@ -742,14 +763,16 @@ internal class HistoryTaskController(
                     } else if (report != null) {
                         state.copy(isInspectingFile = false, activeInspectionReport = report)
                     } else {
-                        state.copy(
-                            isInspectingFile = false,
-                            activeInspectionReport = null,
-                            bannerEvent = newBanner(
+                        BannerQueue.enqueue(
+                            state.copy(
+                                isInspectingFile = false,
+                                activeInspectionReport = null
+                            ),
+                            newBanner(
                                 strings().mediaExtras.taskContinueFileMissing,
                                 BannerSeverity.ERROR,
                                 null
-                            ) ?: state.bannerEvent
+                            )
                         )
                     }
                 }
@@ -761,14 +784,16 @@ internal class HistoryTaskController(
             } catch (_: Throwable) {
                 if (inspectionToken.get() == token) {
                     uiState.update { state ->
-                        state.copy(
-                            isInspectingFile = false,
-                            activeInspectionReport = null,
-                            bannerEvent = newBanner(
+                        BannerQueue.enqueue(
+                            state.copy(
+                                isInspectingFile = false,
+                                activeInspectionReport = null
+                            ),
+                            newBanner(
                                 strings().mediaExtras.taskContinueFileMissing,
                                 BannerSeverity.ERROR,
                                 null
-                            ) ?: state.bannerEvent
+                            )
                         )
                     }
                 }
@@ -949,10 +974,12 @@ internal class HistoryTaskController(
                     } else if (report != null) {
                         state.copy(isInspectingFile = false, activeInspectionReport = report)
                     } else {
-                        state.copy(
-                            isInspectingFile = false,
-                            activeInspectionReport = null,
-                            bannerEvent = missingBanner() ?: state.bannerEvent
+                        BannerQueue.enqueue(
+                            state.copy(
+                                isInspectingFile = false,
+                                activeInspectionReport = null
+                            ),
+                            missingBanner()
                         )
                     }
                 }
@@ -964,10 +991,12 @@ internal class HistoryTaskController(
             } catch (_: Throwable) {
                 if (currentToken() == token) {
                     uiState.update { state ->
-                        state.copy(
-                            isInspectingFile = false,
-                            activeInspectionReport = null,
-                            bannerEvent = missingBanner() ?: state.bannerEvent
+                        BannerQueue.enqueue(
+                            state.copy(
+                                isInspectingFile = false,
+                                activeInspectionReport = null
+                            ),
+                            missingBanner()
                         )
                     }
                 }

@@ -135,6 +135,7 @@ internal fun HomeDialogsHost(
     if (backup.showBackupExportSheet) {
         OfflineBackupExportSheet(
             isBusy = backup.isBackupBusy,
+            appLanguage = uiState.appearance.appLanguage,
             onConfirmExport = { password, includeSigs ->
                 onAction(SettingsAction.ConfirmBackupExport(password, includeSigs))
             },
@@ -146,6 +147,7 @@ internal fun HomeDialogsHost(
         OfflineBackupPasswordDialog(
             errorMessage = backup.backupPasswordError,
             isBusy = backup.isBackupBusy,
+            appLanguage = uiState.appearance.appLanguage,
             onConfirmPassword = { onAction(SettingsAction.ConfirmBackupPassword(it)) },
             onDismiss = { onAction(SettingsAction.DismissBackupPassword) }
         )
@@ -421,14 +423,14 @@ internal fun buildHomeTopBarTrailing(
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onRequestDeletePipeline(activePipelineForHeader.id)
                                 }
-                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = strings.v120.pipelineDeleteAction,
                                 style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                fontWeight = FontWeight.SemiBold,
+                                color = omniColors.dangerInk
                             )
                         }
                     }
