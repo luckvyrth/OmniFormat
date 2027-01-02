@@ -9,10 +9,11 @@ import android.media.MediaMuxer
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFmpegSession
 import com.arthenica.ffmpegkit.FFmpegSessionCompleteCallback
-import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.LogCallback
 import com.arthenica.ffmpegkit.ReturnCode
 import com.arthenica.ffmpegkit.StatisticsCallback
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.MediaCategory
 import com.omniformat.app.domain.model.QualityPreset
@@ -114,30 +115,42 @@ class VideoToolbox @Inject constructor(
         sourceFile: File,
         quality: QualityPreset,
         outputZip: File,
+        intervalSec: Float = 0f,
+        outputPng: Boolean = false,
         onProgress: (Float) -> Unit
     ): Int = withContext(Dispatchers.IO) {
         onProgress(0.08f)
         val maxSide = quality.pick(960, 1280, 1920)
         val jpegQuality = quality.pick(80, 90, 96)
+        val useCustomInterval = intervalSec > 0f
+        val maxFrames = if (useCustomInterval) MAX_BATCH_FRAMES else 40
+        val ext = if (outputPng) "png" else "jpg"
+        val compressFormat = if (outputPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+        val compressQuality = if (outputPng) 100 else jpegQuality
 
         val retriever = MediaMetadataRetriever()
         var capturedCount = try {
             retriever.setDataSource(sourceFile.absolutePath)
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-            val stepMs = max(1000L, durationMs / 36L)
-            val timestampsMs = if (durationMs <= 1000L) {
+            val stepMs = if (useCustomInterval) {
+                max(100L, (intervalSec.coerceAtLeast(0.1f) * 1000.0).roundToInt().toLong())
+            } else {
+                max(1000L, durationMs / 36L)
+            }
+            val timestampsMs = if ((!useCustomInterval && durationMs <= 1000L) || durationMs <= 0L) {
                 listOf(0L)
             } else {
                 buildList {
                     var t = 0L
-                    while (t < durationMs && size < 40) {
+                    while (t < durationMs && size < maxFrames) {
                         add(t)
                         t += stepMs
                     }
                 }
             }
 
+            outputZip.parentFile?.mkdirs()
             var written = 0
             ZipOutputStream(BufferedOutputStream(outputZip.outputStream(), 64 * 1024)).use { zos ->
                 zos.setLevel(Deflater.DEFAULT_COMPRESSION)
@@ -148,9 +161,9 @@ class VideoToolbox @Inject constructor(
                     if (rawBmp != null) {
                         val scaled = downscaleIfNeeded(rawBmp, maxSide)
                         try {
-                            val name = "frame_${String.format(Locale.US, "%03d", written + 1)}.jpg"
+                            val name = "frame_${String.format(Locale.US, "%03d", written + 1)}.$ext"
                             zos.putNextEntry(ZipEntry(name))
-                            scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality, zos)
+                            scaled.compress(compressFormat, compressQuality, zos)
                             zos.closeEntry()
                             written++
                         } finally {
@@ -175,10 +188,20 @@ class VideoToolbox @Inject constructor(
         // Fallback to FFmpeg frame extraction for containers unsupported by MediaMetadataRetriever (MKV/AVI/FLV/WMV).
         if (capturedCount == 0) {
             outputZip.delete()
-            capturedCount = extractFramesViaFfmpegFallback(sourceFile, maxSide, quality, outputZip, onProgress)
+            capturedCount = extractFramesViaFfmpegFallback(
+                sourceFile = sourceFile,
+                maxSide = maxSide,
+                quality = quality,
+                outputZip = outputZip,
+                intervalSec = intervalSec,
+                outputPng = outputPng,
+                onProgress = onProgress
+            )
         }
 
-        require(capturedCount > 0) { "未能从该视频提取到有效关键帧" }
+        if (capturedCount <= 0) {
+            throw ConversionException(ConversionError.CodecFailure("no keyframes extracted"))
+        }
         onProgress(0.96f)
         capturedCount
     }
@@ -188,35 +211,56 @@ class VideoToolbox @Inject constructor(
         maxSide: Int,
         quality: QualityPreset,
         outputZip: File,
+        intervalSec: Float,
+        outputPng: Boolean,
         onProgress: (Float) -> Unit
     ): Int {
-        val tempDir = File(outputZip.parentFile ?: sourceFile.parentFile, "frames_${System.nanoTime()}").apply { mkdirs() }
+        val tempParent = outputZip.parentFile ?: sourceFile.parentFile ?: File(System.getProperty("java.io.tmpdir") ?: ".")
+        val tempDir = File(tempParent, "frames_${System.nanoTime()}").apply { mkdirs() }
         try {
-            val info = runCatching {
-                FFprobeKit.getMediaInformation(sourceFile.absolutePath).mediaInformation
-            }.getOrNull()
+            val info = try {
+                FfmpegExecutionSupport.probeMediaInformationAsync(sourceFile.absolutePath)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Throwable) {
+                null
+            }
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             val durationSec = info?.duration?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 10.0
-            val targetFps = (36.0 / durationSec).coerceIn(0.05, 1.0)
-            val pattern = File(tempDir, "frame_%03d.jpg").absolutePath
-            val qScale = quality.pick("5", "3", "2")
+            val useCustomInterval = intervalSec > 0f
+            val targetFps = if (useCustomInterval) {
+                (1.0 / intervalSec.coerceAtLeast(0.1f)).coerceIn(0.05, 10.0)
+            } else {
+                (36.0 / durationSec).coerceIn(0.05, 1.0)
+            }
+            val maxFrames = if (useCustomInterval) MAX_BATCH_FRAMES else 40
+            val ext = if (outputPng) "png" else "jpg"
+            val pattern = File(tempDir, "frame_%03d.$ext").absolutePath
             val vf = "fps=${String.format(Locale.US, "%.4f", targetFps)}," +
                 "scale='if(gte(iw,ih),min($maxSide,iw),-2)':'if(gte(iw,ih),-2,min($maxSide,ih))'"
-            val args = arrayOf(
-                "-hide_banner", "-y",
-                "-i", sourceFile.absolutePath,
-                "-map", "0:v:0", "-an", "-sn",
-                "-vf", vf,
-                "-frames:v", "40",
-                "-q:v", qScale,
-                pattern
-            )
+            val args = buildList {
+                add("-hide_banner")
+                add("-y")
+                add("-i")
+                add(sourceFile.absolutePath)
+                add("-map")
+                add("0:v:0")
+                add("-an")
+                add("-sn")
+                add("-vf")
+                add(vf)
+                add("-frames:v")
+                add(maxFrames.toString())
+                if (!outputPng) {
+                    add("-q:v")
+                    add(quality.pick("5", "3", "2"))
+                }
+                add(pattern)
+            }.toTypedArray()
             val returnCode = suspendCancellableCoroutine { cont ->
                 val session: FFmpegSession = FFmpegKit.executeWithArgumentsAsync(
                     args,
-                    FFmpegSessionCompleteCallback { finished ->
-                        if (cont.isActive) cont.resume(finished.returnCode)
-                    },
+                    FfmpegExecutionSupport.completeCallback(cont) { it.returnCode },
                     LogCallback { },
                     StatisticsCallback { }
                 )
@@ -224,13 +268,14 @@ class VideoToolbox @Inject constructor(
             }
             if (ReturnCode.isCancel(returnCode)) {
                 outputZip.delete()
-                throw CancellationException("抽帧已取消")
+                throw CancellationException("Frame extraction cancelled")
             }
             if (!ReturnCode.isSuccess(returnCode)) return 0
-            val frames = tempDir.listFiles { f -> f.isFile && f.name.endsWith(".jpg") }
+            val frames = tempDir.listFiles { f -> f.isFile && f.name.endsWith(".$ext") }
                 ?.sortedBy { it.name }
                 .orEmpty()
             if (frames.isEmpty()) return 0
+            outputZip.parentFile?.mkdirs()
             try {
                 ZipOutputStream(BufferedOutputStream(outputZip.outputStream(), 64 * 1024)).use { zos ->
                     zos.setLevel(Deflater.DEFAULT_COMPRESSION)
@@ -256,6 +301,196 @@ class VideoToolbox @Inject constructor(
         }
     }
 
+    /**
+     * Extracts a single frame at [timestampMs] as lossless PNG or high-quality JPEG.
+     * Attempts native `MediaMetadataRetriever.getFrameAtTime(..., OPTION_CLOSEST)` first and falls
+     * back to a cancellable async FFmpegKit command when the container/codec returns null.
+     */
+    suspend fun extractSingleFrame(
+        sourceFile: File,
+        timestampMs: Long,
+        outputPng: Boolean,
+        quality: QualityPreset,
+        outputFile: File,
+        onProgress: (Float) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        onProgress(0.08f)
+        ensureActive()
+        val safeTimestampMs = timestampMs.coerceAtLeast(0L)
+        outputFile.parentFile?.mkdirs()
+
+        val jpegQuality = quality.pick(86, 94, 98)
+        val retriever = MediaMetadataRetriever()
+        val nativeExtracted = try {
+            retriever.setDataSource(sourceFile.absolutePath)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            val effectiveMs = if (durationMs > 0L) {
+                safeTimestampMs.coerceAtMost((durationMs - 10L).coerceAtLeast(0L))
+            } else {
+                safeTimestampMs
+            }
+            val rawBmp = retriever.getFrameAtTime(
+                effectiveMs * 1000L,
+                MediaMetadataRetriever.OPTION_CLOSEST
+            )
+            if (rawBmp != null) {
+                try {
+                    ensureActive()
+                    outputFile.outputStream().buffered(64 * 1024).use { out ->
+                        val fmt = if (outputPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+                        val q = if (outputPng) 100 else jpegQuality
+                        rawBmp.compress(fmt, q, out)
+                        out.flush()
+                    }
+                    outputFile.exists() && outputFile.length() > 0L
+                } finally {
+                    rawBmp.recycle()
+                }
+            } else {
+                false
+            }
+        } catch (cancel: CancellationException) {
+            outputFile.delete()
+            throw cancel
+        } catch (_: Throwable) {
+            outputFile.delete()
+            false
+        } finally {
+            runCatching { retriever.release() }
+        }
+
+        if (nativeExtracted) {
+            onProgress(0.96f)
+            return@withContext
+        }
+
+        ensureActive()
+        onProgress(0.40f)
+        outputFile.delete()
+        val ssArg = formatFfmpegSeconds(safeTimestampMs)
+        val args = if (outputPng) {
+            arrayOf(
+                "-hide_banner", "-y",
+                "-ss", ssArg,
+                "-i", sourceFile.absolutePath,
+                "-map", "0:v:0", "-an", "-sn",
+                "-frames:v", "1",
+                "-f", "image2",
+                "-vcodec", "png",
+                outputFile.absolutePath
+            )
+        } else {
+            arrayOf(
+                "-hide_banner", "-y",
+                "-ss", ssArg,
+                "-i", sourceFile.absolutePath,
+                "-map", "0:v:0", "-an", "-sn",
+                "-frames:v", "1",
+                "-q:v", quality.pick("4", "2", "1"),
+                "-f", "image2",
+                outputFile.absolutePath
+            )
+        }
+        val session = FfmpegExecutionSupport.executeAsync(args)
+        FfmpegExecutionSupport.throwIfCancelled(session.returnCode, outputFile)
+        if (!ReturnCode.isSuccess(session.returnCode) || !outputFile.exists() || outputFile.length() == 0L) {
+            outputFile.delete()
+            FfmpegExecutionSupport.throwCodecFailure(session)
+        }
+        onProgress(0.96f)
+    }
+
+    /**
+     * Decodes a scaled preview frame at [timestampMs] for live UI scrubbing.
+     */
+    suspend fun renderFramePreview(
+        sourceFile: File,
+        timestampMs: Long,
+        maxSidePx: Int = 480
+    ): Bitmap? = decodeFramePreviewBitmap(sourceFile, timestampMs, maxSidePx)
+
+    /**
+     * Splits a media file into multiple segments described by [segmentsSpec] (e.g. `"0-15000;15000-32500"`)
+     * using an isolated temp directory, then packs the resulting clips into [outputZip].
+     */
+    suspend fun splitMediaSegmentsToZip(
+        sourceFile: File,
+        targetFormat: FileFormat,
+        segmentsSpec: String,
+        accurate: Boolean,
+        quality: QualityPreset,
+        outputZip: File,
+        onProgress: (Float) -> Unit
+    ): Int = withContext(Dispatchers.IO) {
+        onProgress(0.04f)
+        ensureActive()
+        val totalMs = probeMediaDurationMs(sourceFile)
+        val parsedSegments = parseMediaSplitSegments(
+            spec = segmentsSpec,
+            durationMs = if (totalMs > 0L) totalMs else Long.MAX_VALUE
+        ).filter { (start, end) -> (end - start) >= 100L }.take(MAX_SPLIT_SEGMENTS)
+
+        if (parsedSegments.isEmpty()) {
+            throw ConversionException(ConversionError.InvalidTimeRange("no valid split segments"))
+        }
+
+        val sourceFormat = FileFormat.fromExtension(sourceFile.extension) ?: targetFormat
+        val tempParent = outputZip.parentFile ?: sourceFile.parentFile ?: File(System.getProperty("java.io.tmpdir") ?: ".")
+        val tempDir = File(tempParent, "split_${System.nanoTime()}").apply { mkdirs() }
+        val producedFiles = mutableListOf<File>()
+        try {
+            parsedSegments.forEachIndexed { idx, (startMs, endMs) ->
+                ensureActive()
+                val segName = "segment_${String.format(Locale.US, "%03d", idx + 1)}.${targetFormat.extension}"
+                val segFile = File(tempDir, segName)
+                trimMedia(
+                    sourceFile = sourceFile,
+                    sourceFormat = sourceFormat,
+                    targetFormat = targetFormat,
+                    startMs = startMs,
+                    endMs = endMs,
+                    accurateReencode = accurate,
+                    quality = quality,
+                    outputFile = segFile,
+                    onProgress = { segProgress ->
+                        val overall = 0.05f + 0.80f * ((idx + segProgress.coerceIn(0f, 1f)) / parsedSegments.size)
+                        onProgress(overall)
+                    }
+                )
+                if (segFile.exists() && segFile.length() > 0L) {
+                    producedFiles += segFile
+                }
+            }
+            if (producedFiles.isEmpty()) {
+                throw ConversionException(ConversionError.CodecFailure("no segments exported"))
+            }
+
+            outputZip.parentFile?.mkdirs()
+            ZipOutputStream(BufferedOutputStream(outputZip.outputStream(), 64 * 1024)).use { zos ->
+                zos.setLevel(Deflater.BEST_SPEED)
+                producedFiles.forEachIndexed { idx, segFile ->
+                    ensureActive()
+                    zos.putNextEntry(ZipEntry(segFile.name))
+                    segFile.inputStream().use { it.copyTo(zos, 64 * 1024) }
+                    zos.closeEntry()
+                    onProgress(0.85f + 0.11f * ((idx + 1).toFloat() / producedFiles.size))
+                }
+                zos.flush()
+            }
+            onProgress(0.96f)
+            producedFiles.size
+        } catch (cancel: CancellationException) {
+            outputZip.delete()
+            throw cancel
+        } catch (t: Throwable) {
+            outputZip.delete()
+            throw t
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     suspend fun compressVideo(
         sourceFile: File,
         targetFormat: FileFormat,
@@ -269,9 +504,13 @@ class VideoToolbox @Inject constructor(
         onProgress: (Float) -> Unit
     ): String = withContext(Dispatchers.IO) {
         onProgress(0.05f)
-        val info = runCatching {
-            com.arthenica.ffmpegkit.FFprobeKit.getMediaInformation(sourceFile.absolutePath).mediaInformation
-        }.getOrNull()
+        val info = try {
+            FfmpegExecutionSupport.probeMediaInformationAsync(sourceFile.absolutePath)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Throwable) {
+            null
+        }
         val durationSec = info?.duration?.toDoubleOrNull()?.takeIf { it > 0.2 }
             ?: probeDurationSecFallback(sourceFile)
         val hasAudio = info?.streams?.any { it.type.equals("audio", ignoreCase = true) } ?: true
@@ -442,10 +681,18 @@ class VideoToolbox @Inject constructor(
             return@withContext mediaConverter.executePlans(videoFile, plans, outputFile, onProgress, expectVideoStream = true)
         }
 
-        // Hard burn-in via libass subtitles filter (using system NotoSansCJK fonts for CJK readability)
-        val escapedPath = escapeSubtitleFilterPath(subtitleFile.absolutePath)
-        val subFilter = "subtitles='$escapedPath':fontsdir=/system/fonts"
-        val baseVf = "$subFilter,scale=trunc(iw/2)*2:trunc(ih/2)*2"
+        // Hard burn-in via libass subtitles filter (using system NotoSansCJK fonts for CJK readability).
+        // Copy to a short ASCII-only temp file so FFmpeg/libass never chokes on non-ASCII or special characters.
+        val safeSubExt = subtitleFile.extension.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }.ifBlank { "srt" }
+        val tempSub = File(
+            outputFile.parentFile ?: subtitleFile.parentFile,
+            "sub_${java.util.UUID.randomUUID().toString().take(8)}.$safeSubExt"
+        )
+        try {
+            subtitleFile.copyTo(tempSub, overwrite = true)
+            val escapedPath = escapeSubtitleFilterPath(tempSub.absolutePath)
+            val subFilter = "subtitles=$escapedPath:fontsdir=/system/fonts"
+            val baseVf = "$subFilter,scale=trunc(iw/2)*2:trunc(ih/2)*2"
         val input = listOf("-hide_banner", "-y", "-i", videoFile.absolutePath)
         val mapping = listOf("-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-metadata:s:v:0", "rotate=0")
         val aacAudio = listOf("-c:a", "aac", "-b:a", quality.pick("128k", "160k", "256k"))
@@ -470,15 +717,22 @@ class VideoToolbox @Inject constructor(
             )
         )
         mediaConverter.executePlans(videoFile, plans, outputFile, onProgress, expectVideoStream = true)
+        } finally {
+            runCatching { tempSub.delete() }
+        }
     }
 
     suspend fun probeMediaDurationMs(file: File): Long = withContext(Dispatchers.IO) {
         if (!file.exists()) return@withContext 0L
         val fromRetriever = probeDurationSecFallback(file)
         if (fromRetriever > 0.05) return@withContext (fromRetriever * 1000.0).roundToInt().toLong()
-        val info = runCatching {
-            com.arthenica.ffmpegkit.FFprobeKit.getMediaInformation(file.absolutePath).mediaInformation
-        }.getOrNull()
+        val info = try {
+            FfmpegExecutionSupport.probeMediaInformationAsync(file.absolutePath)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Throwable) {
+            null
+        }
         val sec = info?.duration?.toDoubleOrNull()?.takeIf { it > 0.05 } ?: 0.0
         (sec * 1000.0).roundToInt().toLong()
     }
@@ -515,10 +769,12 @@ class VideoToolbox @Inject constructor(
         val resolvedEnd = when {
             endMs > safeStart -> if (totalMs > 0L) endMs.coerceAtMost(totalMs) else endMs
             totalMs > safeStart -> totalMs
-            else -> throw IllegalArgumentException("裁剪结束时间必须大于开始时间")
+            else -> throw ConversionException(ConversionError.InvalidTimeRange("end <= start"))
         }
         val clipDurationMs = resolvedEnd - safeStart
-        require(clipDurationMs >= 100L) { "裁剪片段时长不能小于 0.1 秒" }
+        if (clipDurationMs < 100L) {
+            throw ConversionException(ConversionError.InvalidTimeRange("< 0.1s"))
+        }
 
         val clampedSpeed = mediaSpeed.coerceIn(0.5f, 2.0f)
         val expectedOutputDurationMs = if (kotlin.math.abs(clampedSpeed - 1.0f) >= 0.01f) {
@@ -592,10 +848,14 @@ class VideoToolbox @Inject constructor(
             )
         }
 
-        val hasAudio = runCatching {
-            FFprobeKit.getMediaInformation(sourceFile.absolutePath).mediaInformation?.streams
+        val hasAudio = try {
+            FfmpegExecutionSupport.probeMediaInformationAsync(sourceFile.absolutePath)?.streams
                 ?.any { it.type.equals("audio", ignoreCase = true) }
-        }.getOrNull() != false
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Throwable) {
+            null
+        } != false
         val audioFilterArgs = if (hasAudio) rawAudioFilter?.let { listOf("-af", it) }.orEmpty() else emptyList()
         val vfPrefix = listOfNotNull(videoTransformFilter, videoSpeedFilter)
             .takeIf { it.isNotEmpty() }
@@ -702,14 +962,20 @@ class VideoToolbox @Inject constructor(
         outputFile: File,
         onProgress: (Float) -> Unit
     ): String = withContext(Dispatchers.IO) {
-        require(sources.size >= 2) { "至少需要 2 个音视频文件才能拼接合并" }
+        if (sources.size < 2) {
+            throw ConversionException(ConversionError.NotEnoughInputs)
+        }
         onProgress(0.05f)
 
         val probes = sources.map { file ->
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            val info = runCatching {
-                com.arthenica.ffmpegkit.FFprobeKit.getMediaInformation(file.absolutePath).mediaInformation
-            }.getOrNull()
+            val info = try {
+                FfmpegExecutionSupport.probeMediaInformationAsync(file.absolutePath)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Throwable) {
+                null
+            }
             val vStream = info?.streams?.firstOrNull { it.type.equals("video", ignoreCase = true) }
             val aStream = info?.streams?.firstOrNull { it.type.equals("audio", ignoreCase = true) }
             val durMs = info?.duration?.toDoubleOrNull()?.takeIf { it > 0.05 }?.let { (it * 1000.0).roundToInt().toLong() }
@@ -825,6 +1091,8 @@ class VideoToolbox @Inject constructor(
                     retriever.setDataSource(clip.file.absolutePath)
                     val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
                     (rot % 180) != 0
+                } catch (cancel: CancellationException) {
+                    throw cancel
                 } catch (_: Throwable) {
                     false
                 } finally {
@@ -837,6 +1105,10 @@ class VideoToolbox @Inject constructor(
             val rawH = orientedH.coerceIn(160, 1920)
             val targetW = (rawW / 2) * 2
             val targetH = (rawH / 2) * 2
+            val anyHasVideo = probes.any { it.hasVideo }
+            if (!anyHasVideo) {
+                throw ConversionException(ConversionError.MissingRequiredContent("video stream"))
+            }
             val anyHasAudio = probes.any { it.hasAudio }
 
             val inputArgs = buildList {
@@ -847,29 +1119,13 @@ class VideoToolbox @Inject constructor(
                     add(it.absolutePath)
                 }
             }
-            val filterParts = StringBuilder()
-            val concatInputs = StringBuilder()
-            probes.forEachIndexed { idx, clip ->
-                filterParts.append(
-                    "[$idx:v]scale=$targetW:$targetH:force_original_aspect_ratio=decrease," +
-                        "pad=$targetW:$targetH:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p[v$idx];"
-                )
-                concatInputs.append("[v$idx]")
-                if (anyHasAudio) {
-                    if (clip.hasAudio) {
-                        filterParts.append("[$idx:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a$idx];")
-                    } else {
-                        val durSec = formatFfmpegSeconds(clip.durationMs)
-                        filterParts.append("anullsrc=channel_layout=stereo:sample_rate=44100,atrim=duration=$durSec[a$idx];")
-                    }
-                    concatInputs.append("[a$idx]")
-                }
-            }
-            if (anyHasAudio) {
-                filterParts.append("${concatInputs}concat=n=${probes.size}:v=1:a=1[vout][aout]")
-            } else {
-                filterParts.append("${concatInputs}concat=n=${probes.size}:v=1:a=0[vout]")
-            }
+            val filterComplex = buildVideoConcatFilterComplex(
+                hasVideoList = probes.map { it.hasVideo },
+                hasAudioList = probes.map { it.hasAudio },
+                durationsMs = probes.map { it.durationMs },
+                targetW = targetW,
+                targetH = targetH
+            )
             val mapOut = if (anyHasAudio) listOf("-map", "[vout]", "-map", "[aout]") else listOf("-map", "[vout]")
             val audioArgs = if (anyHasAudio) listOf("-c:a", "aac", "-b:a", quality.pick("128k", "160k", "256k")) else listOf("-an")
 
@@ -890,7 +1146,7 @@ class VideoToolbox @Inject constructor(
                 add(
                     MediaConverter.CommandPlan(
                         label = "concat-video-libx264-${targetFormat.id}",
-                        args = inputArgs + listOf("-filter_complex", filterParts.toString()) + mapOut + listOf(
+                        args = inputArgs + listOf("-filter_complex", filterComplex) + mapOut + listOf(
                             "-c:v", "libx264",
                             "-preset", quality.pick("ultrafast", "veryfast", "fast"),
                             "-crf", quality.pick("24", "21", "18"),
@@ -901,7 +1157,7 @@ class VideoToolbox @Inject constructor(
                 add(
                     MediaConverter.CommandPlan(
                         label = "concat-video-mpeg4-${targetFormat.id}",
-                        args = inputArgs + listOf("-filter_complex", filterParts.toString()) + mapOut + listOf(
+                        args = inputArgs + listOf("-filter_complex", filterComplex) + mapOut + listOf(
                             "-c:v", "mpeg4",
                             "-q:v", quality.pick("6", "4", "2"),
                             "-pix_fmt", "yuv420p"
@@ -945,12 +1201,60 @@ class VideoToolbox @Inject constructor(
         }
     }
 
-    internal fun escapeSubtitleFilterPath(path: String): String = path
-        .replace("\\", "\\\\")
-        .replace(":", "\\:")
-        .replace("'", "\\'")
-        .replace("[", "\\[")
-        .replace("]", "\\]")
+    internal fun buildVideoConcatFilterComplex(
+        hasVideoList: List<Boolean>,
+        hasAudioList: List<Boolean>,
+        durationsMs: List<Long>,
+        targetW: Int,
+        targetH: Int
+    ): String {
+        val anyHasAudio = hasAudioList.any { it }
+        val filterParts = StringBuilder()
+        val concatInputs = StringBuilder()
+        hasVideoList.indices.forEach { idx ->
+            val durSec = formatFfmpegSeconds(durationsMs.getOrElse(idx) { 1000L })
+            if (hasVideoList[idx]) {
+                filterParts.append(
+                    "[$idx:v]scale=$targetW:$targetH:force_original_aspect_ratio=decrease," +
+                        "pad=$targetW:$targetH:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p[v$idx];"
+                )
+            } else {
+                filterParts.append(
+                    "color=c=black:s=${targetW}x${targetH}:r=30:d=$durSec,setsar=1,format=yuv420p[v$idx];"
+                )
+            }
+            concatInputs.append("[v$idx]")
+            if (anyHasAudio) {
+                if (hasAudioList.getOrElse(idx) { false }) {
+                    filterParts.append("[$idx:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a$idx];")
+                } else {
+                    filterParts.append("anullsrc=channel_layout=stereo:sample_rate=44100,atrim=duration=$durSec[a$idx];")
+                }
+                concatInputs.append("[a$idx]")
+            }
+        }
+        if (anyHasAudio) {
+            filterParts.append("${concatInputs}concat=n=${hasVideoList.size}:v=1:a=1[vout][aout]")
+        } else {
+            filterParts.append("${concatInputs}concat=n=${hasVideoList.size}:v=1:a=0[vout]")
+        }
+        return filterParts.toString()
+    }
+
+    internal fun escapeSubtitleFilterPath(path: String): String {
+        if (path.any { it.code < 0x20 || it.code == 0x7F }) {
+            throw ConversionException(ConversionError.InvalidParameters("Invalid subtitle path"))
+        }
+        // FFmpeg unquoted filtergraph unescaping: escape \, :, ', [, ], ,, ;
+        return path
+            .replace("\\", "\\\\")
+            .replace(":", "\\:")
+            .replace("'", "\\'")
+            .replace("[", "\\[")
+            .replace("]", "\\]")
+            .replace(",", "\\,")
+            .replace(";", "\\;")
+    }
 
     private suspend fun muteWithNativeMuxer(
         sourceFile: File,
@@ -986,7 +1290,8 @@ class VideoToolbox @Inject constructor(
                 1L
             }
             val maxInputSize = if (videoFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                videoFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceAtLeast(2 * 1024 * 1024)
+                videoFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+                    .coerceIn(64 * 1024, 8 * 1024 * 1024)
             } else {
                 2 * 1024 * 1024
             }
@@ -1050,13 +1355,138 @@ class VideoToolbox @Inject constructor(
     }
 
     companion object {
+        const val MAX_BATCH_FRAMES = 120
+        const val MIN_SPLIT_PARTS = 2
+        const val MAX_SPLIT_PARTS = 8
+
+        const val MAX_SPLIT_SEGMENTS = 20
+
+        /**
+         * Parses semicolon-separated millisecond ranges like `"0-15000;15000-32500"`.
+         * Filters invalid/malformed/reversed/zero-length ranges, caps at [MAX_SPLIT_SEGMENTS],
+         * and clamps valid bounds to `[0, durationMs]`.
+         */
+        fun parseMediaSplitSegments(
+            spec: String,
+            durationMs: Long = Long.MAX_VALUE
+        ): List<Pair<Long, Long>> {
+            if (spec.isBlank() || durationMs <= 0L) return emptyList()
+            val maxDuration = durationMs.coerceAtLeast(0L)
+            return spec.split(';').mapNotNull { rawToken ->
+                val token = rawToken.trim()
+                if (token.isEmpty()) return@mapNotNull null
+                val bounds = token.split('-')
+                if (bounds.size != 2) return@mapNotNull null
+                val rawStart = bounds[0].trim().toLongOrNull() ?: return@mapNotNull null
+                val rawEnd = bounds[1].trim().toLongOrNull() ?: return@mapNotNull null
+                if (rawStart < 0L || rawEnd < 0L) return@mapNotNull null
+                val start = rawStart.coerceIn(0L, maxDuration)
+                val end = rawEnd.coerceIn(0L, maxDuration)
+                if (end > start) start to end else null
+            }.take(MAX_SPLIT_SEGMENTS)
+        }
+
+        /**
+         * Encodes millisecond ranges into `"start-end;start-end"` format, filtering invalid/reversed ranges.
+         */
+        fun encodeMediaSplitSegments(segments: List<Pair<Long, Long>>): String =
+            segments.mapNotNull { (rawStart, rawEnd) ->
+                val start = rawStart.coerceAtLeast(0L)
+                if (rawEnd > start) "$start-$rawEnd" else null
+            }.joinToString(";")
+
+        /**
+         * Splits `[0, durationMs]` into `parts` (clamped to `2..8`) contiguous equal-length segments
+         * without Long multiplication overflow or zero-length trailing segments.
+         */
+        fun buildEqualSplitSegments(
+            durationMs: Long,
+            parts: Int
+        ): List<Pair<Long, Long>> {
+            if (durationMs <= 0L) return emptyList()
+            val safeParts = parts.coerceIn(MIN_SPLIT_PARTS, MAX_SPLIT_PARTS)
+            val quotient = durationMs / safeParts
+            val remainder = durationMs % safeParts
+            return buildList {
+                for (i in 0 until safeParts) {
+                    val start = quotient * i + (remainder * i) / safeParts
+                    val end = if (i == safeParts - 1) {
+                        durationMs
+                    } else {
+                        quotient * (i + 1) + (remainder * (i + 1)) / safeParts
+                    }
+                    if (end > start) {
+                        add(start to end)
+                    }
+                }
+            }
+        }
+
+        internal suspend fun decodeFramePreviewBitmap(
+            sourceFile: File,
+            timestampMs: Long,
+            maxSidePx: Int = 480
+        ): Bitmap? = withContext(Dispatchers.IO) {
+            if (!sourceFile.exists()) return@withContext null
+            val clampedMax = maxSidePx.coerceIn(64, 1920)
+            val safeMs = timestampMs.coerceAtLeast(0L)
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(sourceFile.absolutePath)
+                val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                val effectiveMs = if (durationMs > 0L) {
+                    safeMs.coerceAtMost((durationMs - 10L).coerceAtLeast(0L))
+                } else {
+                    safeMs
+                }
+                ensureActive()
+                val rawBmp = retriever.getFrameAtTime(
+                    effectiveMs * 1000L,
+                    MediaMetadataRetriever.OPTION_CLOSEST
+                ) ?: retriever.getFrameAtTime(
+                    effectiveMs * 1000L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                ) ?: return@withContext null
+                val longest = max(rawBmp.width, rawBmp.height)
+                val scaled = if (longest > clampedMax && longest > 0) {
+                    val ratio = clampedMax.toFloat() / longest.toFloat()
+                    val w = max(1, (rawBmp.width * ratio).roundToInt())
+                    val h = max(1, (rawBmp.height * ratio).roundToInt())
+                    Bitmap.createScaledBitmap(rawBmp, w, h, true)
+                } else {
+                    rawBmp
+                }
+                if (scaled !== rawBmp) {
+                    rawBmp.recycle()
+                }
+                try {
+                    ensureActive()
+                    scaled
+                } catch (cancel: CancellationException) {
+                    scaled.recycle()
+                    throw cancel
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+
         internal fun formatFfmpegSeconds(ms: Long): String {
             val safe = ms.coerceAtLeast(0L)
             return String.format(Locale.US, "%.3f", safe / 1000.0)
         }
 
-        internal fun escapeConcatFilePath(path: String): String =
-            path.replace("'", "'\\''")
+        internal fun escapeConcatFilePath(path: String): String {
+            if (path.indexOf('\n') >= 0 || path.indexOf('\r') >= 0 || path.indexOf('\u0000') >= 0) {
+                throw ConversionException(ConversionError.InvalidParameters("Invalid path character in concat list"))
+            }
+            return path.replace("'", "'\\''")
+        }
 
         /**
          * Formats milliseconds into concise human-readable timestamps (`MM:SS.s` or `H:MM:SS.s`).

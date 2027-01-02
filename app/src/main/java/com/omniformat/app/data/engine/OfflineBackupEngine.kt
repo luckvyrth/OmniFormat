@@ -11,6 +11,8 @@ import com.omniformat.app.data.preferences.UserPreferencesRepository
 import com.omniformat.app.domain.model.AccentPreset
 import com.omniformat.app.domain.model.AppLanguage
 import com.omniformat.app.domain.model.ColorStyle
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.ConversionPipeline
 import com.omniformat.app.domain.model.ConversionRecipe
 import com.omniformat.app.domain.model.DuotonePreset
@@ -22,6 +24,8 @@ import com.omniformat.app.system.OmniQuickWidgetProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -36,6 +40,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -77,7 +82,7 @@ class OfflineBackupEngine @Inject constructor(
 
     suspend fun isBackupEncrypted(backupZip: File): Boolean = withContext(Dispatchers.IO) {
         if (!backupZip.exists() || backupZip.length() <= 0L) return@withContext false
-        runCatching { ZipFile(backupZip).isEncrypted }.getOrDefault(false)
+        runCatching { ZipFile(backupZip).use { it.isEncrypted } }.getOrDefault(false)
     }
 
     suspend fun exportBackup(
@@ -85,74 +90,80 @@ class OfflineBackupEngine @Inject constructor(
         password: String = "",
         includeSignatures: Boolean = true
     ): BackupExportSummary = withContext(Dispatchers.IO) {
-        val customRecipes = recipeRepository.customRecipesSnapshot()
-        val customPipelines = pipelineRepository.customPipelinesSnapshot()
-        val signatures = if (includeSignatures) {
-            savedSignatureRepository.signaturesSnapshot()
-                .filter { File(it.path).let { f -> f.exists() && f.length() in 1L..MAX_SIGNATURE_BYTES } }
-                .take(MAX_SIGNATURES)
-        } else {
-            emptyList()
-        }
-
-        val manifest = JSONObject().apply {
-            put("app", APP_IDENTIFIER)
-            put("schemaVersion", SCHEMA_VERSION)
-            put("createdAtMs", System.currentTimeMillis())
-            put("includeSignatures", includeSignatures)
-            put("preferences", buildPreferencesJson())
-            put("customRecipes", JSONArray().apply {
-                customRecipes.forEach { put(RecipeRepository.toJson(it)) }
-            })
-            put("customPipelines", JSONArray().apply {
-                customPipelines.forEach { put(ConversionPipeline.toJson(it)) }
-            })
-            put("signatureIds", JSONArray().apply {
-                signatures.forEach { put(it.id) }
-            })
-        }
-
-        val stageDir = File(context.cacheDir, "backup_export_${UUID.randomUUID()}").apply { mkdirs() }
-        try {
-            val manifestFile = File(stageDir, MANIFEST_ENTRY).apply {
-                writeText(manifest.toString(2), Charsets.UTF_8)
+        restoreMutex.withLock {
+            val customRecipes = recipeRepository.customRecipesSnapshot()
+            val customPipelines = pipelineRepository.customPipelinesSnapshot()
+            val signatures = if (includeSignatures) {
+                savedSignatureRepository.signaturesSnapshot()
+                    .filter { File(it.path).let { f -> f.exists() && f.length() in 1L..MAX_SIGNATURE_BYTES } }
+                    .take(MAX_SIGNATURES)
+            } else {
+                emptyList()
             }
-            outputZip.delete()
-            val hasPassword = password.isNotEmpty()
-            val zipFile = if (hasPassword) ZipFile(outputZip, password.toCharArray()) else ZipFile(outputZip)
-            val baseParams = ZipParameters().apply {
-                compressionMethod = CompressionMethod.DEFLATE
-                compressionLevel = CompressionLevel.NORMAL
-                isEncryptFiles = hasPassword
-                if (hasPassword) {
-                    encryptionMethod = EncryptionMethod.AES
-                    aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256
+
+            val manifest = JSONObject().apply {
+                put("app", APP_IDENTIFIER)
+                put("schemaVersion", SCHEMA_VERSION)
+                put("createdAtMs", System.currentTimeMillis())
+                put("includeSignatures", includeSignatures)
+                put("preferences", buildPreferencesJson())
+                put("customRecipes", JSONArray().apply {
+                    customRecipes.forEach { put(RecipeRepository.toJson(it)) }
+                })
+                put("customPipelines", JSONArray().apply {
+                    customPipelines.forEach { put(ConversionPipeline.toJson(it)) }
+                })
+                put("signatureIds", JSONArray().apply {
+                    signatures.forEach { put(it.id) }
+                })
+            }
+
+            val stageDir = File(context.cacheDir, "backup_export_${UUID.randomUUID()}").apply { mkdirs() }
+            try {
+                val manifestFile = File(stageDir, MANIFEST_ENTRY).apply {
+                    writeText(manifest.toString(2), Charsets.UTF_8)
                 }
-            }
+                outputZip.delete()
+                val hasPassword = password.isNotEmpty()
+                val zipFile = if (hasPassword) ZipFile(outputZip, password.toCharArray()) else ZipFile(outputZip)
+                zipFile.use { zf ->
+                    val baseParams = ZipParameters().apply {
+                        compressionMethod = CompressionMethod.DEFLATE
+                        compressionLevel = CompressionLevel.NORMAL
+                        isEncryptFiles = hasPassword
+                        if (hasPassword) {
+                            encryptionMethod = EncryptionMethod.AES
+                            aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256
+                        }
+                    }
 
-            zipFile.addFile(manifestFile, ZipParameters(baseParams).apply {
-                fileNameInZip = MANIFEST_ENTRY
-            })
-
-            signatures.forEach { item ->
-                val src = File(item.path)
-                val entryName = "signatures/${item.id}.png"
-                if (isValidBackupEntryPath(entryName) && src.exists()) {
-                    zipFile.addFile(src, ZipParameters(baseParams).apply {
-                        fileNameInZip = entryName
+                    zf.addFile(manifestFile, ZipParameters(baseParams).apply {
+                        fileNameInZip = MANIFEST_ENTRY
                     })
-                }
-            }
 
-            check(outputZip.exists() && outputZip.length() > 32L) { "生成备份文件失败" }
-            BackupExportSummary(
-                recipeCount = customRecipes.size,
-                pipelineCount = customPipelines.size,
-                signatureCount = signatures.size,
-                encrypted = hasPassword
-            )
-        } finally {
-            runCatching { stageDir.deleteRecursively() }
+                    signatures.forEach { item ->
+                        val src = File(item.path)
+                        val entryName = "signatures/${item.id}.png"
+                        if (isValidBackupEntryPath(entryName) && src.exists()) {
+                            zf.addFile(src, ZipParameters(baseParams).apply {
+                                fileNameInZip = entryName
+                            })
+                        }
+                    }
+                }
+
+                if (!outputZip.exists() || outputZip.length() <= 32L) {
+                    throw ConversionException(ConversionError.BackupWriteFailed)
+                }
+                BackupExportSummary(
+                    recipeCount = customRecipes.size,
+                    pipelineCount = customPipelines.size,
+                    signatureCount = signatures.size,
+                    encrypted = hasPassword
+                )
+            } finally {
+                runCatching { stageDir.deleteRecursively() }
+            }
         }
     }
 
@@ -160,55 +171,41 @@ class OfflineBackupEngine @Inject constructor(
         backupZip: File,
         password: String = ""
     ): BackupRestoreSummary = withContext(Dispatchers.IO) {
-        require(backupZip.exists() && backupZip.length() > 22L) { "备份文件不存在或已损坏" }
-        require(backupZip.length() <= MAX_BACKUP_ARCHIVE_BYTES) { "备份包体积超限（最大 32 MB）" }
+        if (!backupZip.exists() || backupZip.length() <= 22L) {
+            throw ConversionException(ConversionError.BackupInvalid("file missing or truncated"))
+        }
+        if (backupZip.length() > MAX_BACKUP_ARCHIVE_BYTES) {
+            throw ConversionException(ConversionError.FileSizeLimitExceeded("32 MB"))
+        }
 
         val zipProbe = try {
             ZipFile(backupZip)
-        } catch (_: Throwable) {
-            throw IllegalArgumentException("无效的备份文件，不是标准 ZIP 格式")
+        } catch (t: Throwable) {
+            throw ConversionException(ConversionError.BackupInvalid("not a valid ZIP archive"), t)
         }
-        if (!zipProbe.isValidZipFile) {
-            throw IllegalArgumentException("无效的备份文件，不是标准 ZIP 格式")
-        }
-        if (zipProbe.isEncrypted && password.isEmpty()) {
-            throw IllegalArgumentException("该备份已加密，请输入备份密码")
-        }
+        val (isEncrypted, headers) = zipProbe.use { probe ->
+            if (!probe.isValidZipFile) {
+                throw ConversionException(ConversionError.BackupInvalid("not a valid ZIP archive"))
+            }
+            if (probe.isEncrypted && password.isEmpty()) {
+                throw ConversionException(ConversionError.PasswordRequired)
+            }
 
-        // Phase 1A: Pre-extraction header whitelist & ZIP-bomb audit (zero bytes written yet!)
-        val headers = try {
-            zipProbe.fileHeaders
-        } catch (_: Throwable) {
-            throw IllegalArgumentException("无法读取备份目录，文件可能已损坏")
-        }
-        require(headers.isNotEmpty() && headers.size <= MAX_ZIP_ENTRIES) {
-            "备份包条目数量异常，已拒绝导入"
-        }
-
-        var hasManifest = false
-        var totalUncompressed = 0L
-        var sigEntryCount = 0
-        for (hdr in headers) {
-            if (hdr.isDirectory) continue
-            val name = hdr.fileName.orEmpty()
-            require(isValidBackupEntryPath(name)) {
-                "检测到非法或不受信任的备份条目路径，已安全拦截"
+            // Phase 1A: Pre-extraction header whitelist, uniqueness & ZIP-bomb audit (zero bytes written yet!)
+            val fileHeaders = try {
+                probe.fileHeaders
+            } catch (t: Throwable) {
+                throw ConversionException(ConversionError.BackupInvalid("unreadable ZIP directory"), t)
             }
-            val uncomp = hdr.uncompressedSize.coerceAtLeast(0L)
-            totalUncompressed += uncomp
-            require(totalUncompressed <= MAX_TOTAL_UNCOMPRESSED_BYTES) {
-                "备份解压体积异常，已触发防炸弹安全拦截"
+            if (fileHeaders.isEmpty() || fileHeaders.size > MAX_ZIP_ENTRIES) {
+                throw ConversionException(ConversionError.FileSizeLimitExceeded("$MAX_ZIP_ENTRIES entries"))
             }
-            if (name == MANIFEST_ENTRY) {
-                require(uncomp <= MAX_MANIFEST_BYTES) { "清单文件过大，已拒绝恢复" }
-                hasManifest = true
-            } else {
-                require(uncomp <= MAX_SIGNATURE_BYTES) { "单个签名图片超过 4 MB 安全限制" }
-                sigEntryCount++
-                require(sigEntryCount <= MAX_SIGNATURES) { "签名文件数量超出安全限制" }
-            }
+            validateBackupHeaders(
+                fileHeaders.filterNot { it.isDirectory }.map { it.fileName.orEmpty() to it.uncompressedSize },
+                rawHeaderCount = fileHeaders.size
+            )
+            probe.isEncrypted to fileHeaders
         }
-        require(hasManifest) { "备份包缺少 OmniFormat 清单文件（manifest.json）" }
 
         // Phase 1B: Stream-extract strictly bounded whitelisted entries into isolated staging dir
         // (prevents forged-header ZIP bombs that lie about uncompressedSize in central directory)
@@ -216,7 +213,7 @@ class OfflineBackupEngine @Inject constructor(
         var rollbackDir: File? = null
         val isolateCanon = isolateDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
         try {
-            val zipReader = if (zipProbe.isEncrypted) {
+            val zipReader = if (isEncrypted) {
                 ZipFile(backupZip, password.toCharArray())
             } else {
                 ZipFile(backupZip)
@@ -224,55 +221,67 @@ class OfflineBackupEngine @Inject constructor(
             var actualExtractedTotal = 0L
             val copyBuf = ByteArray(32 * 1024)
             try {
-                for (hdr in headers) {
-                    if (hdr.isDirectory) continue
-                    val entryName = hdr.fileName.orEmpty()
-                    require(isValidBackupEntryPath(entryName)) { "检测到非法备份路径，已安全拦截" }
-                    val maxForEntry = if (entryName == MANIFEST_ENTRY) MAX_MANIFEST_BYTES else MAX_SIGNATURE_BYTES
-                    val destFile = File(isolateDir, entryName)
-                    require(destFile.canonicalPath.startsWith(isolateCanon)) { "检测到路径穿越，已安全拦截" }
-                    destFile.parentFile?.mkdirs()
-                    var entryBytes = 0L
-                    zipReader.getInputStream(hdr).use { zis ->
-                        destFile.outputStream().buffered().use { out ->
-                            while (true) {
-                                val read = zis.read(copyBuf)
-                                if (read <= 0) break
-                                entryBytes += read
-                                actualExtractedTotal += read
-                                require(entryBytes <= maxForEntry) { "备份条目实际解压体积超限，已触发防炸弹拦截" }
-                                require(actualExtractedTotal <= MAX_TOTAL_UNCOMPRESSED_BYTES) {
-                                    "备份总解压体积超限，已触发防炸弹拦截"
+                zipReader.use { reader ->
+                    for (hdr in headers) {
+                        currentCoroutineContext().ensureActive()
+                        if (hdr.isDirectory) continue
+                        val entryName = hdr.fileName.orEmpty()
+                        if (!isValidBackupEntryPath(entryName)) {
+                            throw ConversionException(ConversionError.ArchivePathTraversal)
+                        }
+                        val maxForEntry = if (entryName == MANIFEST_ENTRY) MAX_MANIFEST_BYTES else MAX_SIGNATURE_BYTES
+                        val destFile = File(isolateDir, entryName)
+                        if (!destFile.canonicalPath.startsWith(isolateCanon)) {
+                            throw ConversionException(ConversionError.ArchivePathTraversal)
+                        }
+                        destFile.parentFile?.mkdirs()
+                        var entryBytes = 0L
+                        reader.getInputStream(hdr).use { zis ->
+                            destFile.outputStream().buffered().use { out ->
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val read = zis.read(copyBuf)
+                                    if (read <= 0) break
+                                    entryBytes += read
+                                    actualExtractedTotal += read
+                                    if (entryBytes > maxForEntry) {
+                                        throw ConversionException(ConversionError.FileSizeLimitExceeded("${maxForEntry / (1024L * 1024L)} MB"))
+                                    }
+                                    if (actualExtractedTotal > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+                                        throw ConversionException(ConversionError.FileSizeLimitExceeded("32 MB"))
+                                    }
+                                    out.write(copyBuf, 0, read)
                                 }
-                                out.write(copyBuf, 0, read)
+                                out.flush()
                             }
-                            out.flush()
                         }
                     }
                 }
             } catch (ze: ZipException) {
                 if (ze.type == ZipException.Type.WRONG_PASSWORD) {
-                    throw IllegalArgumentException("备份密码错误，请重新输入")
+                    throw ConversionException(ConversionError.WrongPassword, ze)
                 }
-                throw IllegalArgumentException("备份解密或解压失败：${ze.message ?: "文件损坏"}")
+                throw ConversionException(ConversionError.BackupInvalid("decrypt/extract failed"), ze)
             }
 
             val manifestFile = File(isolateDir, MANIFEST_ENTRY)
-            require(manifestFile.exists() && manifestFile.length() in 2L..MAX_MANIFEST_BYTES) {
-                "清单文件缺失或体积超限"
+            if (!manifestFile.exists() || manifestFile.length() !in 2L..MAX_MANIFEST_BYTES) {
+                throw ConversionException(ConversionError.BackupInvalid("missing or oversized manifest.json"))
             }
             val root = runCatching { JSONObject(manifestFile.readText(Charsets.UTF_8)) }.getOrNull()
-                ?: throw IllegalArgumentException("清单 JSON 格式损坏，无法恢复")
+                ?: throw ConversionException(ConversionError.BackupInvalid("corrupted manifest JSON"))
 
             val appTag = root.optString("app")
-            require(appTag == APP_IDENTIFIER) { "该备份并非由 OmniFormat 生成" }
+            if (appTag != APP_IDENTIFIER) {
+                throw ConversionException(ConversionError.BackupInvalid("not generated by OmniFormat"))
+            }
             val schema = root.optInt("schemaVersion", -1)
-            require(schema in 1..SCHEMA_VERSION) {
-                "备份版本（v$schema）高于当前应用支持范围，请先更新 OmniFormat"
+            if (schema !in 1..SCHEMA_VERSION) {
+                throw ConversionException(ConversionError.UnsupportedBackupSchema(schema))
             }
 
             val prefsJson = root.optJSONObject("preferences")
-                ?: throw IllegalArgumentException("备份缺少外观偏好配置段")
+                ?: throw ConversionException(ConversionError.BackupInvalid("missing preferences"))
 
             val parsedRecipes = mutableListOf<ConversionRecipe>()
             val recArr = root.optJSONArray("customRecipes")
@@ -302,15 +311,21 @@ class OfflineBackupEngine @Inject constructor(
                     sigDir.listFiles()?.sortedBy { it.name }?.take(MAX_SIGNATURES)?.forEach { f ->
                         if (!f.isFile || !f.canonicalPath.startsWith(isolateCanon)) return@forEach
                         val entryCheck = "signatures/${f.name}"
-                        require(isValidBackupEntryPath(entryCheck)) { "签名文件名不合法" }
-                        require(f.length() in 16L..MAX_SIGNATURE_BYTES) { "签名文件大小异常" }
+                        if (!isValidBackupEntryPath(entryCheck)) {
+                            throw ConversionException(ConversionError.ArchivePathTraversal)
+                        }
+                        if (f.length() !in 16L..MAX_SIGNATURE_BYTES) {
+                            throw ConversionException(ConversionError.SignatureInvalid(f.name))
+                        }
                         val head = ByteArray(8)
                         f.inputStream().use { it.read(head) }
-                        require(hasPngMagicHeader(head)) { "签名文件 ${f.name} 非合法 PNG 格式" }
+                        if (!hasPngMagicHeader(head)) {
+                            throw ConversionException(ConversionError.SignatureInvalid(f.name))
+                        }
                         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                         BitmapFactory.decodeFile(f.absolutePath, bounds)
-                        require(bounds.outWidth in 1..4096 && bounds.outHeight in 1..4096) {
-                            "签名图片 ${f.name} 尺寸无效或已损坏"
+                        if (bounds.outWidth !in 1..4096 || bounds.outHeight !in 1..4096) {
+                            throw ConversionException(ConversionError.SignatureInvalid(f.name))
                         }
                         validatedSignatures += f.nameWithoutExtension to f
                     }
@@ -384,6 +399,7 @@ class OfflineBackupEngine @Inject constructor(
         put("sliderStyle", preferencesRepository.getSliderStyle().name)
         put("outputSubfolder", preferencesRepository.getOutputSubfolder())
         put("widgetHideFilename", preferencesRepository.isWidgetHideFilename())
+        put("autoCheckUpdates", preferencesRepository.isAutoCheckUpdatesEnabled())
     }
 
     private fun mergePreferencesJsonIntoSnapshot(
@@ -431,6 +447,20 @@ class OfflineBackupEngine @Inject constructor(
             }
             else -> null
         }
+        val rawAutoCheckUpdates = if (obj.has("autoCheckUpdates") && !obj.isNull("autoCheckUpdates")) {
+            obj.opt("autoCheckUpdates")
+        } else {
+            null
+        }
+        val parsedAutoCheckUpdates: Boolean? = when (rawAutoCheckUpdates) {
+            is Boolean -> rawAutoCheckUpdates
+            is String -> when {
+                rawAutoCheckUpdates.equals("true", ignoreCase = true) -> true
+                rawAutoCheckUpdates.equals("false", ignoreCase = true) -> false
+                else -> null
+            }
+            else -> null
+        }
 
         val mergedBase = mergedDuotone.copy(
             appLanguage = AppLanguage.entries.firstOrNull { it.name == obj.optString("appLanguage") }
@@ -471,7 +501,8 @@ class OfflineBackupEngine @Inject constructor(
             },
             hasExplicitCustomAccentArgb = updateCustomAccent || base.hasExplicitCustomAccentArgb
         )
-        return mergeWidgetHideFilenamePreference(mergedBase, parsedWidgetHideFilename)
+        val withWidgetPrivacy = mergeWidgetHideFilenamePreference(mergedBase, parsedWidgetHideFilename)
+        return mergeAutoCheckUpdatesPreference(withWidgetPrivacy, parsedAutoCheckUpdates)
     }
 
     internal interface RestoreTransactionStores {
@@ -557,6 +588,62 @@ class OfflineBackupEngine @Inject constructor(
             )
         }
 
+        /** Pure auto-check-updates preference merge preserving existing state when absent or invalid. */
+        internal fun mergeAutoCheckUpdatesPreference(
+            base: AppearanceBackupSnapshot,
+            parsedAutoCheckUpdates: Boolean?
+        ): AppearanceBackupSnapshot {
+            if (parsedAutoCheckUpdates == null) return base
+            return base.copy(
+                autoCheckUpdates = parsedAutoCheckUpdates,
+                hasExplicitAutoCheckUpdates = true
+            )
+        }
+
+        /** Pure header whitelist, duplicate-entry, and size-ceiling audit for backup ZIP entries. */
+        internal fun validateBackupHeaders(
+            entries: List<Pair<String, Long>>,
+            rawHeaderCount: Int = entries.size
+        ) {
+            if (rawHeaderCount !in 1..MAX_ZIP_ENTRIES || entries.isEmpty() || entries.size > MAX_ZIP_ENTRIES) {
+                throw ConversionException(ConversionError.FileSizeLimitExceeded("$MAX_ZIP_ENTRIES entries"))
+            }
+            var hasManifest = false
+            var totalUncompressed = 0L
+            var sigEntryCount = 0
+            val seenNames = HashSet<String>()
+            for ((name, rawUncomp) in entries) {
+                if (!isValidBackupEntryPath(name)) {
+                    throw ConversionException(ConversionError.ArchivePathTraversal)
+                }
+                if (!seenNames.add(name.lowercase(Locale.ROOT))) {
+                    throw ConversionException(ConversionError.DuplicateArchiveEntry(name))
+                }
+                val uncomp = rawUncomp.coerceAtLeast(0L)
+                totalUncompressed += uncomp
+                if (totalUncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+                    throw ConversionException(ConversionError.FileSizeLimitExceeded("32 MB"))
+                }
+                if (name == MANIFEST_ENTRY) {
+                    if (uncomp > MAX_MANIFEST_BYTES) {
+                        throw ConversionException(ConversionError.FileSizeLimitExceeded("2 MB"))
+                    }
+                    hasManifest = true
+                } else {
+                    if (uncomp > MAX_SIGNATURE_BYTES) {
+                        throw ConversionException(ConversionError.FileSizeLimitExceeded("4 MB"))
+                    }
+                    sigEntryCount++
+                    if (sigEntryCount > MAX_SIGNATURES) {
+                        throw ConversionException(ConversionError.FileSizeLimitExceeded("$MAX_SIGNATURES signatures"))
+                    }
+                }
+            }
+            if (!hasManifest) {
+                throw ConversionException(ConversionError.BackupInvalid("missing manifest.json"))
+            }
+        }
+
         /** Pure security whitelist validator: blocks Zip-Slip (`..`), backslashes, and arbitrary paths. */
         fun isValidBackupEntryPath(entryName: String): Boolean {
             if (entryName.isBlank()) return false
@@ -583,7 +670,10 @@ class OfflineBackupEngine @Inject constructor(
                 }
             }
             if (dst.length() != expectedLength) {
-                throw IOException("备份回滚快照写入不完整：${dst.name}")
+                throw IOException(
+                    "Backup rollback snapshot incomplete: ${dst.name}",
+                    ConversionException(ConversionError.BackupWriteFailed)
+                )
             }
             runCatching { dst.setLastModified(src.lastModified()) }
         }
@@ -607,7 +697,7 @@ class OfflineBackupEngine @Inject constructor(
             val oldRecipes = stores.captureRecipes()
             val oldPipelines = stores.capturePipelines()
             val oldSignaturesBackup = if (includeSignatures) {
-                val backupRoot = requireNotNull(rollbackDir) { "缺少签名回滚临时目录" }
+                val backupRoot = rollbackDir ?: throw ConversionException(ConversionError.BackupWriteFailed)
                 if (!backupRoot.exists()) backupRoot.mkdirs()
                 val backupCanon = backupRoot.canonicalPath.trimEnd(File.separatorChar) + File.separator
                 stores.captureSignatures().mapNotNull { item ->
@@ -617,7 +707,9 @@ class OfflineBackupEngine @Inject constructor(
                         null
                     } else {
                         val dst = File(backupRoot, "${item.id}.png")
-                        require(dst.canonicalPath.startsWith(backupCanon)) { "签名回滚路径非法" }
+                        if (!dst.canonicalPath.startsWith(backupCanon)) {
+                            throw ConversionException(ConversionError.ArchivePathTraversal)
+                        }
                         copyFileVerified(src, dst)
                         item.id to dst
                     }
@@ -633,7 +725,10 @@ class OfflineBackupEngine @Inject constructor(
             try {
                 prefsAttempted = true
                 if (!stores.applyPrefs(targetPrefs)) {
-                    throw IOException("恢复外观偏好配置失败")
+                    throw IOException(
+                        "Backup appearance preference restore failed",
+                        ConversionException(ConversionError.BackupWriteFailed)
+                    )
                 }
 
                 recipesAttempted = true
@@ -672,7 +767,12 @@ class OfflineBackupEngine @Inject constructor(
                     if (prefsAttempted) {
                         runCatching {
                             if (!stores.applyPrefs(oldPrefs)) {
-                                err.addSuppressed(IOException("回滚外观偏好配置失败"))
+                                err.addSuppressed(
+                                    IOException(
+                                        "Backup appearance preference rollback failed",
+                                        ConversionException(ConversionError.BackupWriteFailed)
+                                    )
+                                )
                             }
                         }.onFailure { err.addSuppressed(it) }
                     }

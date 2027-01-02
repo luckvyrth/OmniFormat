@@ -1,0 +1,5 @@
+- Full & FOSS flavors: FOSS strips INTERNET/INSTALL_PACKAGES, ML Kit & junrar; Full adds SHA-256 + cert-pinned updater
+- Android 16 (targetSdk 36), Predictive Back, AGP 9 newDsl & Config Cache
+- Pure-OSS PDF edit, media split/frames & ZXing QR/barcode (38 workspaces)
+- WCAG 2.1 AA contrast, TalkBack, 48dp targets & per-app language
+- Security, OOM, concurrency, privacy & V2/V3 signing hardening

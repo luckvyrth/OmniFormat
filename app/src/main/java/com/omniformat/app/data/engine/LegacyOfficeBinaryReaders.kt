@@ -1,5 +1,7 @@
 package com.omniformat.app.data.engine
 
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -24,20 +26,24 @@ internal object LegacyXlsParser {
         documentConverter: DocumentConverter,
         xlsxParser: (File) -> List<OfficeDocumentEngine.XlsxSheet>
     ): List<OfficeDocumentEngine.XlsxSheet> {
-        require(sourceFile.exists() && sourceFile.length() > 0L) { "XLS 文件为空或不存在" }
-        require(sourceFile.length() <= MAX_LEGACY_XLS_BYTES) {
-            "旧版 XLS 文件体积超过 64MB 安全上限，建议先另存为 XLSX 后再转换"
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) {
+            throw ConversionException(ConversionError.SourceMissing)
+        }
+        if (sourceFile.length() > MAX_LEGACY_XLS_BYTES) {
+            throw ConversionException(ConversionError.FileSizeLimitExceeded("64 MB"))
         }
         val bytes = sourceFile.readBytes()
 
         if (Ole2CompoundFile.hasMagic(bytes)) {
             val container = Ole2CompoundFile.open(bytes)
-                ?: throw IllegalArgumentException("OLE2 XLS 容器损坏或无法读取")
+                ?: throw ConversionException(ConversionError.CorruptedFile)
             val stream = container.readStream("Workbook")
                 ?: container.readStream("Book")
-                ?: throw IllegalArgumentException("该 OLE2 文件不是有效的 Excel (.xls) 工作簿")
+                ?: throw ConversionException(ConversionError.CorruptedFile)
             val sheets = parseBiff8Workbook(stream)
-            require(sheets.isNotEmpty()) { "XLS 工作簿中未检测到可读工作表数据" }
+            if (sheets.isEmpty()) {
+                throw ConversionException(ConversionError.EmptyDocument)
+            }
             return sheets
         }
 
@@ -61,7 +67,9 @@ internal object LegacyXlsParser {
                 if (rows.isEmpty()) emptyList() else listOf(OfficeDocumentEngine.XlsxSheet("Sheet1", rows))
             }
         }
-        require(sheets.isNotEmpty()) { "XLS 文件无法识别或不包含表格内容" }
+        if (sheets.isEmpty()) {
+            throw ConversionException(ConversionError.EmptyDocument)
+        }
         return sheets
     }
 
@@ -471,19 +479,23 @@ internal object LegacyPptParser {
         sourceFile: File,
         pptxParser: (File) -> List<OfficeDocumentEngine.PptxSlide>
     ): List<OfficeDocumentEngine.PptxSlide> {
-        require(sourceFile.exists() && sourceFile.length() > 0L) { "PPT 文件为空或不存在" }
-        require(sourceFile.length() <= MAX_LEGACY_PPT_BYTES) {
-            "旧版 PPT 文件体积超过 64MB 安全上限，建议先另存为 PPTX 后再转换"
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) {
+            throw ConversionException(ConversionError.SourceMissing)
+        }
+        if (sourceFile.length() > MAX_LEGACY_PPT_BYTES) {
+            throw ConversionException(ConversionError.FileSizeLimitExceeded("64 MB"))
         }
         val bytes = sourceFile.readBytes()
 
         if (Ole2CompoundFile.hasMagic(bytes)) {
             val container = Ole2CompoundFile.open(bytes)
-                ?: throw IllegalArgumentException("OLE2 PPT 容器损坏或无法读取")
+                ?: throw ConversionException(ConversionError.CorruptedFile)
             val docStream = container.readStream("PowerPoint Document")
-                ?: throw IllegalArgumentException("该 OLE2 文件不是有效的 PowerPoint (.ppt) 演示文稿")
+                ?: throw ConversionException(ConversionError.CorruptedFile)
             val slides = parsePowerPointDocumentStream(docStream)
-            require(slides.isNotEmpty()) { "PPT 文件中未检测到可读的幻灯片文本" }
+            if (slides.isEmpty()) {
+                throw ConversionException(ConversionError.EmptyDocument)
+            }
             return slides
         }
 
@@ -493,7 +505,7 @@ internal object LegacyPptParser {
             if (isPptx) return pptxParser(sourceFile)
         }
 
-        throw IllegalArgumentException("不支持该 PPT 编码格式，建议使用 WPS / Office 另存为 PPT 或 PPTX")
+        throw ConversionException(ConversionError.UnsupportedConversion(sourceLabel = "PPT"))
     }
 
     internal fun parsePowerPointDocumentStream(stream: ByteArray): List<OfficeDocumentEngine.PptxSlide> {

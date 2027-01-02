@@ -2,6 +2,8 @@ package com.omniformat.app.data.engine
 
 import android.graphics.Bitmap
 import android.os.Build
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.FileFormat
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -48,8 +50,8 @@ object ImageTargetSizeEngine {
         outputFile: File,
         onProgress: (Float) -> Unit = {}
     ) {
-        require(supportsTargetSizeKb(targetFormat)) {
-            "仅 JPG / WebP / HEIC 支持按目标大小 (KB) 压缩"
+        if (!supportsTargetSizeKb(targetFormat)) {
+            throw ConversionException(ConversionError.UnsupportedConversion(targetLabel = targetFormat.label))
         }
         val targetBytes = targetSizeKb.coerceIn(MIN_TARGET_KB, MAX_TARGET_KB).toLong() * 1024L
         var bestUnderBytes: ByteArray? = null

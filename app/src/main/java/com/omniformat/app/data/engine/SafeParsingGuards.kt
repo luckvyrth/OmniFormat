@@ -1,5 +1,7 @@
 package com.omniformat.app.data.engine
 
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import org.xml.sax.InputSource
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -19,8 +21,9 @@ internal object BoundedStreamReader {
     private const val BUFFER_SIZE = 16 * 1024
 
     fun readBoundedBytes(input: InputStream, maxBytes: Long, label: String): ByteArray {
-        require(maxBytes >= 0L) { "$label 上限配置无效（$maxBytes）" }
-        require(maxBytes <= Int.MAX_VALUE.toLong()) { "$label 上限超出单数组安全范围（$maxBytes）" }
+        if (maxBytes < 0L || maxBytes > Int.MAX_VALUE.toLong()) {
+            throw ConversionException(ConversionError.InvalidParameters("$label maxBytes=$maxBytes"))
+        }
 
         val buf = ByteArray(BUFFER_SIZE)
         val out = ByteArrayOutputStream()
@@ -37,9 +40,7 @@ internal object BoundedStreamReader {
             if (read == 0) continue
             total += read.toLong()
             if (total > maxBytes) {
-                throw IllegalArgumentException(
-                    "$label 解压体积超过安全上限（$maxBytes 字节），已中止"
-                )
+                throw ConversionException(ConversionError.FileSizeLimitExceeded("$maxBytes B"))
             }
             out.write(buf, 0, read)
         }
@@ -47,7 +48,9 @@ internal object BoundedStreamReader {
     }
 
     fun copyBounded(input: InputStream, output: OutputStream, maxBytes: Long, label: String): Long {
-        require(maxBytes >= 0L) { "$label 上限配置无效（$maxBytes）" }
+        if (maxBytes < 0L) {
+            throw ConversionException(ConversionError.InvalidParameters("$label maxBytes=$maxBytes"))
+        }
 
         val buf = ByteArray(BUFFER_SIZE)
         var total = 0L
@@ -63,9 +66,7 @@ internal object BoundedStreamReader {
             if (read == 0) continue
             total += read.toLong()
             if (total > maxBytes) {
-                throw IllegalArgumentException(
-                    "$label 解压体积超过安全上限（$maxBytes 字节），已中止"
-                )
+                throw ConversionException(ConversionError.FileSizeLimitExceeded("$maxBytes B"))
             }
             output.write(buf, 0, read)
         }
@@ -78,7 +79,6 @@ internal object BoundedStreamReader {
  */
 internal object SafeXmlGuards {
     private val ENTITY_DECL_REGEX = Regex("""<!\s*ENTITY\b""", RegexOption.IGNORE_CASE)
-    private const val ENTITY_DECL_ERROR_MESSAGE = "检测到不安全的 XML 实体声明（<!ENTITY），已安全拦截"
     private const val SCAN_CHUNK_BYTES = 64 * 1024
     private const val SCAN_OVERLAP_BYTES = 64
     private const val ENTITY_KEYWORD_LOWER = "entity"
@@ -115,7 +115,7 @@ internal object SafeXmlGuards {
 
     fun rejectEntityDeclarations(xmlText: String) {
         if (ENTITY_DECL_REGEX.containsMatchIn(xmlText)) {
-            throw IllegalArgumentException(ENTITY_DECL_ERROR_MESSAGE)
+            throw ConversionException(ConversionError.UnsafeContentBlocked)
         }
     }
 
@@ -137,7 +137,7 @@ internal object SafeXmlGuards {
             }
             val chunk = String(xmlBytes, offset, chunkLen, encoding.charset)
             if (ENTITY_DECL_REGEX.containsMatchIn(chunk)) {
-                throw IllegalArgumentException(ENTITY_DECL_ERROR_MESSAGE)
+                throw ConversionException(ConversionError.UnsafeContentBlocked)
             }
             val nonOverlapEnd = if (isLast) {
                 chunk.length
@@ -163,7 +163,7 @@ internal object SafeXmlGuards {
             pendingState = advanceEntityDeclState(chunk, nonOverlapEnd, pendingState)
             if (isLast) {
                 if (pendingState == STATE_MATCHED_ENTITY) {
-                    throw IllegalArgumentException(ENTITY_DECL_ERROR_MESSAGE)
+                    throw ConversionException(ConversionError.UnsafeContentBlocked)
                 }
                 break
             }
@@ -199,7 +199,7 @@ internal object SafeXmlGuards {
                 }
                 STATE_MATCHED_ENTITY -> {
                     if (!isAsciiWordChar(ch)) {
-                        throw IllegalArgumentException(ENTITY_DECL_ERROR_MESSAGE)
+                        throw ConversionException(ConversionError.UnsafeContentBlocked)
                     }
                     state = 0
                 }

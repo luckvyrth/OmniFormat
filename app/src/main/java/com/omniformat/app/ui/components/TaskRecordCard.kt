@@ -3,6 +3,7 @@ package com.omniformat.app.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -28,8 +29,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -48,6 +49,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,6 +91,7 @@ fun TaskRecordCard(
     val haptic = LocalHapticFeedback.current
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
+    val reducedMotion = rememberReducedMotion()
     val canDismiss = !selectionMode && (task.status == TaskStatus.COMPLETED || task.status == TaskStatus.FAILED)
     val latestCanDismiss by rememberUpdatedState(canDismiss)
     val latestTaskId by rememberUpdatedState(task.id)
@@ -101,8 +110,12 @@ fun TaskRecordCard(
     )
 
     val cardShape = remember(omniColors.cardCornerRadiusDp) {
-        RoundedCornerShape(omniColors.cardCornerRadiusDp.dp)
+        squircleShape(omniColors.cardCornerRadiusDp)
     }
+    val routeBadgeShape = remember { squircleShape(7f) }
+    val chipShape = remember { squircleShape(8f) }
+    val accentInk = omniColors.accentInk
+    val dangerInk = omniColors.dangerInk
 
     SwipeToDismissBox(
         state = dismissState,
@@ -115,25 +128,21 @@ fun TaskRecordCard(
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(cardShape)
-                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f))
+                        .background(omniColors.dangerContainer)
                         .padding(horizontal = 20.dp),
                     contentAlignment = Alignment.CenterEnd
                 ) {
                     Icon(
                         imageVector = OmniUiIcons.DeleteOutline,
                         contentDescription = strings.taskDeleteDesc,
-                        tint = MaterialTheme.colorScheme.error
+                        tint = dangerInk
                     )
                 }
             }
         }
     ) {
         val canEnterSelect = task.status == TaskStatus.COMPLETED || task.status == TaskStatus.FAILED
-        val selectedBorderColor = if (omniColors.isDuotoneTheme) {
-            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
-        } else {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-        }
+        val selectedBorderColor = accentInk.copy(alpha = if (omniColors.isDuotoneTheme) 0.72f else 0.65f)
         OmniCard(
             shape = cardShape,
             modifier = Modifier
@@ -146,8 +155,23 @@ fun TaskRecordCard(
                     }
                 )
                 .clip(cardShape)
+                .semantics {
+                    if (selectionMode) {
+                        this.selected = selected
+                    }
+                    if (canDismiss) {
+                        customActions = listOf(
+                            CustomAccessibilityAction(label = strings.taskDeleteDesc) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                latestOnDelete(latestTaskId)
+                                true
+                            }
+                        )
+                    }
+                }
                 .combinedClickable(
                     enabled = selectionMode || task.status == TaskStatus.COMPLETED || canEnterSelect,
+                    role = Role.Button,
                     onClick = {
                         if (selectionMode) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -197,18 +221,18 @@ fun TaskRecordCard(
                         val routeAccent = remember(task.targetFormat.category, omniColors.isDark) {
                             domainAccentFor(task.targetFormat.category, omniColors.isDark)
                         }
-                        val routeBg = if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.primaryContainer else routeAccent.container
+                        val routeBg = if (omniColors.isDuotoneTheme) omniColors.accentContainer else routeAccent.container
                         val routeBorder = if (omniColors.isDuotoneTheme) omniColors.hairlineDivider else routeAccent.border
-                        val routeContent = if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.onPrimaryContainer else routeAccent.content
+                        val routeContent = if (omniColors.isDuotoneTheme) accentInk else routeAccent.content
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(7.dp))
+                                    .clip(routeBadgeShape)
                                     .background(routeBg)
-                                    .border(0.5.dp, routeBorder, RoundedCornerShape(7.dp))
+                                    .border(0.5.dp, routeBorder, routeBadgeShape)
                                     .padding(horizontal = 7.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(3.dp)
@@ -219,6 +243,7 @@ fun TaskRecordCard(
                                     color = routeContent.copy(alpha = 0.85f),
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     softWrap = false
                                 )
                                 Icon(
@@ -237,6 +262,7 @@ fun TaskRecordCard(
                                     color = routeContent,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     softWrap = false
                                 )
                             }
@@ -263,7 +289,7 @@ fun TaskRecordCard(
                                     val (deltaText, isSmaller) = sizeDelta
                                     val deltaColor = when {
                                         !isSmaller -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        omniColors.isDuotoneTheme -> MaterialTheme.colorScheme.onPrimaryContainer
+                                        omniColors.isDuotoneTheme -> accentInk
                                         else -> omniColors.success
                                     }
                                     Text(
@@ -272,6 +298,7 @@ fun TaskRecordCard(
                                         fontWeight = FontWeight.SemiBold,
                                         color = deltaColor,
                                         maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         softWrap = false
                                     )
                                 }
@@ -290,17 +317,12 @@ fun TaskRecordCard(
                     Spacer(modifier = Modifier.width(8.dp))
 
                     if (selectionMode) {
-                        val checkAccent = if (omniColors.isDuotoneTheme) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        }
                         Box(
                             modifier = Modifier
                                 .size(28.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (selected) checkAccent else omniColors.secondaryCardBackground.copy(alpha = 0.7f)
+                                    if (selected) accentInk else omniColors.secondaryCardBackground.copy(alpha = 0.7f)
                                 )
                                 .border(
                                     width = if (selected) 0.dp else 1.2.dp,
@@ -335,7 +357,7 @@ fun TaskRecordCard(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onCancel(task)
                                     },
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.omniMinTouchTarget()
                                 ) {
                                     Icon(
                                         imageVector = OmniBrandIcons.ActionClose,
@@ -347,107 +369,28 @@ fun TaskRecordCard(
                             }
                         }
                         TaskStatus.COMPLETED -> {
-                            // Two-tier airy layout: only lightweight circular icons stay on the filename row
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            // Keep only the primary Share action on the filename row to prevent squeezing long names on narrow phones.
+                            Box(
+                                modifier = Modifier
+                                    .omniMinTouchTarget()
+                                    .clickable(role = Role.Button) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onShare(task)
+                                    },
+                                contentAlignment = Alignment.Center
                             ) {
-                                val canCompareImage = !task.beforePreviewPath.isNullOrBlank() &&
-                                    !task.outputUriString.isNullOrBlank() &&
-                                    task.sourceFormat.category == MediaCategory.IMAGE &&
-                                    task.targetFormat != FileFormat.TIFF &&
-                                    task.targetFormat != FileFormat.ICO &&
-                                    task.targetFormat.category == MediaCategory.IMAGE
-                                if (canCompareImage) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(omniColors.secondaryCardBackground.copy(alpha = 0.65f))
-                                            .border(0.5.dp, omniColors.hairlineDivider, CircleShape)
-                                            .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onCompareImages(task)
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = OmniUiIcons.Compare,
-                                            contentDescription = strings.track2.compareButtonDesc,
-                                            tint = if (omniColors.isDuotoneTheme) {
-                                                MaterialTheme.colorScheme.onPrimaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.primary
-                                            },
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                                val canPreviewOcrText = task.isOcrTask &&
-                                    (task.targetFormat == FileFormat.TXT || task.targetFormat == FileFormat.MARKDOWN) &&
-                                    !task.outputUriString.isNullOrBlank()
-                                if (canPreviewOcrText) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(omniColors.secondaryCardBackground.copy(alpha = 0.65f))
-                                            .border(0.5.dp, omniColors.hairlineDivider, CircleShape)
-                                            .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onPreviewOcrText(task)
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = OmniUiIcons.ContentCopy,
-                                            contentDescription = strings.ocr.ocrPreviewDesc,
-                                            tint = if (omniColors.isDuotoneTheme) {
-                                                MaterialTheme.colorScheme.onPrimaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.primary
-                                            },
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                }
-                                if (!task.isExtractArchive && !task.outputUriString.isNullOrBlank()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(omniColors.secondaryCardBackground.copy(alpha = 0.65f))
-                                            .border(0.5.dp, omniColors.hairlineDivider, CircleShape)
-                                            .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onRename(task)
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = OmniUiIcons.Edit,
-                                            contentDescription = strings.taskRenameDesc,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
                                 Box(
                                     modifier = Modifier
                                         .size(34.dp)
                                         .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primaryContainer)
-                                        .border(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), CircleShape)
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onShare(task)
-                                        },
+                                        .background(omniColors.accentContainer)
+                                        .border(0.5.dp, accentInk.copy(alpha = 0.22f), CircleShape),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = OmniUiIcons.Share,
                                         contentDescription = strings.taskShareDesc,
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = accentInk,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -456,51 +399,54 @@ fun TaskRecordCard(
                         TaskStatus.FAILED -> {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 // A3 One-tap Retry button for failed tasks
                                 Box(
                                     modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(omniColors.secondaryCardBackground.copy(alpha = 0.72f))
-                                        .border(0.5.dp, omniColors.hairlineDivider, CircleShape)
-                                        .clickable {
+                                        .omniMinTouchTarget()
+                                        .clickable(role = Role.Button) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             onRetry(task)
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        imageVector = OmniUiIcons.Refresh,
-                                        contentDescription = strings.mediaExtras.taskRetryAction,
-                                        tint = if (omniColors.isDuotoneTheme) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.primary
-                                        },
-                                        modifier = Modifier.size(17.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(omniColors.secondaryCardBackground.copy(alpha = 0.72f))
+                                            .border(0.5.dp, omniColors.hairlineDivider, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = OmniUiIcons.Refresh,
+                                            contentDescription = strings.mediaExtras.taskRetryAction,
+                                            tint = accentInk,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
                                 }
                                 Row(
                                     modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f))
+                                        .clip(chipShape)
+                                        .background(omniColors.dangerContainer)
                                         .padding(horizontal = 9.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
                                         imageVector = OmniUiIcons.ErrorOutline,
-                                        contentDescription = strings.taskFailed,
-                                        tint = MaterialTheme.colorScheme.error,
+                                        contentDescription = null,
+                                        tint = dangerInk,
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Spacer(modifier = Modifier.width(3.dp))
                                     Text(
                                         text = strings.taskFailed,
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.error,
+                                        color = dangerInk,
                                         maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         softWrap = false
                                     )
                                 }
@@ -513,10 +459,14 @@ fun TaskRecordCard(
                     Spacer(modifier = Modifier.height(12.dp))
                     val animatedProgressState = animateFloatAsState(
                         targetValue = task.progress.coerceIn(0f, 1f),
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioLowBouncy,
-                            stiffness = Spring.StiffnessLow
-                        ),
+                        animationSpec = if (reducedMotion) {
+                            snap()
+                        } else {
+                            spring(
+                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                stiffness = Spring.StiffnessLow
+                            )
+                        },
                         label = "progress_spring"
                     )
                     LinearProgressIndicator(
@@ -537,7 +487,12 @@ fun TaskRecordCard(
                             else -> "${strings.taskConverting} · ${strings.qualityLabel(task.quality)}"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = if (task.status == TaskStatus.QUEUED) {
+                            Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                        } else {
+                            Modifier
+                        }
                     )
                 } else if (task.status == TaskStatus.COMPLETED) {
                     Spacer(modifier = Modifier.height(10.dp))
@@ -548,11 +503,20 @@ fun TaskRecordCard(
                         onInspectFile != null &&
                         !task.isExtractArchive &&
                         !task.outputUriString.isNullOrBlank()
-                    val continueInk = if (omniColors.isDuotoneTheme) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    }
+                    val canCompareImage = !selectionMode &&
+                        !task.beforePreviewPath.isNullOrBlank() &&
+                        !task.outputUriString.isNullOrBlank() &&
+                        task.sourceFormat.category == MediaCategory.IMAGE &&
+                        task.targetFormat != FileFormat.TIFF &&
+                        task.targetFormat != FileFormat.ICO &&
+                        task.targetFormat.category == MediaCategory.IMAGE
+                    val canPreviewOcrText = !selectionMode &&
+                        task.isOcrTask &&
+                        (task.targetFormat == FileFormat.TXT || task.targetFormat == FileFormat.MARKDOWN) &&
+                        !task.outputUriString.isNullOrBlank()
+                    val canRenameOutput = !selectionMode &&
+                        !task.isExtractArchive &&
+                        !task.outputUriString.isNullOrBlank()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -565,7 +529,7 @@ fun TaskRecordCard(
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .clip(CircleShape)
+                                    .clip(chipShape)
                                     .background(omniColors.success.copy(alpha = 0.13f))
                                     .padding(horizontal = 8.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -573,7 +537,7 @@ fun TaskRecordCard(
                             ) {
                                 Icon(
                                     imageVector = OmniUiIcons.CheckCircle,
-                                    contentDescription = strings.taskCompleted,
+                                    contentDescription = null,
                                     tint = omniColors.success,
                                     modifier = Modifier.size(12.dp)
                                 )
@@ -583,6 +547,7 @@ fun TaskRecordCard(
                                     color = omniColors.success,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     softWrap = false
                                 )
                             }
@@ -595,36 +560,41 @@ fun TaskRecordCard(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     if (canContinueOutput) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        Box(
                                             modifier = Modifier
                                                 .weight(1f, fill = false)
-                                                .fillMaxHeight()
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(omniColors.secondaryCardBackground.copy(alpha = 0.72f))
-                                                .border(0.6.dp, omniColors.hairlineDivider, RoundedCornerShape(8.dp))
-                                                .clickable {
+                                                .omniMinTouchTarget()
+                                                .clickable(role = Role.Button) {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     onContinue(task)
-                                                }
-                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                                },
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(
-                                                imageVector = OmniUiIcons.Shortcut,
-                                                contentDescription = null,
-                                                tint = continueInk,
-                                                modifier = Modifier.size(12.dp)
-                                            )
-                                            Text(
-                                                text = strings.mediaExtras.taskContinueAction,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = continueInk,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier
+                                                    .clip(chipShape)
+                                                    .background(omniColors.secondaryCardBackground.copy(alpha = 0.72f))
+                                                    .border(0.6.dp, omniColors.hairlineDivider, chipShape)
+                                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = OmniUiIcons.Shortcut,
+                                                    contentDescription = null,
+                                                    tint = accentInk,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                                Text(
+                                                    text = strings.mediaExtras.taskContinueAction,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = accentInk,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     }
                                     if (canInspectOutput) {
@@ -633,24 +603,29 @@ fun TaskRecordCard(
                                         }
                                         Box(
                                             modifier = Modifier
-                                                .fillMaxHeight()
-                                                .widthIn(min = 28.dp)
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(omniColors.secondaryCardBackground.copy(alpha = 0.72f))
-                                                .border(0.6.dp, omniColors.hairlineDivider, RoundedCornerShape(8.dp))
-                                                .clickable {
+                                                .omniMinTouchTarget()
+                                                .clickable(role = Role.Button) {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     onInspectFile?.invoke(task)
-                                                }
-                                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                                                },
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(
-                                                imageVector = OmniUiIcons.Info,
-                                                contentDescription = inspectDesc,
-                                                tint = continueInk,
-                                                modifier = Modifier.size(13.dp)
-                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .widthIn(min = 28.dp)
+                                                    .clip(chipShape)
+                                                    .background(omniColors.secondaryCardBackground.copy(alpha = 0.72f))
+                                                    .border(0.6.dp, omniColors.hairlineDivider, chipShape)
+                                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = OmniUiIcons.Info,
+                                                    contentDescription = inspectDesc,
+                                                    tint = accentInk,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -662,15 +637,110 @@ fun TaskRecordCard(
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             softWrap = false
                         )
+                    }
+                    if (canCompareImage || canPreviewOcrText || canRenameOutput) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = omniColors.hairlineDivider.copy(alpha = 0.55f)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            if (canCompareImage) {
+                                Box(
+                                    modifier = Modifier
+                                        .omniMinTouchTarget()
+                                        .clickable(role = Role.Button) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onCompareImages(task)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(chipShape)
+                                            .background(omniColors.secondaryCardBackground.copy(alpha = 0.65f))
+                                            .border(0.5.dp, omniColors.hairlineDivider, chipShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = OmniUiIcons.Compare,
+                                            contentDescription = strings.track2.compareButtonDesc,
+                                            tint = accentInk,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (canPreviewOcrText) {
+                                Box(
+                                    modifier = Modifier
+                                        .omniMinTouchTarget()
+                                        .clickable(role = Role.Button) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onPreviewOcrText(task)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(chipShape)
+                                            .background(omniColors.secondaryCardBackground.copy(alpha = 0.65f))
+                                            .border(0.5.dp, omniColors.hairlineDivider, chipShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = OmniUiIcons.ContentCopy,
+                                            contentDescription = strings.ocr.ocrPreviewDesc,
+                                            tint = accentInk,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (canRenameOutput) {
+                                Box(
+                                    modifier = Modifier
+                                        .omniMinTouchTarget()
+                                        .clickable(role = Role.Button) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onRename(task)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(chipShape)
+                                            .background(omniColors.secondaryCardBackground.copy(alpha = 0.65f))
+                                            .border(0.5.dp, omniColors.hairlineDivider, chipShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = OmniUiIcons.Edit,
+                                            contentDescription = strings.taskRenameDesc,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 } else if (task.status == TaskStatus.FAILED && !task.errorMessage.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = task.errorMessage,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
+                        color = dangerInk,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )

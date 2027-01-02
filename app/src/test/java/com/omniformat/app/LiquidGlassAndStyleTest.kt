@@ -9,6 +9,7 @@ import com.omniformat.app.domain.model.DuotonePreset
 import com.omniformat.app.ui.components.OmniLiquidGlassShader
 import com.omniformat.app.ui.components.SquircleShape
 import com.omniformat.app.ui.components.squircleShape
+import com.omniformat.app.ui.home.AppearanceUiState
 import com.omniformat.app.ui.home.HomeUiState
 import com.omniformat.app.ui.theme.buildStyledPalette
 import com.omniformat.app.ui.theme.contrastRatio
@@ -74,14 +75,16 @@ class LiquidGlassAndStyleTest {
     @Test
     fun `G4 applying ColorStyle cleanly exits Duotone and DynamicColor`() {
         val inDuotone = HomeUiState(
-            duotonePreset = DuotonePreset.SEA_SALT_COCOA,
-            dynamicColorEnabled = false,
-            colorStyle = ColorStyle.VIVID
+            appearance = AppearanceUiState(
+                duotonePreset = DuotonePreset.SEA_SALT_COCOA,
+                dynamicColorEnabled = false,
+                colorStyle = ColorStyle.VIVID
+            )
         )
         val switched = inDuotone.applyColorStyle(ColorStyle.TINTED)
-        assertEquals(ColorStyle.TINTED, switched.colorStyle)
-        assertNull(switched.duotonePreset)
-        assertFalse(switched.dynamicColorEnabled)
+        assertEquals(ColorStyle.TINTED, switched.appearance.colorStyle)
+        assertNull(switched.appearance.duotonePreset)
+        assertFalse(switched.appearance.dynamicColorEnabled)
     }
 
     @Test
@@ -152,11 +155,13 @@ class LiquidGlassAndStyleTest {
     @Test
     fun `TileStyle and SliderStyle defaults and 5-language labels are complete`() {
         val state = HomeUiState()
-        assertEquals(DuotonePreset.EBONY_TEA_ROSE, state.duotonePreset)
-        assertTrue(state.duotoneSwapped)
-        assertEquals(28f, state.cornerRadiusDp, 0.001f)
-        assertEquals(com.omniformat.app.domain.model.TileStyle.STAMP_SLOT, state.tileStyle)
-        assertEquals(com.omniformat.app.domain.model.SliderStyle.SEA_WAVE, state.sliderStyle)
+        assertNull(state.appearance.duotonePreset)
+        assertFalse(state.appearance.duotoneSwapped)
+        assertEquals(DuotonePreset.EBONY_TEA_ROSE, state.appearance.lastDuotonePreset)
+        assertEquals(setOf(DuotonePreset.EBONY_TEA_ROSE), state.appearance.duotoneSwappedPresets)
+        assertEquals(28f, state.appearance.cornerRadiusDp, 0.001f)
+        assertEquals(com.omniformat.app.domain.model.TileStyle.STAMP_SLOT, state.appearance.tileStyle)
+        assertEquals(com.omniformat.app.domain.model.SliderStyle.SEA_WAVE, state.appearance.sliderStyle)
         assertEquals(4, com.omniformat.app.domain.model.TileStyle.entries.size)
         assertEquals(6, com.omniformat.app.domain.model.SliderStyle.entries.size)
 

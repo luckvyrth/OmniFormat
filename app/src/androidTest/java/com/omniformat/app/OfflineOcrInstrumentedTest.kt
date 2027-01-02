@@ -1,6 +1,8 @@
 package com.omniformat.app
 
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.os.Build
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -20,6 +22,7 @@ import com.omniformat.app.data.engine.ImageConverter
 import com.omniformat.app.data.engine.OcrLayoutBuilder
 import com.omniformat.app.data.engine.OfficeDocumentEngine
 import com.omniformat.app.data.engine.OfflineOcrEngine
+import com.omniformat.app.domain.model.AppDistribution
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.QualityPreset
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
@@ -32,6 +35,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -43,18 +47,34 @@ class OfflineOcrInstrumentedTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
-    fun appManifestHasNoInternetPermission_staysStrictlyOffline() {
-        val pm = context.packageManager
-        val pkgInfo = pm.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
-        val perms = pkgInfo.requestedPermissions?.toSet().orEmpty()
-        assertFalse(
-            "INTERNET permission must be removed so OmniFormat stays 100% offline, found: $perms",
-            android.Manifest.permission.INTERNET in perms
+    fun appManifestPrivacyGuards_noDatatransportAndAllowBackupDisabled() {
+        assertEquals(
+            "allowBackup must remain disabled for offline privacy",
+            0,
+            context.applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP
         )
+        val pm = context.packageManager
+        val flags = PackageManager.GET_SERVICES or PackageManager.GET_RECEIVERS
+        val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, flags)
+        }
+        val dtServices = pkgInfo.services.orEmpty()
+            .mapNotNull { it.name }
+            .filter { it.contains("datatransport", ignoreCase = true) }
+        val dtReceivers = pkgInfo.receivers.orEmpty()
+            .mapNotNull { it.name }
+            .filter { it.contains("datatransport", ignoreCase = true) }
+        assertTrue("Unexpected datatransport services: $dtServices", dtServices.isEmpty())
+        assertTrue("Unexpected datatransport receivers: $dtReceivers", dtReceivers.isEmpty())
     }
 
     @Test
-    fun offlineOcr_cleanChineseAndEnglishImage_exportsTxtMarkdownDocxAndSearchablePdf() = runBlocking {
+    fun offlineOcr_cleanChineseAndEnglishImage_exportsTxtMarkdownDocxAndSearchablePdf() {
+        Assume.assumeTrue("Requires full flavor with offline OCR", AppDistribution.hasOfflineOcr)
+        runBlocking {
         val dir = File(context.cacheDir, "ocr_test_clean").apply { mkdirs() }
         try {
             PDFBoxResourceLoader.init(context.applicationContext)
@@ -162,10 +182,13 @@ class OfflineOcrInstrumentedTest {
         } finally {
             dir.deleteRecursively()
         }
+        }
     }
 
     @Test
-    fun scannedAndMixedPdf_withToggleOffAndOn_convertsToEditableTxtAndDocx() = runBlocking {
+    fun scannedAndMixedPdf_withToggleOffAndOn_convertsToEditableTxtAndDocx() {
+        Assume.assumeTrue("Requires full flavor with offline OCR", AppDistribution.hasOfflineOcr)
+        runBlocking {
         val dir = File(context.cacheDir, "ocr_test_scanned_pdf").apply { mkdirs() }
         try {
             PDFBoxResourceLoader.init(context.applicationContext)
@@ -193,6 +216,8 @@ class OfflineOcrInstrumentedTest {
                     onProgress = {},
                     enableScannedPdfOcr = false
                 )
+            } catch (e: com.omniformat.app.domain.model.ConversionException) {
+                failedWithoutOcr = e.error == com.omniformat.app.domain.model.ConversionError.EmptyDocument
             } catch (e: IllegalStateException) {
                 failedWithoutOcr = e.message.orEmpty().contains("OCR")
             }
@@ -234,10 +259,13 @@ class OfflineOcrInstrumentedTest {
         } finally {
             dir.deleteRecursively()
         }
+        }
     }
 
     @Test
-    fun adversarialOcrSamples_exifRotatedLowContrastSmallSealAndBlank() = runBlocking {
+    fun adversarialOcrSamples_exifRotatedLowContrastSmallSealAndBlank() {
+        Assume.assumeTrue("Requires full flavor with offline OCR", AppDistribution.hasOfflineOcr)
+        runBlocking {
         val dir = File(context.cacheDir, "ocr_test_adversarial").apply { mkdirs() }
         try {
             val ocrEngine = OfflineOcrEngine(context, ImageConverter())
@@ -347,6 +375,8 @@ class OfflineOcrInstrumentedTest {
             var blankThrew = false
             try {
                 ocrEngine.runOcrToTextOrMarkdown(listOf(blankFile to FileFormat.PNG), FileFormat.TXT, File(dir, "blank.txt")) {}
+            } catch (e: com.omniformat.app.domain.model.ConversionException) {
+                blankThrew = e.error == com.omniformat.app.domain.model.ConversionError.EmptyOcrResult
             } catch (_: IllegalStateException) {
                 blankThrew = true
             }
@@ -373,10 +403,13 @@ class OfflineOcrInstrumentedTest {
         } finally {
             dir.deleteRecursively()
         }
+        }
     }
 
     @Test
-    fun deepOcrStressBenchmark_traditionalCnDarkModeSkewTwoColumnTableAnd5PageSearchablePdf() = runBlocking {
+    fun deepOcrStressBenchmark_traditionalCnDarkModeSkewTwoColumnTableAnd5PageSearchablePdf() {
+        Assume.assumeTrue("Requires full flavor with offline OCR", AppDistribution.hasOfflineOcr)
+        runBlocking {
         val dir = File(context.cacheDir, "ocr_test_deep_bench").apply { mkdirs() }
         try {
             PDFBoxResourceLoader.init(context.applicationContext)
@@ -632,6 +665,7 @@ class OfflineOcrInstrumentedTest {
             }
         } finally {
             dir.deleteRecursively()
+        }
         }
     }
 

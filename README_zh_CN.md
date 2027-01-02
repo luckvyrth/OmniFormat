@@ -4,7 +4,7 @@
 
 # OmniFormat
 
-纯本地离线的 Android 全能文件格式转换与文档处理工坊。零联网权限、开源免费、无广告。
+纯本地离线处理的 Android 全能文件格式转换与文档处理工坊。开源免费、无广告，提供 **FOSS**（零联网权限）与 **Full**（含离线 OCR、RAR 与经校验的应用内更新）双版本。
 
 [English](README.md) · **简体中文**
 
@@ -12,7 +12,7 @@
 [![Release](https://img.shields.io/github/v/release/luckvyrth/OmniFormat?style=flat-square&color=4D5346&label=release)](https://github.com/luckvyrth/OmniFormat/releases/latest)
 [![License](https://img.shields.io/badge/license-GPL--3.0-4D5346?style=flat-square)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-9.0%2B-565E51?style=flat-square)](https://github.com/luckvyrth/OmniFormat/releases)
-[![Offline](https://img.shields.io/badge/联网权限-零-2E7D32?style=flat-square)](#隐私与离线保证)
+[![Offline](https://img.shields.io/badge/文件转换-100%25%20纯离线-2E7D32?style=flat-square)](#隐私与离线保证)
 
 [下载安装](#下载安装) · [支持格式](#支持格式) · [更新日志](CHANGELOG.md) · [源码编译](#源码编译)
 
@@ -25,24 +25,24 @@
   </picture>
 </p>
 
-## v1.3.0 更新亮点
+## v1.4.0 更新亮点
 
-- **5 语言结构化错误提示**：新增类型化 `ConversionError` 与 `ConversionErrorFormatter`，彻底消除 `EN`、`JA`、`KO`、`ZH-TW` 语言下的中文原始报错泄漏，并准确保留流程步骤编号。
-- **纯离线文件体检与 OOXML/GIF/TIFF 隐私清理**：内置离线文件体检器（`MediaFileInspector` + `FileInspectionDialog`），并新增 `DOCX`/`XLSX`/`PPTX` 无损及 `GIF`/`TIFF` 流式元数据扫描与清理。
-- **手绘 `OmniUiIcons` 与清单瘦身**：以 50 枚圆润无框矢量图标（含首页/设置填充与描边双态对齐）彻底移除 `material-icons-extended`，剥离无用 `datatransport` 清单组件，并加入 ART Baseline Profile 启动优化，严守**零联网权限**。
-- **小组件隐私、增强 OCR 与双页 A4 预览**：新增桌面小组件文件名隐私开关（随偏好原子备份恢复）、多源 OCR PDF 大纲书签与 DOCX/Markdown H1 标题（自动清理 UUID 临时前缀），以及双页 A4 竖版 PDF 页码预览。
-- **安全加固与架构演进**：升级标准 AES-256 PDF 加密、4 存储事务备份回滚、孤儿任务 PDF 密码清零、64 KB 分块 XML/XXE 与 Zip-Slip/流式边界防护、纯 64 位打包瘦身、零分配 AGSL `RenderEffect` 缓存、安全 `StatFs` 空间预检、控制器拆分及 `SavedStateHandle` 进程重建恢复与 Compose UI 真机测试。
+- **`full` 与 `foss` 双风味拆分**：`foss` 为纯开源版，**零 `INTERNET`、零 `REQUEST_INSTALL_PACKAGES`**，彻底剔除闭源 ML Kit 与 `junrar`；`full` 提供离线中/日/韩/英 OCR、RAR 解压以及隔离实现的 GitHub Releases 应用内更新器（强制校验 SHA-256 与签名证书固定指纹）。
+- **Android 16（`targetSdk 36`）、预测性返回与 AGP 9 `newDsl`**：升级 `targetSdk = 36`，启用 `enableOnBackInvokedCallback="true"`、`PredictiveBackHandler` 与 Edge-to-Edge 安全区适配；同步升级 `kotlin 2.2.10` / `ksp 2.3.6` / `hilt 2.59.2`、AGP 9 `newDsl` 并开启 Gradle Configuration Cache。
+- **纯开源 PDF 高级编辑、音视频多段拆分/抽帧与二维码/条码（共 38 个工作台）**：新增 PDF 插入空白 A4 页、跨文档抽页合并与目录大纲书签；音视频多段拆分 ZIP 与精准抽帧（`WORKFLOW_VIDEO_FRAMES`）；以及纯 Java ZXing 二维码/条码生成与扫描（`WORKFLOW_QR_BARCODE`）。
+- **WCAG 2.1 AA 对比度、TalkBack 与 48dp 热区**：单色与双色主题全面校准至 `>= 4.5:1` 对比度，补齐全站 `>= 48dp` 触控热区、可滚动表单与 `ImeAction` 键盘校验、TalkBack 语义朗读、减弱动态效果及 Android 13+ 分应用语言同步。
+- **Stage 5 安全、防 OOM、状态/并发与隐私纵深加固**：修复 16 处异常吞没，加固 HTML/URL/OFD/OOXML/XLSX/XZ/OLE2/WOFF2/SVG 边界与 `SafeBitmapDecoder` 内存上限；引入内存级 `TaskPasswordVault` 避免密码落盘，加固 CAS/FGS 超时与 `AtomicFile` 持久化，切换 V2+V3 签名并通过双风味 384/384 单元测试及 Android 16 实机仪器测试。
 
 ## 特性
 
-- **93 种格式，8 大媒体域**：覆盖音频、视频、图片、办公文档与 PDF、字幕歌词、结构化数据、压缩归档与字体文件（含纯 Kotlin 双向 `WOFF2` 编解码）。
-- **29 项定向专项工坊**：支持图片按目标 KB 压图（`JPG / WebP / HEIC` 二分画质 + 阶梯降采样）、视频按目标体积（MB）压制、90°/180°/270° 旋转、偶数对齐比例裁剪（`16:9 / 9:16 / 4:3 / 1:1`）与会议人声降噪、动态 GIF/APNG/WebP、无损裁剪与拼接、字幕提取与烧录、长图拼接与宫格切图、实况图分离。
+- **93 种格式，8 大媒体域**：覆盖音频、视频、图片、办公文档与 PDF、字幕歌词、结构化数据、压缩归档（`RAR` 仅 `full` 版）与字体文件（含纯 Kotlin 双向 `WOFF2` 编解码）。
+- **38 项定向离线工作台**：支持图片按目标 KB 压图（`JPG / WebP / HEIC`）、视频按目标体积（MB）压制、多段拆分与精准抽帧、90°/180°/270° 旋转、比例裁剪、会议人声降噪、动态 GIF/APNG/WebP、无损裁剪与拼接、字幕提取与烧录、纯 Java ZXing 二维码/条码生成与扫描、长图拼接与宫格切图、实况图分离。
 - **5 输入域 26 步离线自动化流程**：覆盖图片、PDF、文档、视频、音频 5 个独立输入域，支持 2–5 步串联与 4 组内置精选、`PDF_LOCKED` 终端锁（加密后仅允许打包归档）、独立 PDF 必填与 ZIP 可选密码、全屏 2 卡式二级运行与编排页、零胶囊分组添加步骤表、逐步实时进度与中间产物自动清扫。
-- **高保真文档与 PDF 套件**：坐标级 `PDF ↔ DOCX/XLSX`、长图智能避让文字分 A4 导出 PDF、本地离线中/日/韩/英 OCR 与双层可搜索 PDF（含多源大纲书签与 DOCX/Markdown H1 标题）、拍照文档扫描增强与 4 点透视拉平、身份证/发票 A4 物理毫米合拼、电子签章、斜纹水印、页码（支持双页 A4 竖版预览）与 AES-256 加密。
-- **原生隐私纵深与离线换机备份**：清单显式剥离 `INTERNET` 权限（单元测试强制守卫）、禁止云端备份并剥离无用 `datatransport` 组件，内置纯离线文件体检、12 格式及无损 OOXML（`DOCX`/`XLSX`/`PPTX`）与流式 `GIF`/`TIFF` 元数据扫描清理、图片/PDF 不可逆打码脱敏、归档免解压速览与 Zip-Slip/XXE/流式边界防护、桌面小组件文件名隐私开关，以及 **离线 AES-256 加密换机备份与 4 存储事务原子回滚**（外观与双色极性记忆、小组件隐私、自定义配方、自定义流程与最多 12 枚常用签名）。
-- **工具页 v4 极简三栏与顺手日常流**：顶部 **`格式`｜`专项`｜`流程`** 三栏切换并支持返回状态持久化、大字无副标题卡片配右上淡化大水印、预设置顶与 `● 预设` 标记、50 枚手绘圆润无框 `OmniUiIcons` 图标、5 语言结构化错误提示，以及外部分享一秒快转悬浮窗（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`）、历史产物「一键继续处理」、失败一键重试、批量打包分享、支持隐私遮罩的桌面小组件与下拉快捷磁贴。
-- **克制精致的 120Hz 交互**：16×32 双色撞色主题、单色浅/深与动态取色、同心超椭圆圆角（`12–28 dp`）、4 套邮票卡片皮肤、6 套物理磁吸滑块、ART Baseline Profile、零分配 AGSL 着色器缓存，以及平板/折叠屏自适应双栏布局。
-- **内置 5 种语言**：简体中文、繁體中文、English、한국어、日本語。
+- **高保真文档与 PDF 套件**：坐标级 `PDF ↔ DOCX/XLSX`、空白 A4 插页、跨文档抽页合并与目录大纲书签、长图智能避让文字分 A4 导出 PDF、本地离线中/日/韩/英 OCR 与双层可搜索 PDF（`full` 版，含多源大纲书签与 DOCX/Markdown H1 标题）、拍照文档扫描增强与 4 点透视拉平、身份证/发票 A4 物理毫米合拼、电子签章、斜纹水印、页码（支持双页 A4 竖版预览）与 AES-256 加密。
+- **原生隐私纵深与离线换机备份**：`foss` 版彻底剥离 `INTERNET` 与 `REQUEST_INSTALL_PACKAGES`；禁止云端备份 `allowBackup="false"`、剥离全部 `datatransport` 组件、活跃密码仅存内存（`TaskPasswordVault`），内置纯离线文件体检、12 格式及流式 OOXML（`DOCX`/`XLSX`/`PPTX`）与 `GIF`/`TIFF` 元数据扫描清理（JPEG 保留 `ICC_PROFILE`）、图片/PDF 不可逆打码脱敏、归档免解压速览与 Zip-Slip/XXE/流式边界防护、桌面小组件文件名隐私开关，以及 **离线 AES-256 加密换机备份与 4 存储事务原子回滚**（外观与双色极性记忆、小组件隐私、自定义配方、自定义流程与最多 12 枚常用签名）。
+- **工具页 v4 极简三栏与无障碍体验**：顶部 **`格式`｜`专项`｜`流程`** 三栏切换（`8/7/9/5` 均衡分组、最近使用条、格式矩阵直跳）、50 枚手绘圆润无框 `OmniUiIcons` 图标、5 语言结构化错误提示、保留目录结构的文件夹批量转换、外部分享一秒快转悬浮窗（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`）、历史产物「一键继续处理」、失败一键重试、通知栏取消、支持隐私遮罩的桌面小组件与下拉快捷磁贴，全面适配 WCAG 2.1 AA 对比度、TalkBack、48dp 热区与预测性返回。
+- **克制精致的 120Hz 交互**：16×32 双色撞色主题、单色浅/深与动态取色、同心超椭圆圆角（`12–28 dp`）、4 套邮票卡片皮肤、6 套物理磁吸滑块、ART Baseline Profile、零分配 AGSL 着色器缓存、减弱动态效果，以及平板/折叠屏自适应双栏布局。
+- **内置 5 种语言**：简体中文、繁體中文、English、한국어、日本語（支持首次启动自动匹配系统语言与 Android 13+ 分应用语言同步）。
 - **开源无广告**，基于 GPL-3.0 协议发布。
 
 <p align="center">
@@ -69,17 +69,23 @@
 
 前往 [GitHub Releases](https://github.com/luckvyrth/OmniFormat/releases/latest) 下载最新正式包，支持 **Android 9.0（API 28）** 及以上系统，无需 Google Play 服务。
 
-| 安装包 | 架构与体积 | 说明 |
-| --- | --- | --- |
-| `app-arm64-v8a-release.apk` | ARM64（约 56.9 MB） | **绝大多数现代安卓手机和平板推荐下载**。 |
-| `app-universal-release.apk` | 全架构（约 110.3 MB） | 64 位双架构通用包（`arm64-v8a` + `x86_64`），不确定设备架构时可选。 |
-| `app-x86_64-release.apk` | x86_64（约 65.0 MB） | 适用于 x86_64 模拟器与 Chromebook。 |
+| 版本 | 安装包 | 架构与体积 | 说明 |
+| --- | --- | --- | --- |
+| **Full** | `app-full-arm64-v8a-release.apk` | ARM64（约 57.4 MB） | **推荐**：现代安卓手机和平板，含离线 OCR、RAR 与经校验的应用内更新。 |
+| **Full** | `app-full-universal-release.apk` | 全架构（约 110.8 MB） | 64 位双架构通用包（`arm64-v8a` + `x86_64`），Full 版。 |
+| **Full** | `app-full-x86_64-release.apk` | x86_64（约 65.5 MB） | 适用于 x86_64 模拟器与 Chromebook（Full 版）。 |
+| **FOSS** | `app-foss-arm64-v8a-release.apk` | ARM64（约 42.7 MB） | 纯开源版：**零 `INTERNET`**、**零 `REQUEST_INSTALL_PACKAGES`**，无 ML Kit 与 `junrar`。 |
+| **FOSS** | `app-foss-universal-release.apk` | 全架构（约 85.0 MB） | 64 位双架构通用包（`arm64-v8a` + `x86_64`），FOSS 版。 |
+| **FOSS** | `app-foss-x86_64-release.apk` | x86_64（约 50.2 MB） | 适用于 x86_64 模拟器与 Chromebook（FOSS 版）。 |
 
-**通过 Obtainium 自动追踪更新**：在 [Obtainium](https://github.com/ImranR98/Obtainium) 中直接填入仓库地址 `https://github.com/luckvyrth/OmniFormat`，即可在保持 OmniFormat 本体 0 联网权限的同时自动追踪签名版 GitHub Releases 更新。
+**通过 Obtainium 自动追踪更新**：在 [Obtainium](https://github.com/ImranR98/Obtainium) 中直接填入仓库地址 `https://github.com/luckvyrth/OmniFormat`，即可追踪并校验签名版 GitHub Releases 更新（推荐配合零联网权限的 **FOSS** 版使用）。
 
 ## 隐私与离线保证
 
-`AndroidManifest.xml` 中已显式通过 `tools:node="remove"` 移除 `android.permission.INTERNET`，并由 [ArchitectureGuardrailTest.kt](app/src/test/java/com/omniformat/app/ArchitectureGuardrailTest.kt) 在每次构建中自动校验。所有格式转换、离线 OCR 与文档媒体处理均 100% 在本机完成。
+全部格式转换、离线 OCR 识别（`full` 版）与 PDF/音视频处理均 100% 在本机完成，绝不上传任何用户文件（禁止云端备份 `allowBackup="false"`、剥离全部 `datatransport` 组件，活跃任务密码仅在内存 `TaskPasswordVault` 中驻留）。
+
+- **FOSS 版（`app-foss-*`）**：在 `app/src/foss/AndroidManifest.xml` 中显式剥离 `INTERNET` 与 `REQUEST_INSTALL_PACKAGES` 权限，彻底排除闭源 ML Kit 与 `junrar`，并由 CI 中的 `scripts/verify_release_apk.py --flavor all` 强制校验零联网权限。
+- **Full 版（`app-full-*`）**：`INTERNET` 与 `REQUEST_INSTALL_PACKAGES` 权限被 [ArchitectureGuardrailTest.kt](app/src/test/java/com/omniformat/app/ArchitectureGuardrailTest.kt) 严格隔离在 [AppUpdateManager.kt](app/src/main/java/com/omniformat/app/data/update/AppUpdateManager.kt) 内，仅在你手动点击「检查更新」或主动开启「启动时自动检查」时访问 GitHub Releases 官方白名单域名，并在本地完成风味匹配、强制 SHA-256 指纹与签名证书固定强校验后调起系统安装。
 
 ## 源码编译
 
@@ -88,12 +94,12 @@
 ```bash
 git clone https://github.com/luckvyrth/OmniFormat.git
 cd OmniFormat
-./gradlew :app:testDebugUnitTest
-./gradlew :app:assembleRelease
+./gradlew :app:testFullDebugUnitTest :app:testFossDebugUnitTest
+./gradlew :app:assembleFullRelease :app:assembleFossRelease
 ```
 
-若本地未配置 `keystore.properties`，Release 构建将自动回退至 debug 签名以便源码调试；正式发布可通过根目录 `keystore.properties`（已被 Git 忽略）或环境变量注入正式签名密钥。
+Release 正式构建需通过根目录 `keystore.properties`（已被 Git 忽略）或环境变量注入正式签名密钥；若仅作本地 debug 签名测试，可显式附加 `-PallowDebugReleaseSign=true`。
 
 ## 开源协议
 
-本项目基于 [GPL-3.0 协议](LICENSE) 开源，核心能力依托 FFmpegKit (GPL)、PDFBox-Android、ML Kit 本地离线文字识别、Apache Commons Compress、Zip4j、junrar、AndroidSVG、CommonMark 与 Brotli 等开源组件。
+本项目基于 [GPL-3.0 协议](LICENSE) 开源，核心能力依托 FFmpegKit (GPL)、PDFBox-Android、ZXing（`core`）、Apache Commons Compress、Zip4j、AndroidSVG、CommonMark 与 Brotli 等开源组件（`full` 版另含 ML Kit 本地离线文字识别与 `junrar`）。

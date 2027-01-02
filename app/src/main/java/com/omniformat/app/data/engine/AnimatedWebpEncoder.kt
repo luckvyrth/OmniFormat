@@ -1,13 +1,13 @@
 package com.omniformat.app.data.engine
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.os.Build
-import com.arthenica.ffmpegkit.FFmpegKit
-import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.ReturnCode
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.QualityPreset
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -100,16 +100,19 @@ internal object AnimatedWebpEncoder {
                 )
             }
 
-            val session = FFmpegKit.executeWithArguments(args)
+            val session = FfmpegExecutionSupport.executeAsync(args)
+            FfmpegExecutionSupport.throwIfCancelled(session.returnCode, outputFile)
             if (!ReturnCode.isSuccess(session.returnCode)) {
-                throw IllegalStateException("提取动画帧失败：${session.output?.lines()?.lastOrNull { it.isNotBlank() } ?: session.returnCode}")
+                FfmpegExecutionSupport.throwCodecFailure(session)
             }
             onProgress(0.45f)
 
             val pngFiles = tempDir.listFiles { f -> f.isFile && f.name.endsWith(".png") }
                 ?.sortedBy { it.name }
                 .orEmpty()
-            require(pngFiles.isNotEmpty()) { "未能解码到任何动画帧" }
+            if (pngFiles.isEmpty()) {
+                throw ConversionException(ConversionError.CodecFailure("no animation frames decoded"))
+            }
 
             val defaultDelayMs = (1000.0 / targetFps).roundToInt().coerceIn(20, 1000)
             val encodedFrames = ArrayList<EncodedWebpFrame>(pngFiles.size)
@@ -119,8 +122,8 @@ internal object AnimatedWebpEncoder {
 
             pngFiles.forEachIndexed { idx, frameFile ->
                 currentCoroutineContext().ensureActive()
-                val bmp = BitmapFactory.decodeFile(frameFile.absolutePath)
-                    ?: throw IllegalStateException("解码动画帧失败 (${frameFile.name})")
+                val bmp = SafeBitmapDecoder.decodeBoundedFile(frameFile, maxSidePx = 2048)
+                    ?: throw ConversionException(ConversionError.CodecFailure("frame decode failed (${frameFile.name})"))
                 try {
                     if (canvasW == 0) {
                         canvasW = bmp.width
@@ -140,7 +143,9 @@ internal object AnimatedWebpEncoder {
                         @Suppress("DEPRECATION")
                         Bitmap.CompressFormat.WEBP
                     }
-                    check(bmp.compress(compressFmt, webpQuality, baos)) { "WebP 动画帧编码失败" }
+                    if (!bmp.compress(compressFmt, webpQuality, baos)) {
+                        throw ConversionException(ConversionError.CodecFailure("WebP frame encode failed"))
+                    }
                     val delayMs = probedDurationsMs.getOrNull(idx)?.coerceIn(20, 5000) ?: defaultDelayMs
                     encodedFrames += EncodedWebpFrame(
                         webpBytes = baos.toByteArray(),
@@ -181,13 +186,17 @@ internal object AnimatedWebpEncoder {
         hasAlpha: Boolean,
         out: OutputStream
     ) {
-        require(frames.isNotEmpty()) { "至少需要 1 帧才能封装动态 WebP" }
+        if (frames.isEmpty()) {
+            throw ConversionException(ConversionError.NotEnoughInputs)
+        }
         val w = canvasWidth.coerceIn(1, 16_777_215)
         val h = canvasHeight.coerceIn(1, 16_777_215)
 
         val anmfChunks = frames.map { frame ->
             val payload = extractAnmfBitstreamPayload(frame.webpBytes)
-            require(payload.isNotEmpty()) { "无效的 WebP 单帧数据" }
+            if (payload.isEmpty()) {
+                throw ConversionException(ConversionError.CorruptedFile)
+            }
             buildAnmfChunk(
                 width = min(frame.width, w).coerceAtLeast(1),
                 height = min(frame.height, h).coerceAtLeast(1),
@@ -301,8 +310,8 @@ internal object AnimatedWebpEncoder {
         return chunk
     }
 
-    private fun probeFrameDurationsMs(file: File): List<Int> = runCatching {
-        val session = FFprobeKit.executeWithArguments(
+    private suspend fun probeFrameDurationsMs(file: File): List<Int> = try {
+        val session = FfmpegExecutionSupport.executeProbeAsync(
             arrayOf(
                 "-v", "error",
                 "-select_streams", "v:0",
@@ -310,7 +319,7 @@ internal object AnimatedWebpEncoder {
                 "-of", "csv=p=0",
                 file.absolutePath
             )
-        )
+        ) ?: return emptyList()
         session.output.orEmpty().lineSequence()
             .take(MAX_ANIMATED_FRAMES)
             .mapNotNull { line ->
@@ -321,7 +330,11 @@ internal object AnimatedWebpEncoder {
                 sec?.takeIf { it > 0.0 }?.let { (it * 1000.0).roundToInt().coerceIn(20, 5000) }
             }
             .toList()
-    }.getOrDefault(emptyList())
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Throwable) {
+        emptyList()
+    }
 
     private fun hasTransparentPixel(bitmap: Bitmap): Boolean {
         val w = bitmap.width

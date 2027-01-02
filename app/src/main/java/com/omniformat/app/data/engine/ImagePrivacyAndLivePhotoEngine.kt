@@ -1,15 +1,21 @@
 package com.omniformat.app.data.engine
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.ImageDecoder
 import androidx.exifinterface.media.ExifInterface
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.FileFormat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
+import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.EOFException
 import java.io.File
-import java.nio.ByteBuffer
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -29,9 +35,10 @@ import kotlin.math.min
 class ImagePrivacyAndLivePhotoEngine @Inject constructor() {
 
     /**
-     * Performs lossless segment-level metadata stripping for JPEG files (removing EXIF, MakerNote,
-     * embedded EXIF thumbnail, XMP, IPTC APP13, and COM comments without re-encoding image pixels),
-     * preserving non-normal EXIF Orientation when needed so portrait photos stay upright.
+     * Performs lossless streaming segment-level metadata stripping for JPEG files (removing EXIF,
+     * MakerNote, embedded EXIF thumbnail, XMP, non-ICC APP2 `0xE2`, APP11/C2PA `0xEB`, APP12 `0xEC`,
+     * IPTC APP13 `0xED`, and COM `0xFE` comments while preserving `ICC_PROFILE\0` and truncating
+     * at the primary image's first EOI `0xFF 0xD9` to remove Motion Photo MP4 trailers).
      * Returns `false` for non-JPEG formats or malformed files so callers fall back to bitmap re-encoding.
      */
     fun stripExifLossless(
@@ -43,6 +50,12 @@ class ImagePrivacyAndLivePhotoEngine @Inject constructor() {
         if (!sourceFile.exists() || sourceFile.length() < 4L || sourceFile.length() > 128L * 1024L * 1024L) {
             return false
         }
+        val sameFile = runCatching {
+            sourceFile.canonicalPath == outputFile.canonicalPath
+        }.getOrDefault(false)
+        if (sameFile) return false
+
+        var success = false
         return runCatching {
             val orientation = runCatching {
                 ExifInterface(sourceFile.absolutePath).getAttributeInt(
@@ -51,57 +64,15 @@ class ImagePrivacyAndLivePhotoEngine @Inject constructor() {
                 )
             }.getOrDefault(ExifInterface.ORIENTATION_UNDEFINED)
 
-            val bytes = sourceFile.readBytes()
-            if (bytes.size < 4 || (bytes[0].toInt() and 0xFF) != 0xFF || (bytes[1].toInt() and 0xFF) != 0xD8) {
-                return false
-            }
-
-            BufferedOutputStream(outputFile.outputStream(), 64 * 1024).use { out ->
-                out.write(0xFF)
-                out.write(0xD8) // SOI
-                var pos = 2
-                var reachedSos = false
-                while (pos + 1 < bytes.size) {
-                    if ((bytes[pos].toInt() and 0xFF) != 0xFF) {
-                        return@runCatching false
-                    }
-                    while (pos < bytes.size && (bytes[pos].toInt() and 0xFF) == 0xFF) pos++
-                    if (pos >= bytes.size) break
-                    val marker = bytes[pos++].toInt() and 0xFF
-
-                    // Start of Scan: copy compressed entropy image payload verbatim through EOI
-                    if (marker == 0xDA) {
-                        out.write(0xFF)
-                        out.write(marker)
-                        out.write(bytes, pos, bytes.size - pos)
-                        reachedSos = true
-                        break
-                    }
-                    if (marker == 0xD9) {
-                        out.write(0xFF)
-                        out.write(0xD9)
-                        break
-                    }
-                    if (marker in 0xD0..0xD7 || marker == 0x01) {
-                        out.write(0xFF)
-                        out.write(marker)
-                        continue
-                    }
-                    if (pos + 2 > bytes.size) return@runCatching false
-                    val segLen = ((bytes[pos].toInt() and 0xFF) shl 8) or (bytes[pos + 1].toInt() and 0xFF)
-                    if (segLen < 2 || pos + segLen > bytes.size) return@runCatching false
-
-                    // Drop APP1 (EXIF/MakerNote/XMP/Thumbnail), APP13 (IPTC/Photoshop), and COM (0xFE) comments.
-                    val dropSegment = marker == 0xE1 || marker == 0xED || marker == 0xFE
-                    if (!dropSegment) {
-                        out.write(0xFF)
-                        out.write(marker)
-                        out.write(bytes, pos, segLen)
-                    }
-                    pos += segLen
+            var reachedSos = false
+            BufferedInputStream(sourceFile.inputStream(), 64 * 1024).use { input ->
+                BufferedOutputStream(outputFile.outputStream(), 64 * 1024).use { out ->
+                    reachedSos = PrivacyRedactionMath.stripJpegMetadataStream(input, out)
                 }
-                out.flush()
-                if (!reachedSos) return@runCatching false
+            }
+            if (!reachedSos) {
+                outputFile.delete()
+                return@runCatching false
             }
 
             if (orientation != ExifInterface.ORIENTATION_UNDEFINED && orientation != ExifInterface.ORIENTATION_NORMAL) {
@@ -111,10 +82,13 @@ class ImagePrivacyAndLivePhotoEngine @Inject constructor() {
                     cleanExif.saveAttributes()
                 }
             }
-            outputFile.exists() && outputFile.length() > 0L
+            success = outputFile.exists() && outputFile.length() > 0L
+            success
         }.getOrElse {
             outputFile.delete()
             false
+        }.also { ok ->
+            if (!ok) outputFile.delete()
         }
     }
 
@@ -126,10 +100,21 @@ class ImagePrivacyAndLivePhotoEngine @Inject constructor() {
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
         onProgress(0.15f)
-        if (sourceFormat == FileFormat.LIVP) {
-            extractFromLivp(sourceFile, targetFormat, outputFile, onProgress)
-        } else {
-            extractFromMotionPhoto(sourceFile, sourceFormat, targetFormat, outputFile, onProgress)
+        val sameFile = runCatching {
+            sourceFile.canonicalPath == outputFile.canonicalPath
+        }.getOrDefault(false)
+        if (sameFile) {
+            throw ConversionException(ConversionError.SameSourceAndTarget)
+        }
+        try {
+            if (sourceFormat == FileFormat.LIVP) {
+                extractFromLivp(sourceFile, targetFormat, outputFile, onProgress)
+            } else {
+                extractFromMotionPhoto(sourceFile, sourceFormat, targetFormat, outputFile, onProgress)
+            }
+        } catch (t: Throwable) {
+            outputFile.delete()
+            throw t
         }
     }
 
@@ -149,22 +134,28 @@ class ImagePrivacyAndLivePhotoEngine @Inject constructor() {
                 val ext = it.name.substringAfterLast('.', "").lowercase()
                 ext == "heic" || ext == "heif" || ext == "jpg" || ext == "jpeg" || ext == "png"
             }
-            require(videoEntry != null || imageEntry != null) { "LIVP 文件中未找到有效的实况视频或封面图" }
+            if (videoEntry == null && imageEntry == null) {
+                throw ConversionException(ConversionError.EmptyDocument)
+            }
             onProgress(0.45f)
 
             when (targetFormat) {
                 FileFormat.MP4 -> {
-                    val v = videoEntry ?: error("LIVP 文件中未包含视频轨")
+                    val v = videoEntry ?: throw ConversionException(ConversionError.EmptyDocument)
                     zip.getInputStream(v).use { input ->
-                        outputFile.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
+                        BufferedOutputStream(outputFile.outputStream(), 64 * 1024).use { out ->
+                            BoundedStreamReader.copyBounded(input, out, MAX_LIVE_PHOTO_BYTES, "LIVP video")
+                            out.flush()
+                        }
                     }
                 }
                 FileFormat.JPG, FileFormat.PNG -> {
-                    val img = imageEntry ?: error("LIVP 文件中未包含封面图片")
-                    require(img.size <= MAX_LIVE_PHOTO_BYTES) { "LIVP 封面图像体积过大" }
-                    val raw = zip.getInputStream(img).use { it.readBytes() }
+                    val img = imageEntry ?: throw ConversionException(ConversionError.EmptyDocument)
+                    val raw = zip.getInputStream(img).use {
+                        BoundedStreamReader.readBoundedBytes(it, MAX_COVER_IMAGE_BYTES, "LIVP cover")
+                    }
                     val bmp = decodeCoverBitmapPreservingOrientation(raw, 0, raw.size)
-                        ?: error("无法解码 LIVP 封面图像")
+                        ?: throw ConversionException(ConversionError.CodecFailure("LIVP cover decode failed"))
                     try {
                         val fmt = if (targetFormat == FileFormat.PNG) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
                         outputFile.outputStream().buffered().use { bmp.compress(fmt, 92, it) }
@@ -186,14 +177,19 @@ class ImagePrivacyAndLivePhotoEngine @Inject constructor() {
                             while (!usedNames.add(uniqueName.lowercase())) {
                                 uniqueName = "${base}_${seq++}$ext"
                             }
+                            val entryLimit = if (entry === imageEntry) MAX_COVER_IMAGE_BYTES else MAX_LIVE_PHOTO_BYTES
                             zos.putNextEntry(ZipEntry(uniqueName))
-                            zip.getInputStream(entry).use { it.copyTo(zos, 64 * 1024) }
+                            zip.getInputStream(entry).use {
+                                BoundedStreamReader.copyBounded(it, zos, entryLimit, "LIVP entry")
+                            }
                             zos.closeEntry()
                         }
                         zos.flush()
                     }
                 }
-                else -> throw UnsupportedOperationException("LIVP 暂不支持导出为 ${targetFormat.label}")
+                else -> throw ConversionException(
+                    ConversionError.UnsupportedConversion(sourceLabel = "LIVP", targetLabel = targetFormat.label)
+                )
             }
             onProgress(0.95f)
         }
@@ -206,47 +202,58 @@ class ImagePrivacyAndLivePhotoEngine @Inject constructor() {
         outputFile: File,
         onProgress: (Float) -> Unit
     ) {
-        require(sourceFile.length() <= MAX_LIVE_PHOTO_BYTES) {
-            "动态照片体积超过 128 MB 安全上限，暂不支持单文件内存拆分"
+        val fileLength = sourceFile.length()
+        if (fileLength < 32L) {
+            throw ConversionException(ConversionError.CorruptedFile)
         }
-        val bytes = sourceFile.readBytes()
-        val isHeic = sourceFormat == FileFormat.HEIC || isHeicHeader(bytes)
-        val mp4Start = findEmbeddedMp4Offset(bytes, isHeicSource = isHeic)
-        require(mp4Start in 1 until bytes.size - 16) { "该图片未检测到 Android 动态照片（Motion Photo）视频轨" }
+        if (fileLength > MAX_LIVE_PHOTO_BYTES) {
+            throw ConversionException(ConversionError.FileSizeLimitExceeded("128 MB"))
+        }
+        val isHeic = sourceFormat == FileFormat.HEIC || readPrefixIsHeic(sourceFile)
+        val mp4Start = findEmbeddedMp4OffsetStreaming(sourceFile, fileLength, isHeicSource = isHeic)
+        if (mp4Start !in 1L until fileLength - 16L) {
+            throw ConversionException(ConversionError.EmptyDocument)
+        }
         onProgress(0.50f)
 
         when (targetFormat) {
             FileFormat.MP4 -> {
-                outputFile.outputStream().buffered(64 * 1024).use { out ->
-                    out.write(bytes, mp4Start, bytes.size - mp4Start)
+                BufferedOutputStream(outputFile.outputStream(), 64 * 1024).use { out ->
+                    copyFileRange(sourceFile, mp4Start, fileLength - mp4Start, out)
                     out.flush()
                 }
             }
             FileFormat.JPG -> {
                 if (isHeic) {
-                    val bmp = decodeCoverBitmapPreservingOrientation(bytes, 0, mp4Start)
-                        ?: error("无法解码 HEIC 动态照片封面图像")
+                    val coverBytes = readBoundedFileRange(sourceFile, 0L, mp4Start, MAX_COVER_IMAGE_BYTES)
+                    val bmp = decodeCoverBitmapPreservingOrientation(coverBytes, 0, coverBytes.size)
+                        ?: throw ConversionException(ConversionError.CodecFailure("HEIC cover decode failed"))
                     try {
-                        outputFile.outputStream().buffered(64 * 1024).use { out ->
-                            check(bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)) { "HEIC 动态照片封面转 JPG 失败" }
+                        BufferedOutputStream(outputFile.outputStream(), 64 * 1024).use { out ->
+                            if (!bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)) {
+                                throw ConversionException(ConversionError.CodecFailure("HEIC cover JPG encode failed"))
+                            }
                             out.flush()
                         }
                     } finally {
                         bmp.recycle()
                     }
                 } else {
-                    outputFile.outputStream().buffered(64 * 1024).use { out ->
-                        out.write(bytes, 0, mp4Start)
+                    BufferedOutputStream(outputFile.outputStream(), 64 * 1024).use { out ->
+                        copyFileRange(sourceFile, 0L, mp4Start, out)
                         out.flush()
                     }
                 }
             }
             FileFormat.PNG -> {
-                val bmp = decodeCoverBitmapPreservingOrientation(bytes, 0, mp4Start)
-                    ?: error("无法解码动态照片封面图像")
+                val coverBytes = readBoundedFileRange(sourceFile, 0L, mp4Start, MAX_COVER_IMAGE_BYTES)
+                val bmp = decodeCoverBitmapPreservingOrientation(coverBytes, 0, coverBytes.size)
+                    ?: throw ConversionException(ConversionError.CodecFailure("Motion photo cover decode failed"))
                 try {
-                    outputFile.outputStream().buffered(64 * 1024).use { out ->
-                        check(bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) { "动态照片封面转 PNG 失败" }
+                    BufferedOutputStream(outputFile.outputStream(), 64 * 1024).use { out ->
+                        if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                            throw ConversionException(ConversionError.CodecFailure("Motion photo cover PNG encode failed"))
+                        }
                         out.flush()
                     }
                 } finally {
@@ -258,29 +265,316 @@ class ImagePrivacyAndLivePhotoEngine @Inject constructor() {
                 ZipOutputStream(BufferedOutputStream(outputFile.outputStream(), 64 * 1024)).use { zos ->
                     zos.setLevel(Deflater.DEFAULT_COMPRESSION)
                     zos.putNextEntry(ZipEntry(coverEntryName))
-                    zos.write(bytes, 0, mp4Start)
+                    copyFileRange(sourceFile, 0L, mp4Start, zos)
                     zos.closeEntry()
 
                     zos.putNextEntry(ZipEntry("motion.mp4"))
-                    zos.write(bytes, mp4Start, bytes.size - mp4Start)
+                    copyFileRange(sourceFile, mp4Start, fileLength - mp4Start, zos)
                     zos.closeEntry()
                     zos.flush()
                 }
             }
-            else -> throw UnsupportedOperationException("动态照片仅支持提取为 MP4、JPG、PNG 或 ZIP")
+            else -> throw ConversionException(
+                ConversionError.UnsupportedConversion(sourceLabel = "MOTION", targetLabel = targetFormat.label)
+            )
         }
         onProgress(0.95f)
     }
 
+    private fun readPrefixIsHeic(sourceFile: File): Boolean {
+        val header = ByteArray(12)
+        val n = sourceFile.inputStream().use { inp ->
+            var off = 0
+            while (off < header.size) {
+                val r = inp.read(header, off, header.size - off)
+                if (r < 0) break
+                if (r == 0) continue
+                off += r
+            }
+            off
+        }
+        return n >= 12 && isHeicHeader(header)
+    }
+
+    private fun copyFileRange(sourceFile: File, start: Long, length: Long, output: OutputStream) {
+        if (start < 0L || length < 0L) {
+            throw ConversionException(ConversionError.InvalidParameters("invalid range"))
+        }
+        if (length == 0L) return
+        RandomAccessFile(sourceFile, "r").use { raf ->
+            if (start > raf.length() - length) {
+                throw ConversionException(ConversionError.CorruptedFile)
+            }
+            raf.seek(start)
+            val buf = ByteArray(64 * 1024)
+            var remaining = length
+            while (remaining > 0L) {
+                val want = min(buf.size.toLong(), remaining).toInt()
+                val read = raf.read(buf, 0, want)
+                if (read < 0) throw ConversionException(ConversionError.CorruptedFile, EOFException("Unexpected EOF"))
+                if (read == 0) continue
+                output.write(buf, 0, read)
+                remaining -= read.toLong()
+            }
+        }
+    }
+
+    private fun readBoundedFileRange(sourceFile: File, start: Long, length: Long, maxBytes: Long): ByteArray {
+        if (start < 0L || length < 1L) {
+            throw ConversionException(ConversionError.CorruptedFile)
+        }
+        if (length > maxBytes) {
+            throw ConversionException(ConversionError.FileSizeLimitExceeded("${maxBytes / (1024L * 1024L)} MB"))
+        }
+        return RandomAccessFile(sourceFile, "r").use { raf ->
+            if (start > raf.length() - length) {
+                throw ConversionException(ConversionError.CorruptedFile)
+            }
+            raf.seek(start)
+            val rangeStream = object : InputStream() {
+                private var remaining = length
+                override fun read(): Int {
+                    if (remaining <= 0L) return -1
+                    val b = raf.read()
+                    if (b >= 0) remaining--
+                    return b
+                }
+
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    if (remaining <= 0L) return -1
+                    val want = min(len.toLong(), remaining).toInt()
+                    val n = raf.read(b, off, want)
+                    if (n > 0) remaining -= n.toLong()
+                    return n
+                }
+            }
+            BoundedStreamReader.readBoundedBytes(rangeStream, maxBytes, "MotionPhoto cover")
+        }
+    }
+
+    internal fun findEmbeddedMp4OffsetStreaming(
+        sourceFile: File,
+        fileLength: Long = sourceFile.length(),
+        isHeicSource: Boolean = false
+    ): Long {
+        if (fileLength < 32L) return -1L
+        RandomAccessFile(sourceFile, "r").use { raf ->
+            val headerLen = min(fileLength, 256L * 1024L).toInt()
+            val headerBytes = ByteArray(headerLen)
+            raf.readFully(headerBytes)
+            val isHeic = isHeicSource || isHeicHeader(headerBytes)
+            val headerWindow = String(headerBytes, Charsets.ISO_8859_1)
+
+            fun isFtypBoxAtRaf(boxStart: Long, requireVideoBrand: Boolean): Boolean {
+                if (boxStart <= 0L || boxStart + 12L > fileLength) return false
+                val boxHdr = ByteArray(12)
+                raf.seek(boxStart)
+                raf.readFully(boxHdr)
+                return isFtypBoxAt(boxHdr, 0, requireVideoBrand = requireVideoBrand)
+            }
+
+            // 1. Android Motion Photo v1: XMP GCamera:MicroVideoOffset
+            val v1Match = Regex("MicroVideoOffset=\"(\\d+)\"").find(headerWindow)
+            if (v1Match != null) {
+                val offsetFromEnd = v1Match.groupValues[1].toLongOrNull()
+                if (offsetFromEnd != null && offsetFromEnd in 16L until fileLength) {
+                    val candidate = fileLength - offsetFromEnd
+                    if (candidate > 0L && isFtypBoxAtRaf(candidate, requireVideoBrand = isHeic)) {
+                        return candidate
+                    }
+                }
+            }
+
+            // 2. Android Motion Photo v2: XMP Container:Directory Item with video/mp4 or video/quicktime and Item:Length
+            val v2ItemRegex = Regex(
+                """<[^>]*Item\b[^>]*(?:Mime="video/(?:mp4|quicktime)"[^>]*Length="(\d+)"|Length="(\d+)"[^>]*Mime="video/(?:mp4|quicktime)")""",
+                RegexOption.IGNORE_CASE
+            )
+            val v2Match = v2ItemRegex.find(headerWindow)
+            if (v2Match != null) {
+                val lengthVal = (v2Match.groupValues[1].ifEmpty { v2Match.groupValues[2] }).toLongOrNull()
+                if (lengthVal != null && lengthVal in 16L until fileLength) {
+                    val candidate = fileLength - lengthVal
+                    if (candidate > 0L && isFtypBoxAtRaf(candidate, requireVideoBrand = isHeic)) {
+                        return candidate
+                    }
+                }
+            }
+
+            // 3. Safe streaming fallback with 64 KB overlapping window
+            val scanStart: Long = if (isHeic) {
+                val firstBoxSize = readBeInt(headerBytes, 0).toLong().coerceIn(16L, fileLength - 12L)
+                firstBoxSize + 4L
+            } else {
+                findJpegEoiEndStreaming(raf, fileLength).coerceAtLeast(4L)
+            }
+
+            val scanBuf = ByteArray(64 * 1024)
+            var fileOffset = (scanStart - 4L).coerceAtLeast(0L)
+            raf.seek(fileOffset)
+            var carry = 0
+            while (fileOffset < fileLength) {
+                val read = raf.read(scanBuf, carry, scanBuf.size - carry)
+                if (read < 0) break
+                if (read == 0) continue
+                val total = carry + read
+                val baseOffset = fileOffset - carry
+                val maxBoxStartIdx = total - 12
+                val minBoxStartIdx = max(0L, scanStart - 4L - baseOffset).toInt()
+                var k = minBoxStartIdx
+                while (k <= maxBoxStartIdx) {
+                    val boxStart = baseOffset + k.toLong()
+                    if (boxStart > 0L &&
+                        scanBuf[k + 4] == 'f'.code.toByte() &&
+                        scanBuf[k + 5] == 't'.code.toByte() &&
+                        scanBuf[k + 6] == 'y'.code.toByte() &&
+                        scanBuf[k + 7] == 'p'.code.toByte() &&
+                        isFtypBoxAt(scanBuf, k, requireVideoBrand = isHeic)
+                    ) {
+                        return boxStart
+                    }
+                    k++
+                }
+                fileOffset += read.toLong()
+                if (fileOffset >= fileLength) break
+                val keep = min(15, total)
+                System.arraycopy(scanBuf, total - keep, scanBuf, 0, keep)
+                carry = keep
+            }
+            return -1L
+        }
+    }
+
+    private fun findJpegEoiEndStreaming(raf: RandomAccessFile, fileLength: Long): Long {
+        if (fileLength < 4L) return 4L
+        raf.seek(0L)
+        val input = BufferedInputStream(object : InputStream() {
+            override fun read(): Int = raf.read()
+            override fun read(b: ByteArray, off: Int, len: Int): Int = raf.read(b, off, len)
+        }, 64 * 1024)
+        var pos = 0L
+        fun readByte(): Int {
+            val v = input.read()
+            if (v >= 0) pos++
+            return v
+        }
+        fun skipBytesExact(count: Long): Boolean {
+            var rem = count
+            val buf = ByteArray(16 * 1024)
+            while (rem > 0L) {
+                val n = input.read(buf, 0, min(buf.size.toLong(), rem).toInt())
+                if (n < 0) return false
+                if (n == 0) continue
+                pos += n.toLong()
+                rem -= n.toLong()
+            }
+            return true
+        }
+
+        if (readByte() != 0xFF || readByte() != 0xD8) return 4L
+        var parsedCleanly = true
+        while (pos + 1L < fileLength) {
+            val prefix = readByte()
+            if (prefix != 0xFF) {
+                parsedCleanly = false
+                break
+            }
+            var marker = readByte()
+            while (marker == 0xFF) marker = readByte()
+            if (marker < 0) break
+            if (marker == 0xD9) return pos
+            if (marker == 0x01 || marker in 0xD0..0xD8) continue
+            val lenHi = readByte()
+            val lenLo = readByte()
+            if (lenHi < 0 || lenLo < 0) {
+                parsedCleanly = false
+                break
+            }
+            val segLen = (lenHi shl 8) or lenLo
+            if (segLen < 2 || pos - 2L + segLen.toLong() > fileLength) {
+                parsedCleanly = false
+                break
+            }
+            if (!skipBytesExact((segLen - 2).toLong())) {
+                parsedCleanly = false
+                break
+            }
+            if (marker == 0xDA) {
+                val buf = ByteArray(64 * 1024)
+                var prevWasFf = false
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    var i = 0
+                    while (i < read) {
+                        val cur = buf[i].toInt() and 0xFF
+                        if (prevWasFf) {
+                            when (cur) {
+                                0xD9 -> return pos + i.toLong() + 1L
+                                0xFF -> {
+                                    i++
+                                    continue
+                                }
+                                else -> {
+                                    prevWasFf = false
+                                    i++
+                                    continue
+                                }
+                            }
+                        }
+                        if (cur == 0xFF) {
+                            if (i + 1 < read) {
+                                val next = buf[i + 1].toInt() and 0xFF
+                                if (next == 0xD9) return pos + i.toLong() + 2L
+                                if (next == 0x00 || next in 0xD0..0xD7) {
+                                    i += 2
+                                    continue
+                                }
+                                i++
+                            } else {
+                                prevWasFf = true
+                                i++
+                            }
+                        } else {
+                            i++
+                        }
+                    }
+                    pos += read.toLong()
+                }
+                break
+            }
+        }
+        if (!parsedCleanly) {
+            raf.seek(2L)
+            var chunkStart = 2L
+            val buf = ByteArray(64 * 1024)
+            var carry = 0
+            while (chunkStart < fileLength) {
+                val n = raf.read(buf, carry, buf.size - carry)
+                if (n < 0) break
+                if (n == 0) continue
+                val total = carry + n
+                var j = 0
+                while (j + 1 < total) {
+                    val absPos = chunkStart - carry + j.toLong()
+                    if (buf[j] == 0xFF.toByte() && buf[j + 1] == 0xD9.toByte() && absPos + 14L < fileLength) {
+                        return absPos + 2L
+                    }
+                    j++
+                }
+                if (total > 0) {
+                    buf[0] = buf[total - 1]
+                    carry = 1
+                }
+                chunkStart += n.toLong()
+            }
+        }
+        return 4L
+    }
+
     private fun decodeCoverBitmapPreservingOrientation(bytes: ByteArray, offset: Int, length: Int): Bitmap? {
         val slice = if (offset == 0 && length == bytes.size) bytes else bytes.copyOfRange(offset, offset + length)
-        val decoded = runCatching {
-            val source = ImageDecoder.createSource(ByteBuffer.wrap(slice))
-            ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            }
-        }.getOrNull()
-        return decoded ?: BitmapFactory.decodeByteArray(slice, 0, slice.size)
+        return SafeBitmapDecoder.decodeBoundedWithImageDecoder(slice, maxSidePx = 4096)
     }
 
     private fun isHeicHeader(bytes: ByteArray): Boolean {
@@ -454,6 +748,7 @@ class ImagePrivacyAndLivePhotoEngine @Inject constructor() {
 
         private const val MAX_RASTER_PIXELS = 36_000_000L
         private const val MAX_LIVE_PHOTO_BYTES = 128L * 1024L * 1024L
+        private const val MAX_COVER_IMAGE_BYTES = 32L * 1024L * 1024L
         private val HEIC_MAJOR_BRANDS = setOf("heic", "heix", "hevc", "hevx", "mif1", "msf1", "avif", "avis")
 
         /** Pure Kotlin TGA decoder (uncompressed & RLE truecolor/grayscale 8/24/32-bit) with downsampling & origin flags. */
@@ -545,7 +840,11 @@ class ImagePrivacyAndLivePhotoEngine @Inject constructor() {
         }
 
         /** Pure Kotlin Netpbm decoder (PBM P1/P4, PGM P2/P5, PPM P3/P6, including 16-bit binary samples & downsampling). */
-        fun decodePpm(bytes: ByteArray, maxSide: Int = 4096): Bitmap? {
+        fun decodePpm(
+            bytes: ByteArray,
+            maxSide: Int = 4096,
+            coroutineContext: CoroutineContext? = null
+        ): Bitmap? {
             if (bytes.size < 8 || bytes[0] != 'P'.code.toByte()) return null
             val magic = bytes[1].toInt().toChar()
             if (magic !in '1'..'6') return null
@@ -603,13 +902,20 @@ class ImagePrivacyAndLivePhotoEngine @Inject constructor() {
                 }.coerceIn(0, 255)
             }
 
+            var processedPixels = 0L
             when (magic) {
                 '3' -> {
-                    for (y in 0 until h) {
+                    outer@ for (y in 0 until h) {
                         for (x in 0 until w) {
-                            val r = ((nextToken()?.toIntOrNull() ?: 0) * 255 / maxVal).coerceIn(0, 255)
-                            val g = ((nextToken()?.toIntOrNull() ?: 0) * 255 / maxVal).coerceIn(0, 255)
-                            val b = ((nextToken()?.toIntOrNull() ?: 0) * 255 / maxVal).coerceIn(0, 255)
+                            if ((processedPixels++ and 0x0FFFL) == 0L) {
+                                coroutineContext?.ensureActive()
+                            }
+                            val rTok = nextToken() ?: break@outer
+                            val gTok = nextToken() ?: break@outer
+                            val bTok = nextToken() ?: break@outer
+                            val r = ((rTok.toIntOrNull() ?: 0) * 255 / maxVal).coerceIn(0, 255)
+                            val g = ((gTok.toIntOrNull() ?: 0) * 255 / maxVal).coerceIn(0, 255)
+                            val b = ((bTok.toIntOrNull() ?: 0) * 255 / maxVal).coerceIn(0, 255)
                             if (x % step == 0 && y % step == 0) {
                                 pixels[(y / step) * outW + (x / step)] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
                             }
@@ -620,10 +926,14 @@ class ImagePrivacyAndLivePhotoEngine @Inject constructor() {
                     val sampleBytes = if (twoByteBinary) 6 else 3
                     outer@ for (y in 0 until h) {
                         for (x in 0 until w) {
+                            if ((processedPixels++ and 0x0FFFL) == 0L) {
+                                coroutineContext?.ensureActive()
+                            }
                             if (idx + sampleBytes > bytes.size) break@outer
                             val r = readBinarySample()
                             val g = readBinarySample()
                             val b = readBinarySample()
+                            if (r < 0 || g < 0 || b < 0) break@outer
                             if (x % step == 0 && y % step == 0) {
                                 pixels[(y / step) * outW + (x / step)] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
                             }
@@ -631,9 +941,13 @@ class ImagePrivacyAndLivePhotoEngine @Inject constructor() {
                     }
                 }
                 '2' -> {
-                    for (y in 0 until h) {
+                    outer@ for (y in 0 until h) {
                         for (x in 0 until w) {
-                            val v = ((nextToken()?.toIntOrNull() ?: 0) * 255 / maxVal).coerceIn(0, 255)
+                            if ((processedPixels++ and 0x0FFFL) == 0L) {
+                                coroutineContext?.ensureActive()
+                            }
+                            val vTok = nextToken() ?: break@outer
+                            val v = ((vTok.toIntOrNull() ?: 0) * 255 / maxVal).coerceIn(0, 255)
                             if (x % step == 0 && y % step == 0) {
                                 pixels[(y / step) * outW + (x / step)] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
                             }
@@ -644,8 +958,12 @@ class ImagePrivacyAndLivePhotoEngine @Inject constructor() {
                     val sampleBytes = if (twoByteBinary) 2 else 1
                     outer@ for (y in 0 until h) {
                         for (x in 0 until w) {
+                            if ((processedPixels++ and 0x0FFFL) == 0L) {
+                                coroutineContext?.ensureActive()
+                            }
                             if (idx + sampleBytes > bytes.size) break@outer
                             val v = readBinarySample()
+                            if (v < 0) break@outer
                             if (x % step == 0 && y % step == 0) {
                                 pixels[(y / step) * outW + (x / step)] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
                             }
@@ -653,9 +971,13 @@ class ImagePrivacyAndLivePhotoEngine @Inject constructor() {
                     }
                 }
                 '1' -> {
-                    for (y in 0 until h) {
+                    outer@ for (y in 0 until h) {
                         for (x in 0 until w) {
-                            val v = if ((nextToken()?.toIntOrNull() ?: 0) == 1) 0 else 255
+                            if ((processedPixels++ and 0x0FFFL) == 0L) {
+                                coroutineContext?.ensureActive()
+                            }
+                            val vTok = nextToken() ?: break@outer
+                            val v = if ((vTok.toIntOrNull() ?: 0) == 1) 0 else 255
                             if (x % step == 0 && y % step == 0) {
                                 pixels[(y / step) * outW + (x / step)] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
                             }

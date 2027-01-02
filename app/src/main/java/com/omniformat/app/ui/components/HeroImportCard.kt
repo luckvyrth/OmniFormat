@@ -29,8 +29,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,6 +50,7 @@ fun HeroImportCard(
 ) {
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
+    val isLargeFont = LocalDensity.current.fontScale >= 1.3f
     val cardShape = remember(omniColors.cardCornerRadiusDp) {
         squircleShape((omniColors.cardCornerRadiusDp + 2f).coerceAtMost(30f))
     }
@@ -69,7 +72,7 @@ fun HeroImportCard(
                     fontWeight = FontWeight.Bold
                 ),
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
+                maxLines = if (isLargeFont) 3 else 2,
                 overflow = TextOverflow.Ellipsis
             )
 
@@ -77,7 +80,7 @@ fun HeroImportCard(
 
             OmniPrimaryButton(
                 onClick = onImportClick,
-                height = 50.dp,
+                height = if (isLargeFont) 58.dp else 50.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(
@@ -89,7 +92,9 @@ fun HeroImportCard(
                 Text(
                     text = strings.importButton,
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = if (isLargeFont) 2 else 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -148,6 +153,7 @@ private fun HeroCategoryTile(
 ) {
     val omniColors = LocalOmniColors.current
     val haptic = LocalHapticFeedback.current
+    val isLargeFont = LocalDensity.current.fontScale >= 1.3f
     val tileInteraction = remember { MutableInteractionSource() }
     val tileStyle = omniColors.tileStyle
     val cornerDp = resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.56f, minDp = 10f, maxDp = 15f)
@@ -283,7 +289,7 @@ private fun HeroCategoryTile(
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = label,
+            contentDescription = null,
             tint = iconTint,
             modifier = Modifier.size(22.dp)
         )
@@ -291,7 +297,9 @@ private fun HeroCategoryTile(
             text = label,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
+            maxLines = if (isLargeFont) 2 else 1,
+            softWrap = isLargeFont,
+            textAlign = TextAlign.Center,
             overflow = TextOverflow.Ellipsis,
             color = MaterialTheme.colorScheme.onSurface
         )

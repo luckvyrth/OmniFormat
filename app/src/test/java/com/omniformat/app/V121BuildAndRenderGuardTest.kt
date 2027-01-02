@@ -75,13 +75,13 @@ class V121BuildAndRenderGuardTest {
     @Test
     fun ciWorkflow_runsUnitTestsLintAssembleAndAbiVerification() {
         val ciYml = resolveProjectFile("../.github/workflows/ci.yml").readText(Charsets.UTF_8)
-        val testIdx = ciYml.indexOf(":app:testDebugUnitTest")
-        val lintIdx = ciYml.indexOf(":app:lintVitalRelease")
-        val assembleIdx = ciYml.indexOf(":app:assembleDebug")
+        val testIdx = ciYml.indexOf(":app:testFullDebugUnitTest")
+        val lintIdx = ciYml.indexOf(":app:lintVitalFullRelease")
+        val assembleIdx = ciYml.indexOf(":app:assembleFullDebug")
 
-        assertTrue("CI must run :app:testDebugUnitTest", testIdx >= 0)
-        assertTrue("CI must run :app:lintVitalRelease after tests", lintIdx > testIdx)
-        assertTrue("CI must run :app:assembleDebug after lint", assembleIdx > lintIdx)
+        assertTrue("CI must run :app:testFullDebugUnitTest and :app:testFossDebugUnitTest", testIdx >= 0 && ciYml.contains(":app:testFossDebugUnitTest"))
+        assertTrue("CI must run :app:lintVitalFullRelease and :app:lintVitalFossRelease after tests", lintIdx > testIdx && ciYml.contains(":app:lintVitalFossRelease"))
+        assertTrue("CI must run :app:assembleFullDebug and :app:assembleFossDebug after lint", assembleIdx > lintIdx && ciYml.contains(":app:assembleFossDebug"))
         assertTrue("CI must verify ABI .so integrity", ciYml.contains("libffmpegkit.so") && ciYml.contains("armeabi-v7a"))
     }
 

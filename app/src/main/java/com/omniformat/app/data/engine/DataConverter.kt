@@ -1,5 +1,7 @@
 package com.omniformat.app.data.engine
 
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.QualityPreset
 import kotlinx.coroutines.Dispatchers
@@ -28,8 +30,8 @@ class DataConverter @Inject constructor(
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
         onProgress(0.15f)
-        require(sourceFile.length() <= MAX_DATA_FILE_BYTES) {
-            "数据文件过大（超过 32 MB），暂不支持整表结构化解析"
+        if (sourceFile.length() > MAX_DATA_FILE_BYTES) {
+            throw ConversionException(ConversionError.FileSizeLimitExceeded("32 MB"))
         }
         val rawText = DocumentConverter.decodeBytesWithCharsetFallback(sourceFile.readBytes())
         onProgress(0.38f)
@@ -132,7 +134,7 @@ class DataConverter @Inject constructor(
         FileFormat.PROPERTIES -> DataCodecSupport.parseProperties(rawText)
         FileFormat.VCF -> DataCodecSupport.parseVCard(rawText)
         FileFormat.ICS -> DataCodecSupport.parseICalendar(rawText)
-        else -> throw IllegalArgumentException("数据引擎不支持输入格式: ${format.label}")
+        else -> throw ConversionException(ConversionError.UnsupportedConversion(sourceLabel = format.label))
     }
 
     internal fun renderStructured(value: Any?, targetFormat: FileFormat, rootTitle: String): String =
@@ -147,12 +149,12 @@ class DataConverter @Inject constructor(
             FileFormat.INI -> DataCodecSupport.writeIni(value)
             FileFormat.PROPERTIES -> DataCodecSupport.writeProperties(value)
             FileFormat.VCF -> DataCodecSupport.writeVCard(DataCodecSupport.asRows(value))
-            else -> throw IllegalArgumentException("数据引擎不支持输出格式: ${targetFormat.label}")
+            else -> throw ConversionException(ConversionError.UnsupportedConversion(targetLabel = targetFormat.label))
         }
 
     private fun rowsToHtmlTable(rows: List<Map<String, Any?>>, title: String): String {
         val escTitle = documentConverter.escapeHtmlPublic(title)
-        if (rows.isEmpty()) return "<h1>$escTitle</h1><p>（空数据）</p>"
+        if (rows.isEmpty()) return "<h1>$escTitle</h1><p>(No data)</p>"
         val headers = linkedSetOf<String>().apply { rows.forEach { addAll(it.keys) } }.toList()
         return buildString {
             append("<h1>").append(escTitle).append("</h1>\n")

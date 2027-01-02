@@ -1,13 +1,9 @@
 package com.omniformat.app.data.engine
 
 import android.os.SystemClock
-import com.arthenica.ffmpegkit.FFmpegKit
-import com.arthenica.ffmpegkit.FFmpegSession
-import com.arthenica.ffmpegkit.FFmpegSessionCompleteCallback
-import com.arthenica.ffmpegkit.FFprobeKit
-import com.arthenica.ffmpegkit.LogCallback
 import com.arthenica.ffmpegkit.ReturnCode
-import com.arthenica.ffmpegkit.StatisticsCallback
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.MediaCategory
 import com.omniformat.app.domain.model.QualityPreset
@@ -97,17 +93,17 @@ class MediaConverter @Inject constructor() {
             targetFormat.category == MediaCategory.AUDIO &&
             probed.hasAudioStream == false
         ) {
-            throw IllegalArgumentException("当前视频不包含音轨，无法提取音频")
+            throw ConversionException(ConversionError.NoAudioTrack)
         }
         if (sourceFormat.category == MediaCategory.VIDEO &&
             targetFormat.category == MediaCategory.SUBTITLE
         ) {
             if (probed.subtitleCodecs.isEmpty()) {
-                throw IllegalArgumentException("当前视频未包含内嵌字幕轨，无法提取字幕")
+                throw ConversionException(ConversionError.NoTextSubtitleTrack)
             }
             val firstSub = probed.subtitleCodecs.first().lowercase()
             if (firstSub in BITMAP_SUBTITLE_CODECS) {
-                throw UnsupportedOperationException("该视频内嵌的是图片字幕（$firstSub），暂不支持直接导出为纯文本字幕")
+                throw ConversionException(ConversionError.NoTextSubtitleTrack)
             }
         }
         val clampedSpeed = mediaSpeed.coerceIn(0.5f, 2.0f)
@@ -139,8 +135,10 @@ class MediaConverter @Inject constructor() {
             expectedOutputDurationMs = effectiveDurationMs,
             hasAudioStream = probed.hasAudioStream != false
         )
-        require(plans.isNotEmpty()) {
-            "音视频引擎不支持 ${sourceFormat.label} → ${targetFormat.label}"
+        if (plans.isEmpty()) {
+            throw ConversionException(
+                ConversionError.UnsupportedConversion(sourceFormat.label, targetFormat.label)
+            )
         }
         executePlans(
             source = source,
@@ -161,7 +159,7 @@ class MediaConverter @Inject constructor() {
         expectVideoStream: Boolean = false
     ): String = withContext(Dispatchers.IO) {
         val durationMs = durationMsOverride ?: probeMediaInfo(source).durationMs
-        var lastError = "未知错误"
+        var lastError = "unknown"
         for (plan in plans) {
             output.delete()
             when (val outcome = runFfmpeg(plan.args, durationMs, onProgress)) {
@@ -172,20 +170,20 @@ class MediaConverter @Inject constructor() {
                             onProgress(0.96f)
                             return@withContext plan.label
                         }
-                        lastError = "编码器 ${plan.label} 未输出有效视频帧"
+                        lastError = "${plan.label}: zero video frames"
                     } else {
-                        lastError = "FFmpeg 未生成输出文件"
+                        lastError = "${plan.label}: empty output"
                     }
                 }
                 Outcome.Cancelled -> {
                     output.delete()
-                    throw CancellationException("转换已取消")
+                    throw CancellationException("Media conversion cancelled")
                 }
                 is Outcome.Failure -> lastError = outcome.message
             }
         }
         output.delete()
-        throw IllegalStateException("音视频转码失败：$lastError")
+        throw ConversionException(ConversionError.CodecFailure(lastError))
     }
 
     /**
@@ -375,16 +373,16 @@ class MediaConverter @Inject constructor() {
             is Outcome.Success -> {
                 if (!output.exists() || output.length() <= 0L) {
                     output.delete()
-                    throw IllegalStateException("FFmpeg 图像转码未生成有效文件")
+                    throw ConversionException(ConversionError.OutputGenerationFailed("FFmpeg image"))
                 }
             }
             Outcome.Cancelled -> {
                 output.delete()
-                throw CancellationException("转换已取消")
+                throw CancellationException("Image transcode cancelled")
             }
             is Outcome.Failure -> {
                 output.delete()
-                throw IllegalStateException("图像转码失败：${outcome.message}")
+                throw ConversionException(ConversionError.CodecFailure(outcome.message))
             }
         }
     }
@@ -440,7 +438,7 @@ class MediaConverter @Inject constructor() {
             "-b:a", quality.pick("96k", "160k", "320k"),
             "-ar", "44100"
         )
-        else -> throw IllegalArgumentException("不支持的音频输出格式: ${target.label}")
+        else -> throw ConversionException(ConversionError.UnsupportedConversion(targetLabel = target.label))
     }
 
     private fun pcmCodecArgs(codec: String, quality: QualityPreset): List<String> = when (quality) {
@@ -610,7 +608,7 @@ class MediaConverter @Inject constructor() {
                     listOf("nv12", "yuv420p").forEach { pixFmt ->
                         plans += CommandPlan(
                             label = "$codec/webm/$pixFmt",
-                            args = input + mapping + listOf(
+                            args = input + reencodeMapping + listOf(
                                 "-vf", "$scaleFilter,format=$pixFmt",
                                 "-c:v", codec,
                                 "-pix_fmt", pixFmt,
@@ -719,8 +717,8 @@ class MediaConverter @Inject constructor() {
 
     // ---------------------------------------------------------------- execution
 
-    private fun probeMediaInfo(file: File): ProbedMediaInfo = runCatching {
-        val info = FFprobeKit.getMediaInformation(file.absolutePath).mediaInformation
+    private suspend fun probeMediaInfo(file: File): ProbedMediaInfo = try {
+        val info = FfmpegExecutionSupport.probeMediaInformationAsync(file.absolutePath)
         val durationMs = info?.duration?.toDoubleOrNull()?.let { (it * 1000.0).toLong() } ?: -1L
         val streams = info?.streams
         val audioStream = streams?.firstOrNull { it.type.equals("audio", ignoreCase = true) }
@@ -736,17 +734,21 @@ class MediaConverter @Inject constructor() {
             audioCodec = audioStream?.codec,
             subtitleCodecs = subCodecs
         )
-    }.getOrDefault(ProbedMediaInfo(durationMs = -1L, hasAudioStream = null, hasVideoStream = null))
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Throwable) {
+        ProbedMediaInfo(durationMs = -1L, hasAudioStream = null, hasVideoStream = null)
+    }
 
     /**
      * Guards against hardware encoders (e.g. MediaCodec on some Android 16 / SoC builds) that exit
      * with code 0 while silently discarding all video frames (`video:0kB` / 0 video packets).
      */
-    private fun verifyVideoOutputValid(output: File, ffmpegOutput: String): Boolean {
+    private suspend fun verifyVideoOutputValid(output: File, ffmpegOutput: String): Boolean {
         val suspiciousZeroVideo = ZERO_VIDEO_BYTES_REGEX.containsMatchIn(ffmpegOutput)
         if (!suspiciousZeroVideo && output.length() >= 4096L) return true
-        return runCatching {
-            val probe = FFprobeKit.executeWithArguments(
+        return try {
+            val probe = FfmpegExecutionSupport.executeProbeAsync(
                 arrayOf(
                     "-v", "error",
                     "-select_streams", "v:0",
@@ -755,14 +757,18 @@ class MediaConverter @Inject constructor() {
                     "-of", "csv=p=0",
                     output.absolutePath
                 )
-            )
+            ) ?: return !suspiciousZeroVideo
             val packets = probe.output.orEmpty()
                 .lineSequence()
                 .map { it.trim().trimEnd(',') }
                 .firstOrNull { it.isNotEmpty() }
                 ?.toLongOrNull() ?: 0L
             packets > 0L
-        }.getOrDefault(!suspiciousZeroVideo)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Throwable) {
+            !suspiciousZeroVideo
+        }
     }
 
     private suspend fun runFfmpeg(
@@ -781,44 +787,23 @@ class MediaConverter @Inject constructor() {
         }
 
         try {
-            suspendCancellableCoroutine { cont ->
-                val session: FFmpegSession = FFmpegKit.executeWithArgumentsAsync(
-                    args.toTypedArray(),
-                    FFmpegSessionCompleteCallback { finished ->
-                        val rc = finished.returnCode
-                        val outcome = when {
-                            ReturnCode.isSuccess(rc) -> Outcome.Success(finished.output.orEmpty())
-                            ReturnCode.isCancel(rc) -> Outcome.Cancelled
-                            else -> Outcome.Failure(extractError(finished))
-                        }
-                        if (cont.isActive) cont.resume(outcome)
-                    },
-                    LogCallback { },
-                    StatisticsCallback { stats ->
-                        val timeMs = stats.time.toDouble()
-                        if (durationMs > 0L && timeMs > 0.0) {
-                            tracker.report((timeMs / durationMs).toFloat())
-                        }
-                    }
-                )
-                cont.invokeOnCancellation { FFmpegKit.cancel(session.sessionId) }
+            val finished = FfmpegExecutionSupport.executeAsync(
+                args = args.toTypedArray(),
+                onTimeMs = if (durationMs > 0L) {
+                    { timeMs -> tracker.report((timeMs / durationMs).toFloat()) }
+                } else {
+                    null
+                }
+            )
+            val rc = finished.returnCode
+            when {
+                ReturnCode.isSuccess(rc) -> Outcome.Success(finished.output.orEmpty())
+                ReturnCode.isCancel(rc) -> Outcome.Cancelled
+                else -> Outcome.Failure(FfmpegExecutionSupport.extractError(finished))
             }
         } finally {
             heartbeat.cancel()
         }
-    }
-
-    private fun extractError(session: FFmpegSession): String {
-        session.failStackTrace?.takeIf { it.isNotBlank() }?.let { return it.lineSequence().first() }
-        val lines = session.output.orEmpty()
-            .lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toList()
-        val errorLine = lines.lastOrNull {
-            it.contains("error", ignoreCase = true) || it.contains("invalid", ignoreCase = true)
-        }
-        return (errorLine ?: lines.lastOrNull() ?: "返回码 ${session.returnCode}").take(160)
     }
 
     /** Maps FFmpeg's 0..1 into the 0.05..0.95 band and fills gaps when FFmpeg is silent. */

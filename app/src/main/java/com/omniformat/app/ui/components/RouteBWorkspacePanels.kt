@@ -8,7 +8,6 @@ import android.graphics.ImageDecoder
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Path as AndroidPath
 import android.graphics.pdf.PdfRenderer
-import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
 import androidx.compose.foundation.Canvas
@@ -30,6 +29,7 @@ import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -69,6 +71,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -95,6 +100,7 @@ import com.omniformat.app.data.engine.DocumentImageMath
 import com.omniformat.app.data.history.SavedSignatureItem
 import com.omniformat.app.domain.model.A4LayoutMode
 import com.omniformat.app.domain.model.A4MarginPreset
+import com.omniformat.app.domain.model.AppDistribution
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.ImportedFileItem
 import com.omniformat.app.domain.model.OcrScript
@@ -190,24 +196,20 @@ private suspend fun decodeRawScanPreview(file: ImportedFileItem, maxSide: Int = 
             } else if (file.format == FileFormat.OFD) {
                 null
             } else {
-                val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    runCatching {
-                        val src = ImageDecoder.createSource(srcFile)
-                        ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
-                            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                            val longest = max(info.size.width, info.size.height)
-                            if (longest > maxSide && longest > 0) {
-                                val r = maxSide.toFloat() / longest.toFloat()
-                                decoder.setTargetSize(
-                                    (info.size.width * r).roundToInt().coerceAtLeast(1),
-                                    (info.size.height * r).roundToInt().coerceAtLeast(1)
-                                )
-                            }
+                val raw = runCatching {
+                    val src = ImageDecoder.createSource(srcFile)
+                    ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        val longest = max(info.size.width, info.size.height)
+                        if (longest > maxSide && longest > 0) {
+                            val r = maxSide.toFloat() / longest.toFloat()
+                            decoder.setTargetSize(
+                                (info.size.width * r).roundToInt().coerceAtLeast(1),
+                                (info.size.height * r).roundToInt().coerceAtLeast(1)
+                            )
                         }
-                    }.getOrNull()
-                } else {
-                    null
-                } ?: run {
+                    }
+                }.getOrNull() ?: run {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeFile(srcFile.absolutePath, bounds)
                     val longest = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
@@ -368,10 +370,11 @@ fun ScanEnhanceOptionsPanel(
                         if (!perspectiveQuad.isIdentity) {
                             Row(
                                 modifier = Modifier
+                                    .omniMinTouchTarget()
                                     .clip(tileShape)
                                     .background(omniColors.secondaryCardBackground)
                                     .border(0.75.dp, omniColors.hairlineDivider, tileShape)
-                                    .clickable {
+                                    .clickable(role = Role.Button) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onUpdatePerspectiveQuad(PerspectiveQuad.FULL)
                                     }
@@ -438,6 +441,7 @@ fun ScanEnhanceOptionsPanel(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .clip(tileShape)
                                 .background(
                                     if (selected) MaterialTheme.colorScheme.primary
@@ -448,7 +452,7 @@ fun ScanEnhanceOptionsPanel(
                                     color = if (selected) Color.Transparent else omniColors.hairlineDivider,
                                     shape = tileShape
                                 )
-                                .clickable {
+                                .clickable(role = Role.Button) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     previewTab = tab
                                 }
@@ -504,15 +508,15 @@ fun ScanEnhanceOptionsPanel(
             )
         }
 
-        // Optional offline OCR text layer when exporting PDF
-        if (targetFormat == FileFormat.PDF) {
+        // Optional offline OCR text layer when exporting PDF (Full flavor only)
+        if (AppDistribution.hasOfflineOcr && targetFormat == FileFormat.PDF) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(tileShape)
                     .background(omniColors.secondaryCardBackground)
                     .border(0.75.dp, omniColors.hairlineDivider, tileShape)
-                    .clickable {
+                    .clickable(role = Role.Switch) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onToggleSearchableOcr(!enableSearchableOcr)
                     }
@@ -557,6 +561,7 @@ fun ScanEnhanceOptionsPanel(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .clip(tileShape)
                                 .background(
                                     if (selected) MaterialTheme.colorScheme.primary
@@ -567,7 +572,7 @@ fun ScanEnhanceOptionsPanel(
                                     color = if (selected) Color.Transparent else omniColors.hairlineDivider,
                                     shape = tileShape
                                 )
-                                .clickable {
+                                .clickable(role = Role.RadioButton) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelectOcrScript(sc)
                                 }
@@ -579,7 +584,8 @@ fun ScanEnhanceOptionsPanel(
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -990,7 +996,7 @@ fun A4LayoutOptionsPanel(
                 .clip(tileShape)
                 .background(omniColors.secondaryCardBackground)
                 .border(0.75.dp, borderColor, tileShape)
-                .clickable {
+                .clickable(role = Role.Switch) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onToggleCutLines(!showCutLines)
                 }
@@ -1022,6 +1028,7 @@ fun A4LayoutOptionsPanel(
         }
 
         // Optional anti-misuse diagonal watermark
+        val focusManager = LocalFocusManager.current
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = rb.a4WatermarkLabel,
@@ -1031,6 +1038,8 @@ fun A4LayoutOptionsPanel(
             OutlinedTextField(
                 value = watermarkText,
                 onValueChange = { if (it.length <= 48) onChangeWatermarkText(it) },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 placeholder = {
                     Text(
                         text = rb.a4WatermarkHint,
@@ -1125,9 +1134,10 @@ fun PdfSignOptionsPanel(
             Row(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 48.dp)
                     .clip(tileShape)
                     .background(MaterialTheme.colorScheme.primary)
-                    .clickable {
+                    .clickable(role = Role.Button) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         showPadDialog = true
                     }
@@ -1154,10 +1164,11 @@ fun PdfSignOptionsPanel(
             Row(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 48.dp)
                     .clip(tileShape)
                     .background(omniColors.secondaryCardBackground)
                     .border(0.75.dp, omniColors.hairlineDivider, tileShape)
-                    .clickable {
+                    .clickable(role = Role.Button) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onPickSignaturePhoto()
                     }
@@ -1168,7 +1179,7 @@ fun PdfSignOptionsPanel(
                 Icon(
                     imageVector = OmniUiIcons.PhotoCamera,
                     contentDescription = null,
-                    tint = if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+                    tint = omniColors.accentInk,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
@@ -1572,43 +1583,54 @@ private fun SavedSignatureTile(
     }
 
     Box(
-        modifier = Modifier
-            .size(width = 108.dp, height = 58.dp)
-            .clip(tileShape)
-            .background(Color(0xFFFAFAFC))
-            .border(
-                width = if (isSelected) 1.8.dp else 0.85.dp,
-                color = if (isSelected) MaterialTheme.colorScheme.primary else omniColors.hairlineDivider,
-                shape = tileShape
-            )
-            .clickable(onClick = onSelect)
+        modifier = Modifier.size(width = 122.dp, height = 66.dp)
     ) {
-        if (bmp != null) {
-            Image(
-                bitmap = bmp!!,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .size(width = 108.dp, height = 58.dp)
+                .clip(tileShape)
+                .background(Color(0xFFFAFAFC))
+                .border(
+                    width = if (isSelected) 1.8.dp else 0.85.dp,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else omniColors.hairlineDivider,
+                    shape = tileShape
+                )
+                .clickable(role = Role.Button, onClick = onSelect)
+        ) {
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp!!,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
         }
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(3.dp)
-                .size(18.dp)
-                .clip(CircleShape)
-                .background(Color(0xB3111827))
-                .clickable(onClick = onDelete),
-            contentAlignment = Alignment.Center
+                .size(48.dp)
+                .clickable(role = Role.Button, onClick = onDelete),
+            contentAlignment = Alignment.TopEnd
         ) {
-            Icon(
-                imageVector = OmniBrandIcons.ActionClose,
-                contentDescription = deleteDesc,
-                tint = Color.White,
-                modifier = Modifier.size(12.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .padding(top = 2.dp, end = 6.dp)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xB3111827)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = OmniBrandIcons.ActionClose,
+                    contentDescription = deleteDesc,
+                    tint = Color.White,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
         }
     }
 }
@@ -1741,6 +1763,7 @@ private fun SignaturePadDialog(
                         Row(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .clip(tileShape)
                                 .background(
                                     if (selected) MaterialTheme.colorScheme.primary
@@ -1751,7 +1774,7 @@ private fun SignaturePadDialog(
                                     color = if (selected) Color.Transparent else omniColors.hairlineDivider,
                                     shape = tileShape
                                 )
-                                .clickable {
+                                .clickable(role = Role.RadioButton) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     selectedInkArgb = argb
                                 }
@@ -1772,7 +1795,8 @@ private fun SignaturePadDialog(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }

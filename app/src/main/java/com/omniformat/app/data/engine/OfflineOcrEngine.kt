@@ -13,20 +13,13 @@ import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
-import com.google.android.gms.tasks.Task
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.Text
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.TextRecognizer
-import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
-import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
-import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.OcrScript
 import com.omniformat.app.domain.model.QualityPreset
 import com.tom_roush.fontbox.ttf.TrueTypeCollection
 import com.tom_roush.fontbox.ttf.TrueTypeFont
-import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.contentstream.operator.Operator
 import com.tom_roush.pdfbox.cos.COSInteger
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
@@ -50,22 +43,18 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * 100% offline, zero-GMS Chinese (Simplified/Traditional) + Latin/English OCR engine powered by
- * ML Kit bundled `text-recognition-chinese`.
+ * 100% offline, zero-GMS Chinese (Simplified/Traditional), Japanese, Korean, and Latin/English
+ * OCR engine delegating platform recognition to flavor-specific [OcrPlatformBackend].
  *
  * Features:
  * - Single/multi-image and scanned/mixed PDF streaming recognition (1 page in RAM at a time)
@@ -78,41 +67,22 @@ import kotlin.math.roundToInt
 @Singleton
 class OfflineOcrEngine @Inject constructor(
     @param:ApplicationContext private val context: Context,
-    private val imageConverter: ImageConverter
+    private val imageConverter: ImageConverter,
+    private val ocrPlatformBackend: OcrPlatformBackend
 ) {
-    private val recognizerLock = Any()
-    private val cachedRecognizers = mutableMapOf<OcrScript, TextRecognizer>()
-    private val pdfBoxReady = AtomicBoolean(false)
-
-    private fun getRecognizer(script: OcrScript = OcrScript.CHINESE): TextRecognizer {
-        return synchronized(recognizerLock) {
-            cachedRecognizers.getOrPut(script) {
-                when (script) {
-                    OcrScript.CHINESE -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-                    OcrScript.JAPANESE -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
-                    OcrScript.KOREAN -> TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
-                }
-            }
-        }
-    }
+    constructor(context: Context, imageConverter: ImageConverter) :
+        this(context, imageConverter, OcrPlatformBackend())
 
     /**
-     * Releases ML Kit's native TFLite recognizer heap (~35-45 MB) once an OCR batch completes
+     * Releases the platform OCR backend's native recognizer heap once an OCR batch completes
      * so subsequent heavy video/image tasks do not compete for native memory.
      */
     fun releaseRecognizer() {
-        val toClose = synchronized(recognizerLock) {
-            val copy = cachedRecognizers.values.toList()
-            cachedRecognizers.clear()
-            copy
-        }
-        toClose.forEach { rec -> runCatching { rec.close() } }
+        ocrPlatformBackend.release()
     }
 
     private fun ensurePdfBoxReady() {
-        if (pdfBoxReady.compareAndSet(false, true)) {
-            PDFBoxResourceLoader.init(context.applicationContext)
-        }
+        PdfBoxInitializer.ensureReady(context)
     }
 
     /**
@@ -133,6 +103,9 @@ class OfflineOcrEngine @Inject constructor(
         script: OcrScript = OcrScript.CHINESE
     ): OcrLayoutBuilder.OcrPageResult = withContext(Dispatchers.Default) {
         currentCoroutineContext().ensureActive()
+        if (!ocrPlatformBackend.isAvailable) {
+            throw ConversionException(ConversionError.FeatureUnavailableInFoss("OCR"))
+        }
         val origW = bitmap.width.coerceAtLeast(1)
         val origH = bitmap.height.coerceAtLeast(1)
         val longest = max(origW, origH)
@@ -162,8 +135,8 @@ class OfflineOcrEngine @Inject constructor(
                 // Pass 1: upright (0°) recognition
                 val stripHalfWidthKatakana = script != OcrScript.JAPANESE
                 var bestDeg = 0
-                var bestLines = extractLinesFromVisionText(
-                    visionText = runMlKitRecognition(opaqueWork, 0, script),
+                var bestLines = extractLinesFromRaw(
+                    rawLines = runPlatformRecognition(opaqueWork, 0, script),
                     scaleToWork = scaleToWork,
                     origW = origW,
                     origH = origH,
@@ -180,8 +153,8 @@ class OfflineOcrEngine @Inject constructor(
                     for (deg in intArrayOf(90, 270, 180)) {
                         currentCoroutineContext().ensureActive()
                         val (rotW, rotH) = if (deg == 90 || deg == 270) origH to origW else origW to origH
-                        val candidateLines = extractLinesFromVisionText(
-                            visionText = runMlKitRecognition(opaqueWork, deg, script),
+                        val candidateLines = extractLinesFromRaw(
+                            rawLines = runPlatformRecognition(opaqueWork, deg, script),
                             scaleToWork = scaleToWork,
                             origW = rotW,
                             origH = rotH,
@@ -210,8 +183,8 @@ class OfflineOcrEngine @Inject constructor(
                     val enhanced = buildContrastEnhancedGrayscale(opaqueWork, invert = isDarkBg)
                     try {
                         currentCoroutineContext().ensureActive()
-                        bestLines = extractLinesFromVisionText(
-                            visionText = runMlKitRecognition(enhanced, bestDeg, script),
+                        bestLines = extractLinesFromRaw(
+                            rawLines = runPlatformRecognition(enhanced, bestDeg, script),
                             scaleToWork = scaleToWork,
                             origW = if (bestDeg == 90 || bestDeg == 270) origH else origW,
                             origH = if (bestDeg == 90 || bestDeg == 270) origW else origH,
@@ -234,8 +207,8 @@ class OfflineOcrEngine @Inject constructor(
                             val deskewed = rotateBitmapOnWhite(uprightForDeskew, -skewAngle)
                             try {
                                 currentCoroutineContext().ensureActive()
-                                val deskewLines = extractLinesFromVisionText(
-                                    visionText = runMlKitRecognition(deskewed, 0, script),
+                                val deskewLines = extractLinesFromRaw(
+                                    rawLines = runPlatformRecognition(deskewed, 0, script),
                                     scaleToWork = 1f,
                                     origW = deskewed.width,
                                     origH = deskewed.height,
@@ -278,13 +251,15 @@ class OfflineOcrEngine @Inject constructor(
         }
     }
 
-    private suspend fun runMlKitRecognition(bitmap: Bitmap, rotationDegrees: Int, script: OcrScript): Text {
-        val inputImage = InputImage.fromBitmap(bitmap, rotationDegrees)
-        return getRecognizer(script).process(inputImage).awaitCancellable()
-    }
+    private suspend fun runPlatformRecognition(
+        bitmap: Bitmap,
+        rotationDegrees: Int,
+        script: OcrScript
+    ): List<OcrLayoutBuilder.OcrLine> =
+        ocrPlatformBackend.recognizeRaw(bitmap, script, rotationDegrees)
 
-    private fun extractLinesFromVisionText(
-        visionText: Text,
+    private fun extractLinesFromRaw(
+        rawLines: List<OcrLayoutBuilder.OcrLine>,
         scaleToWork: Float,
         origW: Int,
         origH: Int,
@@ -295,36 +270,32 @@ class OfflineOcrEngine @Inject constructor(
         val maxY = origH.toFloat()
         val result = mutableListOf<OcrLayoutBuilder.OcrLine>()
 
-        for (block in visionText.textBlocks) {
-            for (line in block.lines) {
-                val cleaned = OcrLayoutBuilder.sanitizeOcrLineText(line.text, stripHalfWidthKatakana)
-                if (cleaned.isEmpty()) continue
-                val box = line.boundingBox ?: continue
-                val left = (box.left * invScale).coerceIn(0f, maxX)
-                val top = (box.top * invScale).coerceIn(0f, maxY)
-                val right = (box.right * invScale).coerceIn(left + 1f, maxX + 1f)
-                val bottom = (box.bottom * invScale).coerceIn(top + 1f, maxY + 1f)
-                val words = line.elements.mapNotNull { el ->
-                    val elText = OcrLayoutBuilder.sanitizeOcrLineText(el.text, stripHalfWidthKatakana)
-                    val elBox = el.boundingBox
-                    if (elText.isEmpty() || elBox == null) null else OcrLayoutBuilder.OcrWord(
-                        text = elText,
-                        left = (elBox.left * invScale).coerceIn(0f, maxX),
-                        top = (elBox.top * invScale).coerceIn(0f, maxY),
-                        right = (elBox.right * invScale).coerceIn(1f, maxX + 1f),
-                        bottom = (elBox.bottom * invScale).coerceIn(1f, maxY + 1f)
-                    )
-                }
-                result += OcrLayoutBuilder.OcrLine(
-                    text = cleaned,
-                    left = left,
-                    top = top,
-                    right = right,
-                    bottom = bottom,
-                    angle = line.angle,
-                    elements = words
+        for (line in rawLines) {
+            val cleaned = OcrLayoutBuilder.sanitizeOcrLineText(line.text, stripHalfWidthKatakana)
+            if (cleaned.isEmpty()) continue
+            val left = (line.left * invScale).coerceIn(0f, maxX)
+            val top = (line.top * invScale).coerceIn(0f, maxY)
+            val right = (line.right * invScale).coerceIn(left + 1f, maxX + 1f)
+            val bottom = (line.bottom * invScale).coerceIn(top + 1f, maxY + 1f)
+            val words = line.elements.mapNotNull { el ->
+                val elText = OcrLayoutBuilder.sanitizeOcrLineText(el.text, stripHalfWidthKatakana)
+                if (elText.isEmpty()) null else OcrLayoutBuilder.OcrWord(
+                    text = elText,
+                    left = (el.left * invScale).coerceIn(0f, maxX),
+                    top = (el.top * invScale).coerceIn(0f, maxY),
+                    right = (el.right * invScale).coerceIn(1f, maxX + 1f),
+                    bottom = (el.bottom * invScale).coerceIn(1f, maxY + 1f)
                 )
             }
+            result += OcrLayoutBuilder.OcrLine(
+                text = cleaned,
+                left = left,
+                top = top,
+                right = right,
+                bottom = bottom,
+                angle = line.angle,
+                elements = words
+            )
         }
         return result
     }
@@ -347,10 +318,15 @@ class OfflineOcrEngine @Inject constructor(
         onPageProgress: ((currentPage: Int, totalPages: Int) -> Unit)? = null,
         onProgress: (Float) -> Unit
     ): List<Pair<String, List<OcrLayoutBuilder.OcrPageResult>>> = withContext(Dispatchers.IO) {
-        require(sources.isNotEmpty()) { "请至少选择一个图片或 PDF 文件进行离线 OCR" }
+        if (!ocrPlatformBackend.isAvailable) {
+            throw ConversionException(ConversionError.FeatureUnavailableInFoss("OCR"))
+        }
+        if (sources.isEmpty()) {
+            throw ConversionException(ConversionError.NotEnoughInputs)
+        }
         val totalPages = countTotalInputPages(sources).coerceAtLeast(1)
-        require(totalPages <= MAX_OCR_PAGES) {
-            "单次离线 OCR 最多支持 $MAX_OCR_PAGES 页（当前共 $totalPages 页），请先用「PDF 拆分提取」分段处理"
+        if (totalPages > MAX_OCR_PAGES) {
+            throw ConversionException(ConversionError.FileSizeLimitExceeded("$MAX_OCR_PAGES pages"))
         }
         val grouped = mutableListOf<Pair<String, List<OcrLayoutBuilder.OcrPageResult>>>()
         var processedPages = 0
@@ -420,7 +396,7 @@ class OfflineOcrEngine @Inject constructor(
                 else -> OcrLayoutBuilder.buildPlainText(grouped.flatMap { it.second })
             }
             if (content.isBlank()) {
-                throw IllegalStateException("未在图片或文档中识别到可读文字（请确认画面清晰并选择对应识别语言）")
+                throw ConversionException(ConversionError.EmptyOcrResult)
             }
             outputFile.writeText(content, Charsets.UTF_8)
             onProgress(0.95f)
@@ -444,7 +420,7 @@ class OfflineOcrEngine @Inject constructor(
             currentCoroutineContext().ensureActive()
             val blocks = buildMultiSourceDocxBlocks(grouped)
             if (blocks.isEmpty()) {
-                throw IllegalStateException("未在图片或文档中识别到可读文字（请确认画面清晰并选择对应识别语言）")
+                throw ConversionException(ConversionError.EmptyOcrResult)
             }
             blocks
         } finally {
@@ -467,13 +443,18 @@ class OfflineOcrEngine @Inject constructor(
         onPageProgress: ((Int, Int) -> Unit)? = null,
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
-        require(sources.isNotEmpty()) { "请至少选择一个图片或 PDF 文件生成双层可搜索 PDF" }
+        if (!ocrPlatformBackend.isAvailable) {
+            throw ConversionException(ConversionError.FeatureUnavailableInFoss("OCR"))
+        }
+        if (sources.isEmpty()) {
+            throw ConversionException(ConversionError.NotEnoughInputs)
+        }
         ensurePdfBoxReady()
         onProgress(0.05f)
 
         val totalPages = countTotalInputPages(sources).coerceAtLeast(1)
-        require(totalPages <= MAX_OCR_PAGES) {
-            "单次离线 OCR 最多支持 $MAX_OCR_PAGES 页（当前共 $totalPages 页），请先用「PDF 拆分提取」分段处理"
+        if (totalPages > MAX_OCR_PAGES) {
+            throw ConversionException(ConversionError.FileSizeLimitExceeded("$MAX_OCR_PAGES pages"))
         }
 
         val visualMaxSide = when (quality) {
@@ -511,7 +492,12 @@ class OfflineOcrEngine @Inject constructor(
                     true
                 } catch (cancel: CancellationException) {
                     throw cancel
-                } catch (_: Throwable) {
+                } catch (err: Error) {
+                    throw err
+                } catch (ce: ConversionException) {
+                    if (ce.error == ConversionError.PasswordRequired) throw ce
+                    false
+                } catch (_: Exception) {
                     false
                 }
                 if (pdfBoxSucceeded && outputFile.exists() && outputFile.length() > 200L) {
@@ -805,7 +791,37 @@ class OfflineOcrEngine @Inject constructor(
                         if (xObj is PDImageXObject && !xObj.isStencil) {
                             val origLen = runCatching { xObj.stream.length.toLong() }.getOrDefault(Long.MAX_VALUE)
                             if (origLen < 48 * 1024L) continue
-                            val bmp = runCatching { xObj.image }.getOrNull() ?: continue
+                            val bmp = try {
+                                val imgW = xObj.width
+                                val imgH = xObj.height
+                                if (imgW <= 0 || imgH <= 0) {
+                                    null
+                                } else {
+                                    val maxSide = 2560
+                                    val maxPixels = 16_000_000L
+                                    val subsampling = SafeBitmapDecoder.computeBoundedSampleSize(
+                                        srcWidth = imgW,
+                                        srcHeight = imgH,
+                                        maxSidePx = maxSide,
+                                        maxPixels = maxPixels
+                                    )
+                                    val estW = (imgW.toLong() + subsampling - 1L) / subsampling
+                                    val estH = (imgH.toLong() + subsampling - 1L) / subsampling
+                                    if (estW <= 0L || estH <= 0L || estW > maxSide || estH > maxSide ||
+                                        estW * estH > maxPixels
+                                    ) {
+                                        null
+                                    } else {
+                                        xObj.getImage(null, subsampling)
+                                    }
+                                }
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (err: Error) {
+                                throw err
+                            } catch (_: Exception) {
+                                null
+                            } ?: continue
                             val opaque = if (bmp.hasAlpha()) flattenAlphaToWhite(bmp) else bmp
                             try {
                                 val jpegImg = JPEGFactory.createFromImage(doc, opaque, jpegQuality)
@@ -845,7 +861,9 @@ class OfflineOcrEngine @Inject constructor(
             }
         } catch (cancel: CancellationException) {
             throw cancel
-        } catch (_: Throwable) {
+        } catch (err: Error) {
+            throw err
+        } catch (_: Exception) {
             // Keep the already-valid searchable PDF untouched if stream optimization fails
         } finally {
             if (optimizedTmp.exists()) optimizedTmp.delete()
@@ -902,7 +920,7 @@ class OfflineOcrEngine @Inject constructor(
             val renderer = try {
                 PdfRenderer(pfd)
             } catch (sec: SecurityException) {
-                throw IllegalStateException("该 PDF 已加密，暂不支持直接识别", sec)
+                throw ConversionException(ConversionError.PasswordRequired, sec)
             }
             renderer.use(block)
         }
@@ -1316,17 +1334,5 @@ class OfflineOcrEngine @Inject constructor(
                 targetW to targetH
             }
         }
-    }
-}
-
-private suspend fun <T> Task<T>.awaitCancellable(): T = suspendCancellableCoroutine { cont ->
-    addOnSuccessListener { result ->
-        if (cont.isActive) cont.resume(result)
-    }
-    addOnFailureListener { err ->
-        if (cont.isActive) cont.resumeWithException(err)
-    }
-    addOnCanceledListener {
-        if (cont.isActive) cont.cancel()
     }
 }

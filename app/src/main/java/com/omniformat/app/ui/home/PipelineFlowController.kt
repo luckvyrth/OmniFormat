@@ -5,6 +5,9 @@ import com.omniformat.app.data.history.PipelineRepository
 import com.omniformat.app.data.history.TaskRepository
 import com.omniformat.app.data.io.UriCacheRepository
 import com.omniformat.app.data.preferences.UserPreferencesRepository
+import com.omniformat.app.domain.model.AppDistribution
+import com.omniformat.app.domain.model.AppLanguage
+import com.omniformat.app.domain.model.ConversionError
 import com.omniformat.app.domain.model.ConversionPipeline
 import com.omniformat.app.domain.model.ConversionTask
 import com.omniformat.app.domain.model.FileFormat
@@ -15,6 +18,7 @@ import com.omniformat.app.domain.model.PipelineStepKind
 import com.omniformat.app.domain.model.PipelineValidator
 import com.omniformat.app.domain.model.QualityPreset
 import com.omniformat.app.domain.model.TaskStatus
+import com.omniformat.app.ui.theme.ConversionErrorFormatter
 import com.omniformat.app.ui.theme.OmniStrings
 import com.omniformat.app.work.ConversionWorkScheduler
 import kotlinx.coroutines.CoroutineScope
@@ -29,7 +33,8 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Domain controller owning multi-step pipeline runner/builder lifecycle, custom pipeline
- * persistence, staged input validation, quick-share handoff, and task enqueueing.
+ * persistence, staged input validation, quick-share handoff, secondary route synchronization,
+ * and task enqueueing.
  */
 internal class PipelineFlowController(
     private val uiState: MutableStateFlow<HomeUiState>,
@@ -42,129 +47,277 @@ internal class PipelineFlowController(
     private val pipelineSessionId: AtomicLong,
     private val cancelHomeImport: () -> Unit,
     private val deleteUnreferencedStaged: (List<String>) -> Unit,
-    private val showBannerMessage: (String) -> Unit,
-    private val newBanner: (String?) -> BannerEvent?,
+    private val showBannerMessage: (String, BannerSeverity) -> Unit,
+    private val newBanner: (String?, BannerSeverity, BannerAction?) -> BannerEvent?,
     private val strings: () -> OmniStrings,
+    private val currentLanguage: () -> AppLanguage,
     private val onSavedStateChanged: () -> Unit
 ) {
 
+    fun handle(action: PipelineAction) {
+        when (action) {
+            is PipelineAction.OpenRunner -> openPipelineRunner(action.pipeline)
+            PipelineAction.DismissRunner -> dismissPipelineRunner()
+            is PipelineAction.OpenBuilder -> openPipelineBuilder(action.initialPipeline, action.fork)
+            PipelineAction.DismissBuilder -> dismissPipelineBuilder()
+            is PipelineAction.SaveCustom -> saveCustomPipeline(action.pipeline)
+            is PipelineAction.DeleteCustom -> deleteCustomPipeline(action.pipelineId)
+            is PipelineAction.RemoveStagedFile -> removePipelineStagedFile(action.index)
+            is PipelineAction.RunActive -> runActivePipeline(action.watermarkOverride, action.pdfPassword, action.zipPassword)
+        }
+    }
+
+    private fun notifyOcrUnavailable() {
+        uiState.update {
+            it.copy(
+                bannerEvent = newBanner(
+                    ConversionErrorFormatter.format(ConversionError.FeatureUnavailableInFoss("OCR"), currentLanguage()),
+                    BannerSeverity.INFO,
+                    null
+                )
+            )
+        }
+    }
+
+    fun onPipelinesUpdated(list: List<ConversionPipeline>, isLoaded: Boolean = true) {
+        var droppedPaths: List<String> = emptyList()
+        uiState.update { state ->
+            droppedPaths = emptyList()
+            val filteredRoutes = state.secondaryRoutes.filterNot { route ->
+                if (route is OmniRoute.PipelineRunner) {
+                    val matched = list.firstOrNull { it.id == route.pipelineId }
+                    shouldRemovePipelineRunnerRoute(matched, isLoaded)
+                } else {
+                    false
+                }
+            }
+            val topRunnerRoute = filteredRoutes.lastOrNull { it is OmniRoute.PipelineRunner } as? OmniRoute.PipelineRunner
+            val hydratedActive = topRunnerRoute?.let { runner ->
+                list.firstOrNull { it.id == runner.pipelineId }
+            }
+            val keepPendingCustomStaged = !isLoaded && topRunnerRoute != null && hydratedActive == null
+            droppedPaths = if (hydratedActive == null && !keepPendingCustomStaged && state.pipeline.pipelineStagedFiles.isNotEmpty()) {
+                state.pipeline.pipelineStagedFiles.mapNotNull { it.cachedPath }
+            } else {
+                emptyList()
+            }
+            state.copy(
+                secondaryRoutes = filteredRoutes,
+                pipeline = state.pipeline.copy(
+                    pipelines = list,
+                    pipelinesLoaded = isLoaded,
+                    activePipelineForRun = hydratedActive,
+                    pipelineStagedFiles = if (hydratedActive == null && !keepPendingCustomStaged) emptyList() else state.pipeline.pipelineStagedFiles
+                )
+            )
+        }
+        if (droppedPaths.isNotEmpty()) deleteUnreferencedStaged(droppedPaths)
+        onSavedStateChanged()
+    }
+
     fun openPipelineRunner(pipeline: ConversionPipeline) {
+        if (isBlockedOfflineOcr(pipeline)) {
+            notifyOcrUnavailable()
+            return
+        }
         pipelineSessionId.incrementAndGet()
         var oldPaths: List<String> = emptyList()
-        uiState.update {
-            oldPaths = it.pipelineStagedFiles.mapNotNull { f -> f.cachedPath }
-            it.copy(
-                activePipelineForRun = pipeline,
-                pipelineStagedFiles = emptyList()
+        uiState.update { state ->
+            oldPaths = state.pipeline.pipelineStagedFiles.mapNotNull { f -> f.cachedPath }
+            state.copy(
+                secondaryRoutes = OmniBackStack.push(
+                    state.secondaryRoutes.filterNot { it is OmniRoute.PipelineRunner },
+                    OmniRoute.PipelineRunner(pipeline.id)
+                ),
+                pipeline = state.pipeline.copy(
+                    activePipelineForRun = pipeline,
+                    pipelineStagedFiles = emptyList()
+                )
             )
         }
         deleteUnreferencedStaged(oldPaths)
+        onSavedStateChanged()
     }
 
     fun dismissPipelineRunner() {
         pipelineSessionId.incrementAndGet()
         var dropped: List<String> = emptyList()
-        uiState.update {
-            dropped = it.pipelineStagedFiles.mapNotNull { f -> f.cachedPath }
-            it.copy(
-                activePipelineForRun = null,
-                pipelineStagedFiles = emptyList()
+        uiState.update { state ->
+            dropped = state.pipeline.pipelineStagedFiles.mapNotNull { f -> f.cachedPath }
+            state.copy(
+                secondaryRoutes = state.secondaryRoutes.filterNot { it is OmniRoute.PipelineRunner },
+                pipeline = state.pipeline.copy(
+                    activePipelineForRun = null,
+                    pipelineStagedFiles = emptyList()
+                )
             )
         }
         deleteUnreferencedStaged(dropped)
+        onSavedStateChanged()
     }
 
     fun openPipelineBuilder(
         initialPipeline: ConversionPipeline? = null,
         fork: Boolean = false
     ) {
+        if (initialPipeline != null && isBlockedOfflineOcr(initialPipeline)) {
+            notifyOcrUnavailable()
+            return
+        }
         pipelineSessionId.incrementAndGet()
         var dropped: List<String> = emptyList()
-        uiState.update {
-            dropped = it.pipelineStagedFiles.mapNotNull { f -> f.cachedPath }
-            it.copy(
-                activePipelineForRun = null,
-                pipelineStagedFiles = emptyList(),
-                showPipelineBuilder = true,
-                editingPipeline = initialPipeline,
-                isForkingPipeline = fork
+        uiState.update { state ->
+            dropped = state.pipeline.pipelineStagedFiles.mapNotNull { f -> f.cachedPath }
+            state.copy(
+                secondaryRoutes = OmniBackStack.push(
+                    state.secondaryRoutes.filterNot {
+                        it is OmniRoute.PipelineRunner || it is OmniRoute.PipelineEditor
+                    },
+                    OmniRoute.PipelineEditor(
+                        editingPipelineId = initialPipeline?.id,
+                        isForking = fork
+                    )
+                ),
+                pipeline = state.pipeline.copy(
+                    activePipelineForRun = null,
+                    pipelineStagedFiles = emptyList(),
+                    showPipelineBuilder = true,
+                    editingPipeline = initialPipeline,
+                    isForkingPipeline = fork
+                )
             )
         }
         deleteUnreferencedStaged(dropped)
+        onSavedStateChanged()
     }
 
     fun dismissPipelineBuilder() {
-        uiState.update {
-            it.copy(
-                showPipelineBuilder = false,
-                editingPipeline = null,
-                isForkingPipeline = false
+        uiState.update { state ->
+            state.copy(
+                secondaryRoutes = state.secondaryRoutes.filterNot { it is OmniRoute.PipelineEditor },
+                pipeline = state.pipeline.copy(
+                    showPipelineBuilder = false,
+                    editingPipeline = null,
+                    isForkingPipeline = false
+                )
             )
         }
+        onSavedStateChanged()
     }
 
     fun saveCustomPipeline(pipeline: ConversionPipeline) {
+        if (isBlockedOfflineOcr(pipeline)) {
+            notifyOcrUnavailable()
+            return
+        }
         val validation = PipelineValidator.validate(pipeline)
         if (!validation.isValid) {
-            showBannerMessage(validation.errorReason ?: "流程配置无效")
+            showBannerMessage(
+                ConversionErrorFormatter.format(ConversionError.InvalidPipelineConfig, currentLanguage()),
+                BannerSeverity.ERROR
+            )
             return
         }
         scope.launch {
-            pipelineRepository.saveCustomPipeline(pipeline)
-            uiState.update {
-                it.copy(
-                    showPipelineBuilder = false,
-                    editingPipeline = null,
-                    isForkingPipeline = false,
-                    bannerEvent = newBanner(strings().v120.pipelineSavedBanner)
-                )
-            }
+            runCatching { pipelineRepository.saveCustomPipeline(pipeline) }
+                .onSuccess {
+                    uiState.update { state ->
+                        state.copy(
+                            secondaryRoutes = state.secondaryRoutes.filterNot { it is OmniRoute.PipelineEditor },
+                            pipeline = state.pipeline.copy(
+                                showPipelineBuilder = false,
+                                editingPipeline = null,
+                                isForkingPipeline = false
+                            ),
+                            bannerEvent = newBanner(strings().v120.pipelineSavedBanner, BannerSeverity.SUCCESS, null)
+                        )
+                    }
+                    onSavedStateChanged()
+                }
+                .onFailure { err ->
+                    if (err is kotlinx.coroutines.CancellationException) throw err
+                    if (err is Error) throw err
+                    showBannerMessage(
+                        ConversionErrorFormatter.format(ConversionError.InvalidPipelineConfig, currentLanguage()),
+                        BannerSeverity.ERROR
+                    )
+                }
         }
     }
 
     fun deleteCustomPipeline(pipelineId: String) {
-        if (uiState.value.activePipelineForRun?.id == pipelineId) {
+        if (uiState.value.pipeline.activePipelineForRun?.id == pipelineId) {
             pipelineSessionId.incrementAndGet()
         }
         scope.launch {
             pipelineRepository.deleteCustomPipeline(pipelineId)
             var dropped: List<String> = emptyList()
+            var closedActive = false
             uiState.update { state ->
-                val closingActive = state.activePipelineForRun?.id == pipelineId
+                dropped = emptyList()
+                closedActive = false
+                val p = state.pipeline
+                val closingActive = p.activePipelineForRun?.id == pipelineId
+                val closingEditor = p.editingPipeline?.id == pipelineId
                 if (closingActive) {
-                    pipelineSessionId.incrementAndGet()
-                    dropped = state.pipelineStagedFiles.mapNotNull { it.cachedPath }
-                } else {
-                    dropped = emptyList()
+                    closedActive = true
+                    dropped = p.pipelineStagedFiles.mapNotNull { it.cachedPath }
+                }
+                val nextRoutes = state.secondaryRoutes.filterNot { route ->
+                    (closingActive && route is OmniRoute.PipelineRunner && route.pipelineId == pipelineId) ||
+                        (closingEditor && route is OmniRoute.PipelineEditor)
                 }
                 state.copy(
-                    activePipelineForRun = if (closingActive) null else state.activePipelineForRun,
-                    pipelineStagedFiles = if (closingActive) emptyList() else state.pipelineStagedFiles,
-                    bannerEvent = newBanner(strings().v120.pipelineDeletedBanner)
+                    secondaryRoutes = nextRoutes,
+                    pipeline = p.copy(
+                        activePipelineForRun = if (closingActive) null else p.activePipelineForRun,
+                        pipelineStagedFiles = if (closingActive) emptyList() else p.pipelineStagedFiles,
+                        showPipelineBuilder = if (closingEditor) false else p.showPipelineBuilder,
+                        editingPipeline = if (closingEditor) null else p.editingPipeline,
+                        isForkingPipeline = if (closingEditor) false else p.isForkingPipeline
+                    ),
+                    bannerEvent = newBanner(strings().v120.pipelineDeletedBanner, BannerSeverity.INFO, null)
                 )
             }
+            if (closedActive) pipelineSessionId.incrementAndGet()
             if (dropped.isNotEmpty()) deleteUnreferencedStaged(dropped)
+            onSavedStateChanged()
         }
     }
 
     fun removePipelineStagedFile(index: Int) {
-        val current = uiState.value.pipelineStagedFiles
+        val current = uiState.value.pipeline.pipelineStagedFiles
         if (index !in current.indices) return
         val removedPath = current[index].cachedPath
         uiState.update { state ->
-            val updated = state.pipelineStagedFiles.toMutableList().also {
+            val updated = state.pipeline.pipelineStagedFiles.toMutableList().also {
                 if (index in it.indices) it.removeAt(index)
             }
-            state.copy(pipelineStagedFiles = updated)
+            state.copy(pipeline = state.pipeline.copy(pipelineStagedFiles = updated))
         }
         if (removedPath != null) deleteUnreferencedStaged(listOf(removedPath))
     }
 
     fun stagePipelineUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        val pipeline = uiState.value.activePipelineForRun ?: return
+        val immediatePipeline = uiState.value.pipeline.activePipelineForRun
+        val pendingRouteId = if (immediatePipeline == null) {
+            (uiState.value.secondaryRoutes.lastOrNull { it is OmniRoute.PipelineRunner } as? OmniRoute.PipelineRunner)?.pipelineId
+        } else {
+            null
+        }
+        if (immediatePipeline == null && pendingRouteId == null) return
         val sessionId = pipelineSessionId.get()
         scope.launch {
+            val pipeline = immediatePipeline ?: run {
+                pipelineRepository.awaitLoaded()
+                if (pipelineSessionId.get() != sessionId) return@launch
+                pipelineRepository.pipelines.value.firstOrNull { it.id == pendingRouteId }
+            } ?: return@launch
+            if (isBlockedOfflineOcr(pipeline)) {
+                notifyOcrUnavailable()
+                return@launch
+            }
             val result = uriCacheRepository.stageUris(uris)
             val accepted = result.imported.filter { pipeline.acceptsInitialFormat(it.format) }
             val rejected = result.imported - accepted.toSet()
@@ -175,24 +328,32 @@ internal class PipelineFlowController(
             deleteUnreferencedStaged(rejected.mapNotNull { it.cachedPath })
             if (accepted.isEmpty()) {
                 val names = (result.unsupportedNames + rejected.map { it.displayName }).joinToString(", ")
-                showBannerMessage(strings().bannerUnsupported(names))
+                showBannerMessage(strings().bannerUnsupported(names), BannerSeverity.ERROR)
                 return@launch
             }
             if (rejected.isNotEmpty()) {
                 val skippedNames = rejected.joinToString(", ") { it.displayName }
-                showBannerMessage(strings().bannerUnsupported(skippedNames))
+                showBannerMessage(strings().bannerUnsupported(skippedNames), BannerSeverity.INFO)
             }
             var oldPaths: List<String> = emptyList()
             var committed = false
             uiState.update { state ->
-                if (pipelineSessionId.get() != sessionId || state.activePipelineForRun?.id != pipeline.id) {
-                    committed = false
-                    oldPaths = emptyList()
+                committed = false
+                oldPaths = emptyList()
+                val routeMatches = state.pipeline.activePipelineForRun?.id == pipeline.id ||
+                    (state.pipeline.activePipelineForRun == null &&
+                        state.secondaryRoutes.any { it is OmniRoute.PipelineRunner && it.pipelineId == pipeline.id })
+                if (pipelineSessionId.get() != sessionId || !routeMatches) {
                     state
                 } else {
                     committed = true
-                    oldPaths = state.pipelineStagedFiles.mapNotNull { it.cachedPath }
-                    state.copy(pipelineStagedFiles = accepted)
+                    oldPaths = state.pipeline.pipelineStagedFiles.mapNotNull { it.cachedPath }
+                    state.copy(
+                        pipeline = state.pipeline.copy(
+                            activePipelineForRun = state.pipeline.activePipelineForRun ?: pipeline,
+                            pipelineStagedFiles = accepted
+                        )
+                    )
                 }
             }
             if (!committed) {
@@ -205,18 +366,23 @@ internal class PipelineFlowController(
 
     fun runActivePipeline(watermarkOverride: String, pdfPassword: String, zipPassword: String) {
         val state = uiState.value
-        val pipeline = state.activePipelineForRun ?: return
-        val files = state.pipelineStagedFiles
+        val pipeline = state.pipeline.activePipelineForRun ?: return
+        if (isBlockedOfflineOcr(pipeline)) {
+            notifyOcrUnavailable()
+            return
+        }
+        val files = state.pipeline.pipelineStagedFiles
         if (files.isEmpty()) return
         for (file in files) {
             val check = PipelineValidator.validate(pipeline, file.format)
             if (!check.isValid) {
-                showBannerMessage("${file.displayName}：${check.errorReason ?: "输入格式不兼容此流程"}")
+                val reason = ConversionErrorFormatter.format(ConversionError.InvalidPipelineConfig, currentLanguage())
+                showBannerMessage("${file.displayName}: $reason", BannerSeverity.ERROR)
                 return
             }
         }
         if (pipeline.requiresPdfProtectPassword && pdfPassword.isBlank()) {
-            showBannerMessage(strings().v120.pipelineRunnerPdfPassRequiredCta)
+            showBannerMessage(strings().v120.pipelineRunnerPdfPassRequiredCta, BannerSeverity.ERROR)
             return
         }
         val firstFmt = files.first().format
@@ -274,12 +440,15 @@ internal class PipelineFlowController(
             pipelineSpecJson = ConversionPipeline.toJson(effectivePipeline).toString()
         )
         pipelineSessionId.incrementAndGet()
-        uiState.update {
-            it.copy(
-                activePipelineForRun = null,
-                pipelineStagedFiles = emptyList(),
+        uiState.update { current ->
+            current.copy(
                 selectedTab = OmniTab.HOME,
-                bannerEvent = newBanner(s.v120.pipelineEnqueuedBanner)
+                secondaryRoutes = current.secondaryRoutes.filterNot { it is OmniRoute.PipelineRunner },
+                pipeline = current.pipeline.copy(
+                    activePipelineForRun = null,
+                    pipelineStagedFiles = emptyList()
+                ),
+                bannerEvent = newBanner(s.v120.pipelineEnqueuedBanner, BannerSeverity.INFO, null)
             )
         }
         onSavedStateChanged()
@@ -295,58 +464,70 @@ internal class PipelineFlowController(
      * [pipelineSessionId] so late async staging cannot overwrite or reopen sheets.
      */
     fun applyQuickSharePipeline(pipeline: ConversionPipeline) {
+        if (isBlockedOfflineOcr(pipeline)) {
+            notifyOcrUnavailable()
+            return
+        }
         cancelHomeImport()
         pipelineSessionId.incrementAndGet()
 
         var pathsToClean: List<String> = emptyList()
         uiState.update { state ->
-            if (!state.showQuickShareSheet && state.pendingImportFiles.isEmpty()) {
+            pathsToClean = emptyList()
+            val qi = state.quickImport
+            if (!qi.showQuickShareSheet && qi.pendingImportFiles.isEmpty()) {
                 pathsToClean = emptyList()
                 return@update state
             }
-            val incoming = state.pendingImportFiles
+            val incoming = qi.pendingImportFiles
             val accepted = incoming.filter { pipeline.acceptsInitialFormat(it.format) }
             val rejected = incoming - accepted.toSet()
+            val resetQuickImport = qi.copy(
+                isImporting = false,
+                showQuickShareSheet = false,
+                showConfigSheet = false,
+                pendingImportFiles = emptyList(),
+                extractArchiveSelected = false,
+                customOutputName = "",
+                homeArchivePassword = "",
+                homeImageEditOptions = ImageEditOptions(),
+                homeEnableScannedPdfOcr = false,
+                homeOcrScript = OcrScript.CHINESE
+            )
             if (incoming.isNotEmpty() && accepted.isEmpty()) {
                 pathsToClean = rejected.mapNotNull { it.cachedPath }
                 val names = rejected.joinToString(", ") { it.displayName }
                 state.copy(
-                    isImporting = false,
-                    showQuickShareSheet = false,
-                    showConfigSheet = false,
-                    pendingImportFiles = emptyList(),
-                    extractArchiveSelected = false,
-                    customOutputName = "",
-                    homeArchivePassword = "",
-                    homeImageEditOptions = ImageEditOptions(),
-                    homeEnableScannedPdfOcr = false,
-                    homeOcrScript = OcrScript.CHINESE,
-                    bannerEvent = newBanner(strings().bannerUnsupported(names))
+                    quickImport = resetQuickImport,
+                    bannerEvent = newBanner(strings().bannerUnsupported(names), BannerSeverity.ERROR, null)
                 )
             } else {
-                val oldPipelinePaths = state.pipelineStagedFiles.mapNotNull { it.cachedPath }
+                val oldPipelinePaths = state.pipeline.pipelineStagedFiles.mapNotNull { it.cachedPath }
                 pathsToClean = oldPipelinePaths + rejected.mapNotNull { it.cachedPath }
                 val skippedBanner = if (rejected.isNotEmpty()) {
-                    newBanner(strings().bannerUnsupported(rejected.joinToString(", ") { it.displayName }))
+                    newBanner(
+                        strings().bannerUnsupported(rejected.joinToString(", ") { it.displayName }),
+                        BannerSeverity.INFO,
+                        null
+                    )
                 } else {
                     state.bannerEvent
                 }
                 state.copy(
-                    isImporting = false,
-                    showQuickShareSheet = false,
-                    showConfigSheet = false,
-                    pendingImportFiles = emptyList(),
-                    extractArchiveSelected = false,
-                    customOutputName = "",
-                    homeArchivePassword = "",
-                    homeImageEditOptions = ImageEditOptions(),
-                    homeEnableScannedPdfOcr = false,
-                    homeOcrScript = OcrScript.CHINESE,
-                    activePipelineForRun = pipeline,
-                    pipelineStagedFiles = accepted,
-                    showPipelineBuilder = false,
-                    editingPipeline = null,
-                    isForkingPipeline = false,
+                    secondaryRoutes = OmniBackStack.push(
+                        state.secondaryRoutes.filterNot {
+                            it is OmniRoute.PipelineRunner || it is OmniRoute.PipelineEditor
+                        },
+                        OmniRoute.PipelineRunner(pipeline.id)
+                    ),
+                    quickImport = resetQuickImport,
+                    pipeline = state.pipeline.copy(
+                        activePipelineForRun = pipeline,
+                        pipelineStagedFiles = accepted,
+                        showPipelineBuilder = false,
+                        editingPipeline = null,
+                        isForkingPipeline = false
+                    ),
                     bannerEvent = skippedBanner
                 )
             }
@@ -354,5 +535,20 @@ internal class PipelineFlowController(
         if (pathsToClean.isNotEmpty()) {
             deleteUnreferencedStaged(pathsToClean)
         }
+        onSavedStateChanged()
+    }
+
+    companion object {
+        internal fun isBlockedOfflineOcr(
+            pipeline: ConversionPipeline,
+            hasOfflineOcr: Boolean = AppDistribution.hasOfflineOcr
+        ): Boolean = !hasOfflineOcr && pipeline.steps.any { it.kind == PipelineStepKind.OFFLINE_OCR }
+
+        internal fun shouldRemovePipelineRunnerRoute(
+            matched: ConversionPipeline?,
+            isLoaded: Boolean,
+            hasOfflineOcr: Boolean = AppDistribution.hasOfflineOcr
+        ): Boolean = (isLoaded && matched == null) ||
+            (matched != null && isBlockedOfflineOcr(matched, hasOfflineOcr))
     }
 }

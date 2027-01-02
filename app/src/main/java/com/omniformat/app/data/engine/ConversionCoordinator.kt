@@ -4,6 +4,7 @@ import android.content.Context
 import com.omniformat.app.data.io.FormatSniffer
 import com.omniformat.app.data.io.MediaStoreOutputWriter
 import com.omniformat.app.data.io.OutputFileResult
+import com.omniformat.app.domain.model.BarcodeTaskAction
 import com.omniformat.app.domain.model.ConversionError
 import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.ConversionTask
@@ -44,8 +45,10 @@ class ConversionCoordinator @Inject constructor(
     private val fontConverter: FontConverter,
     private val documentSuiteEngine: DocumentSuiteEngine,
     private val privacySecurityEngine: PrivacySecurityEngine,
+    private val barcodeCodecEngine: BarcodeCodecEngine,
     private val pipelineExecutor: PipelineExecutor,
-    private val outputWriter: MediaStoreOutputWriter
+    private val outputWriter: MediaStoreOutputWriter,
+    private val folderBatchConvertEngine: FolderBatchConvertEngine = FolderBatchConvertEngine()
 ) {
     /**
      * Serialises heavy conversions across all batches so two large videos or images are never
@@ -56,22 +59,33 @@ class ConversionCoordinator @Inject constructor(
     private val exportTempDir: File
         get() = File(context.cacheDir, "export_temp").apply { mkdirs() }
 
+    private data class ExecutionOutcome(
+        val exportFile: File,
+        val extensionOverride: String? = null,
+        val mimeTypeOverride: String? = null,
+        val finalBaseName: String
+    )
+
+    private sealed interface ArchiveOrFolderResult {
+        data class TempOutput(val outcome: ExecutionOutcome) : ArchiveOrFolderResult
+        data class AlreadySaved(val result: OutputFileResult) : ArchiveOrFolderResult
+    }
+
     suspend fun execute(
         task: ConversionTask,
         onStatusDetail: ((String?) -> Unit)? = null,
         onProgress: (Float) -> Unit
     ): OutputFileResult = withContext(Dispatchers.IO) {
         val sources = task.sourcePaths.map(::File)
-        if (sources.isEmpty() || sources.any { !it.exists() || !it.isFile || !it.canRead() }) {
+        val allowEmptySources = task.barcodeAction == BarcodeTaskAction.GENERATE
+        if (!allowEmptySources && (sources.isEmpty() || sources.any { !it.exists() || !it.isFile || !it.canRead() })) {
             throw ConversionException(ConversionError.SourceMissing)
         }
 
         val target = task.targetFormat
         val tempOut = File(exportTempDir, "${UUID.randomUUID()}.${target.extension}")
         var exportFile: File = tempOut
-        var extensionOverride: String? = null
-        var mimeTypeOverride: String? = null
-        var finalBaseName = task.outputBaseName.ifBlank { task.sourceName.substringBeforeLast('.') }
+        val initialBaseName = task.outputBaseName.ifBlank { task.sourceName.substringBeforeLast('.') }
         val progress = throttle(onProgress)
         val intermediateFiles = mutableListOf<File>()
 
@@ -79,6 +93,7 @@ class ConversionCoordinator @Inject constructor(
             val isStandardSingle = task.pipelineSpecJson.isBlank() &&
                 task.pdfAction == PdfTaskAction.NONE &&
                 task.videoAction == VideoTaskAction.NONE &&
+                task.barcodeAction == BarcodeTaskAction.NONE &&
                 !task.isOcrTask &&
                 !task.isMetadataScrub &&
                 !task.isMergedPdf &&
@@ -88,6 +103,7 @@ class ConversionCoordinator @Inject constructor(
                 !task.isLivePhotoExtract &&
                 !task.isExtractArchive &&
                 !task.isArchivePack &&
+                !task.isFolderBatchConvert &&
                 task.sourceFormat != FileFormat.LIVP &&
                 sources.size == 1 &&
                 target.category != MediaCategory.ARCHIVE
@@ -97,568 +113,113 @@ class ConversionCoordinator @Inject constructor(
                 emptyList()
             }
 
-            if (task.pipelineSpecJson.isNotBlank()) {
-                val pipelineJson = try {
-                    org.json.JSONObject(task.pipelineSpecJson)
-                } catch (e: org.json.JSONException) {
-                    throw ConversionException(ConversionError.InvalidPipelineConfig, e)
-                }
-                val parsedPipeline = com.omniformat.app.domain.model.ConversionPipeline.fromJson(pipelineJson)
-                    ?: throw ConversionException(ConversionError.InvalidPipelineConfig)
-                val outcome = pipelineExecutor.execute(
-                    sources = sources.map { it to detectFormat(it) },
-                    pipeline = parsedPipeline,
-                    quality = task.quality,
-                    outputFile = tempOut,
-                    archivePassword = task.archivePassword,
-                    pdfPassword = task.pdfProtectPassword,
-                    defaultWatermarkText = task.pdfWatermarkText.ifBlank { "OmniFormat" },
+            val outcome = when {
+                task.pipelineSpecJson.isNotBlank() -> executePipelineTask(
+                    task = task,
+                    sources = sources,
+                    tempOut = tempOut,
+                    finalBaseName = initialBaseName,
                     onStatusDetail = onStatusDetail,
-                    onProgress = progress
+                    progress = progress
                 )
-                exportFile = outcome.outputFile
-                extensionOverride = outcome.extensionOverride
-                mimeTypeOverride = outcome.mimeTypeOverride
-            } else if (plannedRoute.size > 2) {
-                var currentFile = sources.first()
-                var imageEditsApplied = false
-                val hopCount = plannedRoute.size - 1
-                for (i in 0 until hopCount) {
-                    val hopFrom = plannedRoute[i]
-                    val hopTo = plannedRoute[i + 1]
-                    val isFinalHop = i == hopCount - 1
-                    val hopOut = if (isFinalHop) {
-                        tempOut
-                    } else {
-                        File(exportTempDir, "${UUID.randomUUID()}.${hopTo.extension}").also {
-                            intermediateFiles += it
-                        }
-                    }
-                    val hopBase = i.toFloat() / hopCount * 0.94f
-                    val hopSpan = 0.94f / hopCount
-                    val applyEditsThisHop = !imageEditsApplied
-                    val outcome = runSingleStandardHop(
-                        sourceFile = currentFile,
-                        sourceFormat = hopFrom,
-                        targetFormat = hopTo,
+                task.isFolderBatchConvert -> when (
+                    val res = executeArchiveOrFolderTask(
+                        engine = null,
                         task = task,
-                        outputFile = hopOut,
-                        baseTitle = finalBaseName,
-                        applyImageEdits = applyEditsThisHop,
-                        onProgress = { p -> progress(hopBase + hopSpan * p) }
+                        sources = sources,
+                        target = target,
+                        tempOut = tempOut,
+                        finalBaseName = initialBaseName,
+                        progress = progress
                     )
-                    if (outcome != null) {
-                        imageEditsApplied = true
+                ) {
+                    is ArchiveOrFolderResult.AlreadySaved -> {
+                        onProgress(1f)
+                        return@withContext res.result
                     }
-                    if (!isFinalHop && outcome?.extensionOverride != null) {
-                        throw ConversionException(
-                            ConversionError.UnsupportedConversion(
-                                sourceLabel = ".${outcome.extensionOverride}",
-                                targetLabel = target.label
-                            )
-                        )
-                    }
-                    if (isFinalHop && outcome != null) {
-                        exportFile = outcome.outputFile
-                        extensionOverride = outcome.extensionOverride
-                        mimeTypeOverride = outcome.mimeTypeOverride
-                        if (outcome.baseNameSuffix.isNotEmpty()) {
-                            finalBaseName += outcome.baseNameSuffix
-                        }
-                    }
-                    currentFile = outcome?.outputFile ?: hopOut
+                    is ArchiveOrFolderResult.TempOutput -> res.outcome
                 }
-            } else {
-                when (engineFor(task)) {
-                Engine.OCR -> {
-                    val ocrSources = sources.map { it to detectFormat(it) }
-                    val pageCallback: ((Int, Int) -> Unit)? = onStatusDetail?.let { cb ->
-                        { cur, tot -> cb("OCR $cur / $tot") }
-                    }
-                    when (target) {
-                        FileFormat.PDF -> offlineOcrEngine.runOcrToSearchablePdf(
-                            sources = ocrSources,
-                            quality = task.quality,
-                            outputFile = tempOut,
-                            script = task.ocrScript,
-                            onPageProgress = pageCallback,
-                            onProgress = progress
-                        )
-                        FileFormat.DOCX -> {
-                            val blocks = offlineOcrEngine.runOcrToDocxBlocks(
-                                sources = ocrSources,
-                                script = task.ocrScript,
-                                onPageProgress = pageCallback,
-                                onProgress = { p -> progress(p * 0.88f) }
-                            )
-                            officeDocumentEngine.writeDocxBlocks(blocks, tempOut)
-                            progress(0.95f)
-                        }
-                        FileFormat.TXT, FileFormat.MARKDOWN -> offlineOcrEngine.runOcrToTextOrMarkdown(
-                            sources = ocrSources,
-                            targetFormat = target,
-                            outputFile = tempOut,
-                            script = task.ocrScript,
-                            onPageProgress = pageCallback,
-                            onProgress = progress
-                        )
-                        else -> throw ConversionException(
-                            ConversionError.UnsupportedConversion(
-                                sourceLabel = "OCR",
-                                targetLabel = target.label
-                            )
-                        )
-                    }
-                }
-
-                Engine.MERGE_PDF -> imageConverter.mergeImagesToPdf(
-                    sources = sources.map { it to detectFormat(it) },
-                    quality = task.quality,
-                    outputFile = tempOut,
-                    splitLongImages = task.imageEditOptions.splitLongImageToA4Pages,
-                    onProgress = progress
+                plannedRoute.size > 2 -> executeStandardRouteTask(
+                    engine = null,
+                    plannedRoute = plannedRoute,
+                    task = task,
+                    sources = sources,
+                    target = target,
+                    tempOut = tempOut,
+                    finalBaseName = initialBaseName,
+                    intermediateFiles = intermediateFiles,
+                    progress = progress
                 )
-
-                Engine.STITCH_IMAGE -> imageConverter.stitchImages(
-                    sources = sources.map { it to detectFormat(it) },
-                    orientation = task.stitchOrientation,
-                    targetFormat = target,
-                    quality = task.quality,
-                    outputFile = tempOut,
-                    onProgress = progress
-                )
-
-                Engine.IMAGE_WATERMARK -> imageConverter.watermarkImage(
-                    sourceFile = sources.first(),
-                    sourceFormat = task.sourceFormat,
-                    targetFormat = target,
-                    text = task.pdfWatermarkText,
-                    opacity = task.pdfWatermarkOpacity,
-                    angleDegrees = task.pdfWatermarkAngle,
-                    fontSizeSp = task.pdfWatermarkFontSize,
-                    tiled = task.pdfWatermarkTiled,
-                    colorArgb = task.pdfWatermarkColorArgb,
-                    quality = task.quality,
-                    outputFile = tempOut,
-                    onProgress = progress
-                )
-
-                Engine.IMAGE_GRID -> {
-                    val outcome = imageConverter.splitImageToGridZip(
-                        sourceFile = sources.first(),
-                        sourceFormat = task.sourceFormat,
-                        targetFormat = target,
-                        gridMode = task.imageGridMode,
-                        quality = task.quality,
-                        outputFile = tempOut,
-                        onProgress = progress
+                else -> when (val engine = engineFor(task)) {
+                    Engine.PDF_TOOLBOX -> executePdfActionTask(
+                        task = task,
+                        sources = sources,
+                        target = target,
+                        tempOut = tempOut,
+                        finalBaseName = initialBaseName,
+                        onStatusDetail = onStatusDetail,
+                        progress = progress
                     )
-                    exportFile = outcome.outputFile
-                    extensionOverride = outcome.extensionOverride
-                    mimeTypeOverride = outcome.mimeTypeOverride
-                    if (outcome.baseNameSuffix.isNotEmpty()) {
-                        finalBaseName += outcome.baseNameSuffix
-                    }
-                }
-
-                Engine.PDF_TOOLBOX -> {
-                    val action = when {
-                        task.pdfAction != PdfTaskAction.NONE -> task.pdfAction
-                        sources.size > 1 -> PdfTaskAction.MERGE_PDFS
-                        else -> PdfTaskAction.COMPRESS_PDF
-                    }
-                    when (action) {
-                        PdfTaskAction.MERGE_PDFS -> pdfToolbox.mergePdfs(sources, tempOut, progress)
-                        PdfTaskAction.COMPRESS_PDF -> pdfToolbox.compressPdf(sources.first(), task.quality, tempOut, progress)
-                        PdfTaskAction.SPLIT_RANGE -> pdfToolbox.splitPdfByRanges(sources.first(), task.pdfSplitSpec, tempOut, progress)
-                        PdfTaskAction.SPLIT_CHUNKS -> {
-                            pdfToolbox.splitPdfByChunkSize(
-                                sourceFile = sources.first(),
-                                pagesPerChunk = task.pdfSplitChunkSize,
-                                baseName = finalBaseName,
-                                outputZipFile = tempOut,
-                                onProgress = progress
-                            )
-                            extensionOverride = "zip"
-                            mimeTypeOverride = "application/zip"
-                        }
-                        PdfTaskAction.LONG_IMAGE -> imageConverter.renderPdfToLongImage(
-                            pdfFile = sources.first(),
-                            targetFormat = target,
-                            quality = task.quality,
-                            outputFile = tempOut,
-                            onProgress = progress
-                        )
-                        PdfTaskAction.ORGANIZE_PAGES -> pdfToolbox.organizePdf(
-                            sourceFile = sources.first(),
-                            pagePlanSpec = task.pdfPagePlanSpec,
-                            outputFile = tempOut,
-                            onProgress = progress
-                        )
-                        PdfTaskAction.ENCRYPT_PDF -> pdfToolbox.encryptPdf(
-                            sourceFile = sources.first(),
-                            password = task.archivePassword,
-                            outputFile = tempOut,
-                            onProgress = progress
-                        )
-                        PdfTaskAction.UNLOCK_PDF -> pdfToolbox.unlockPdf(
-                            sourceFile = sources.first(),
-                            password = task.archivePassword,
-                            outputFile = tempOut,
-                            onProgress = progress
-                        )
-                        PdfTaskAction.WATERMARK_PDF -> pdfToolbox.watermarkPdf(
-                            sourceFile = sources.first(),
-                            text = task.pdfWatermarkText,
-                            opacity = task.pdfWatermarkOpacity,
-                            angleDegrees = task.pdfWatermarkAngle,
-                            fontSizeSp = task.pdfWatermarkFontSize,
-                            tiled = task.pdfWatermarkTiled,
-                            outputFile = tempOut,
-                            onProgress = progress
-                        )
-                        PdfTaskAction.SCAN_ENHANCE -> {
-                            val pairs = sources.map { it to detectFormat(it) }
-                            val extOverride = documentSuiteEngine.runScanEnhance(
-                                sources = pairs,
-                                targetFormat = target,
-                                mode = task.scanEnhanceMode,
-                                contrastBoost = task.scanContrastBoost,
-                                quality = task.quality,
-                                enableSearchableOcr = task.enableScannedPdfOcr,
-                                ocrScript = task.ocrScript,
-                                outputFile = tempOut,
-                                perspectiveQuad = com.omniformat.app.domain.model.PerspectiveQuad.decode(task.scanPerspectiveQuadSpec),
-                                onStatusDetail = onStatusDetail,
-                                onProgress = progress
-                            )
-                            if (extOverride != null) {
-                                extensionOverride = extOverride
-                                mimeTypeOverride = "application/zip"
-                            }
-                        }
-                        PdfTaskAction.A4_LAYOUT -> {
-                            val pairs = sources.map { it to detectFormat(it) }
-                            val extOverride = documentSuiteEngine.runA4Layout(
-                                sources = pairs,
-                                targetFormat = target,
-                                mode = task.a4LayoutMode,
-                                showCutLines = task.a4ShowCutLines,
-                                watermarkText = task.a4WatermarkText,
-                                quality = task.quality,
-                                outputFile = tempOut,
-                                marginPreset = task.a4MarginPreset,
-                                onStatusDetail = onStatusDetail,
-                                onProgress = progress
-                            )
-                            if (extOverride != null) {
-                                extensionOverride = extOverride
-                                mimeTypeOverride = "application/zip"
-                            }
-                        }
-                        PdfTaskAction.SIGN_PDF -> {
-                            if (task.pdfSignImagePath.isBlank() || !File(task.pdfSignImagePath).isFile) {
-                                throw ConversionException(ConversionError.SourceMissing)
-                            }
-                            pdfToolbox.signPdf(
-                                sourceFile = sources.first(),
-                                signatureImageFile = File(task.pdfSignImagePath),
-                                pageIndex = task.pdfSignPageIndex,
-                                scope = task.pdfSignPageScope,
-                                centerXRatio = task.pdfSignCenterXRatio,
-                                centerYRatio = task.pdfSignCenterYRatio,
-                                widthRatio = task.pdfSignWidthRatio,
-                                outputFile = tempOut,
-                                dateText = task.pdfSignDateFormat.formatDate(),
-                                onProgress = progress
-                            )
-                        }
-                        PdfTaskAction.PRIVACY_REDACT -> privacySecurityEngine.runPrivacyRedaction(
-                            sourceFile = sources.first(),
-                            sourceFormat = task.sourceFormat,
-                            targetFormat = target,
-                            boxes = com.omniformat.app.domain.model.RedactionBox.decodeList(task.redactionSpec),
-                            strokes = com.omniformat.app.domain.model.RedactionStroke.decodeList(task.redactionStrokesSpec),
-                            quality = task.quality,
-                            outputFile = tempOut,
-                            onProgress = progress
-                        )
-                        PdfTaskAction.ADD_PAGE_NUMBERS -> pdfToolbox.addPageNumbers(
-                            sourceFile = sources.first(),
-                            format = task.pdfPageNumberFormat,
-                            position = task.pdfPageNumberPosition,
-                            fontSizePt = task.pdfPageNumberFontSize,
-                            marginPt = task.pdfPageNumberMarginPt,
-                            skipFirstPage = task.pdfPageNumberSkipFirst,
-                            outputFile = tempOut,
-                            onProgress = progress
-                        )
-                        PdfTaskAction.NONE -> Unit
-                    }
-                }
-
-                Engine.PRIVACY_SECURITY -> privacySecurityEngine.scrubMetadata(
-                    sourceFile = sources.first(),
-                    sourceFormat = task.sourceFormat,
-                    targetFormat = target,
-                    quality = task.quality,
-                    outputFile = tempOut,
-                    onProgress = progress
-                )
-
-                Engine.VIDEO_TOOLBOX -> {
-                    when (task.videoAction) {
-                        VideoTaskAction.MUTE -> videoToolbox.muteVideo(
-                            sourceFile = sources.first(),
-                            targetFormat = target,
-                            quality = task.quality,
-                            outputFile = tempOut,
-                            onProgress = progress
-                        )
-                        VideoTaskAction.EXTRACT_FRAMES -> {
-                            videoToolbox.extractFramesToZip(
-                                sourceFile = sources.first(),
-                                quality = task.quality,
-                                outputZip = tempOut,
-                                onProgress = progress
-                            )
-                            extensionOverride = "zip"
-                            mimeTypeOverride = "application/zip"
-                        }
-                        VideoTaskAction.COMPRESS -> videoToolbox.compressVideo(
-                            sourceFile = sources.first(),
-                            targetFormat = target,
-                            quality = task.quality,
-                            targetMaxHeight = task.videoTargetHeight,
-                            outputFile = tempOut,
-                            targetSizeMb = task.videoTargetSizeMb,
-                            videoRotation = task.videoRotation,
-                            videoCropAspect = task.videoCropAspect,
-                            audioDenoise = task.audioDenoise,
-                            onProgress = progress
-                        )
-                        VideoTaskAction.MERGE_SUBTITLE -> {
-                            val videoSrc = sources.firstOrNull { detectFormat(it).category == MediaCategory.VIDEO }
-                                ?: sources.first()
-                            val subSrc = sources.firstOrNull { detectFormat(it).category == MediaCategory.SUBTITLE }
-                                ?: sources.getOrNull(1)
-                                ?: throw ConversionException(ConversionError.MissingSubtitleFile)
-                            videoToolbox.mergeSubtitleIntoVideo(
-                                videoFile = videoSrc,
-                                subtitleFile = subSrc,
-                                targetFormat = target,
-                                quality = task.quality,
-                                burnIn = task.videoSubtitleBurnIn,
-                                outputFile = tempOut,
-                                onProgress = progress
-                            )
-                        }
-                        VideoTaskAction.TRIM_MEDIA -> videoToolbox.trimMedia(
-                            sourceFile = sources.first(),
-                            sourceFormat = task.sourceFormat,
-                            targetFormat = target,
-                            startMs = task.mediaTrimStartMs,
-                            endMs = task.mediaTrimEndMs,
-                            accurateReencode = task.mediaTrimAccurate,
-                            quality = task.quality,
-                            outputFile = tempOut,
-                            mediaSpeed = task.mediaSpeed,
-                            mediaVolumePercent = task.mediaVolumePercent,
-                            audioFadeInSec = task.audioFadeInSec,
-                            audioFadeOutSec = task.audioFadeOutSec,
-                            audioNormalizeLoudness = task.audioNormalizeLoudness,
-                            audioDenoise = task.audioDenoise,
-                            videoRotation = task.videoRotation,
-                            videoCropAspect = task.videoCropAspect,
-                            onProgress = progress
-                        )
-                        VideoTaskAction.CONCAT_MEDIA -> videoToolbox.concatMedia(
+                    Engine.VIDEO_TOOLBOX -> executeVideoActionTask(
+                        task = task,
+                        sources = sources,
+                        target = target,
+                        tempOut = tempOut,
+                        finalBaseName = initialBaseName,
+                        progress = progress
+                    )
+                    Engine.PACK_ARCHIVE, Engine.EXTRACT_ARCHIVE, Engine.REPACK_ARCHIVE -> when (
+                        val res = executeArchiveOrFolderTask(
+                            engine = engine,
+                            task = task,
                             sources = sources,
-                            targetFormat = target,
-                            quality = task.quality,
-                            outputFile = tempOut,
-                            onProgress = progress
+                            target = target,
+                            tempOut = tempOut,
+                            finalBaseName = initialBaseName,
+                            progress = progress
                         )
-                        VideoTaskAction.NONE -> Unit
+                    ) {
+                        is ArchiveOrFolderResult.AlreadySaved -> {
+                            onProgress(1f)
+                            return@withContext res.result
+                        }
+                        is ArchiveOrFolderResult.TempOutput -> res.outcome
                     }
-                }
-
-                Engine.PACK_ARCHIVE -> {
-                    val namedSources = sources.mapIndexed { idx, file ->
-                        val entryName = task.archiveEntryNames.getOrNull(idx)
-                            ?.takeIf { it.isNotBlank() }
-                            ?: if (sources.size == 1) task.sourceName else file.name
-                        file to entryName.ifBlank { "file_${idx + 1}" }
-                    }
-                    archiveConverter.packFiles(
-                        sources = namedSources,
-                        targetFormat = target,
-                        quality = task.quality,
-                        outputFile = tempOut,
-                        password = task.archivePassword,
-                        onProgress = progress
+                    Engine.OCR, Engine.BARCODE, Engine.MERGE_PDF, Engine.STITCH_IMAGE, Engine.IMAGE_WATERMARK,
+                    Engine.IMAGE_GRID, Engine.PRIVACY_SECURITY, Engine.LIVE_PHOTO,
+                    Engine.SPECIALIZED_DOC -> executeSpecializedTask(
+                        engine = engine,
+                        task = task,
+                        sources = sources,
+                        target = target,
+                        tempOut = tempOut,
+                        finalBaseName = initialBaseName,
+                        onStatusDetail = onStatusDetail,
+                        progress = progress
+                    )
+                    Engine.MEDIA, Engine.IMAGE, Engine.OFFICE, Engine.DOCUMENT,
+                    Engine.FONT, Engine.SUBTITLE, Engine.DATA -> executeStandardRouteTask(
+                        engine = engine,
+                        plannedRoute = plannedRoute,
+                        task = task,
+                        sources = sources,
+                        target = target,
+                        tempOut = tempOut,
+                        finalBaseName = initialBaseName,
+                        intermediateFiles = intermediateFiles,
+                        progress = progress
                     )
                 }
-
-                Engine.EXTRACT_ARCHIVE -> {
-                    val extracted = archiveConverter.extractArchive(
-                        sourceFile = sources.first(),
-                        sourceFormat = task.sourceFormat,
-                        sourceDisplayName = task.sourceName,
-                        archiveBaseName = finalBaseName,
-                        outputWriter = outputWriter,
-                        password = task.archivePassword,
-                        selectedEntries = task.archiveSelectedEntries.toSet(),
-                        onProgress = progress
-                    )
-                    onProgress(1f)
-                    return@withContext extracted
-                }
-
-                Engine.REPACK_ARCHIVE -> archiveConverter.repackArchive(
-                    sourceFile = sources.first(),
-                    sourceFormat = task.sourceFormat,
-                    targetFormat = target,
-                    quality = task.quality,
-                    outputFile = tempOut,
-                    sourceDisplayName = task.sourceName,
-                    password = task.archivePassword,
-                    onProgress = progress
-                )
-
-                Engine.MEDIA -> mediaConverter.convert(
-                    source = sources.first(),
-                    sourceFormat = task.sourceFormat,
-                    targetFormat = target,
-                    quality = task.quality,
-                    output = tempOut,
-                    animatedFps = task.animatedFps,
-                    animatedMaxWidth = task.animatedMaxWidth,
-                    mediaSpeed = task.mediaSpeed,
-                    mediaVolumePercent = task.mediaVolumePercent,
-                    audioFadeInSec = task.audioFadeInSec,
-                    audioFadeOutSec = task.audioFadeOutSec,
-                    audioNormalizeLoudness = task.audioNormalizeLoudness,
-                    audioDenoise = task.audioDenoise,
-                    videoRotation = task.videoRotation,
-                    videoCropAspect = task.videoCropAspect,
-                    onProgress = progress
-                )
-
-                Engine.LIVE_PHOTO -> {
-                    imagePrivacyAndLivePhotoEngine.extractLivePhoto(
-                        sourceFile = sources.first(),
-                        sourceFormat = task.sourceFormat,
-                        targetFormat = target,
-                        outputFile = tempOut,
-                        onProgress = progress
-                    )
-                    if (target == FileFormat.ZIP) {
-                        extensionOverride = "zip"
-                        mimeTypeOverride = "application/zip"
-                    }
-                }
-
-                Engine.IMAGE -> {
-                    val outcome = imageConverter.convertSingleImage(
-                        sourceFile = sources.first(),
-                        sourceFormat = task.sourceFormat,
-                        targetFormat = target,
-                        quality = task.quality,
-                        outputFile = tempOut,
-                        editOptions = task.imageEditOptions,
-                        onProgress = progress
-                    )
-                    exportFile = outcome.outputFile
-                    extensionOverride = outcome.extensionOverride
-                    mimeTypeOverride = outcome.mimeTypeOverride
-                    if (outcome.baseNameSuffix.isNotEmpty()) {
-                        finalBaseName += outcome.baseNameSuffix
-                    }
-                }
-
-                Engine.OFFICE -> {
-                    officeDocumentEngine.convertOffice(
-                        sourceFile = sources.first(),
-                        sourceFormat = task.sourceFormat,
-                        targetFormat = target,
-                        quality = task.quality,
-                        outputFile = tempOut,
-                        baseTitle = finalBaseName,
-                        enableScannedPdfOcr = task.enableScannedPdfOcr,
-                        ocrScript = task.ocrScript,
-                        onProgress = progress
-                    )
-                    if (target == FileFormat.ZIP) {
-                        extensionOverride = "zip"
-                        mimeTypeOverride = "application/zip"
-                    }
-                }
-
-                Engine.SPECIALIZED_DOC -> {
-                    specializedDocumentEngine.convert(
-                        sourceFile = sources.first(),
-                        sourceFormat = task.sourceFormat,
-                        targetFormat = target,
-                        quality = task.quality,
-                        outputFile = tempOut,
-                        baseTitle = finalBaseName,
-                        onProgress = progress
-                    )
-                    if (target == FileFormat.ZIP) {
-                        extensionOverride = "zip"
-                        mimeTypeOverride = "application/zip"
-                    }
-                }
-
-                Engine.DOCUMENT -> documentConverter.convertDocument(
-                    sourceFile = sources.first(),
-                    sourceFormat = task.sourceFormat,
-                    targetFormat = target,
-                    quality = task.quality,
-                    outputFile = tempOut,
-                    baseTitle = finalBaseName,
-                    enableScannedPdfOcr = task.enableScannedPdfOcr,
-                    ocrScript = task.ocrScript,
-                    onProgress = progress
-                )
-
-                Engine.FONT -> fontConverter.convert(
-                    sourceFile = sources.first(),
-                    sourceFormat = task.sourceFormat,
-                    targetFormat = target,
-                    quality = task.quality,
-                    outputFile = tempOut,
-                    onProgress = progress
-                )
-
-                Engine.SUBTITLE -> subtitleConverter.convert(
-                    sourceFile = sources.first(),
-                    sourceFormat = task.sourceFormat,
-                    targetFormat = target,
-                    outputFile = tempOut,
-                    onProgress = progress
-                )
-
-                Engine.DATA -> dataConverter.convert(
-                    sourceFile = sources.first(),
-                    sourceFormat = task.sourceFormat,
-                    targetFormat = target,
-                    quality = task.quality,
-                    outputFile = tempOut,
-                    baseTitle = finalBaseName,
-                    onProgress = progress
-                )
-            }
             }
 
+            exportFile = outcome.exportFile
             onProgress(0.97f)
             val saved = outputWriter.saveToPublicDownloads(
                 sourceTempFile = exportFile,
-                baseName = finalBaseName,
+                baseName = outcome.finalBaseName,
                 targetFormat = target,
-                extensionOverride = extensionOverride,
-                mimeTypeOverride = mimeTypeOverride
+                extensionOverride = outcome.extensionOverride,
+                mimeTypeOverride = outcome.mimeTypeOverride
             )
             onProgress(1f)
             saved
@@ -669,6 +230,845 @@ class ConversionCoordinator @Inject constructor(
             }
             intermediateFiles.forEach { it.delete() }
         }
+    }
+
+    private suspend fun executePipelineTask(
+        task: ConversionTask,
+        sources: List<File>,
+        tempOut: File,
+        finalBaseName: String,
+        onStatusDetail: ((String?) -> Unit)?,
+        progress: (Float) -> Unit
+    ): ExecutionOutcome {
+        val pipelineJson = try {
+            org.json.JSONObject(task.pipelineSpecJson)
+        } catch (e: org.json.JSONException) {
+            throw ConversionException(ConversionError.InvalidPipelineConfig, e)
+        }
+        val parsedPipeline = com.omniformat.app.domain.model.ConversionPipeline.fromJson(pipelineJson)
+            ?: throw ConversionException(ConversionError.InvalidPipelineConfig)
+        val outcome = pipelineExecutor.execute(
+            sources = sources.map { it to detectFormat(it) },
+            pipeline = parsedPipeline,
+            quality = task.quality,
+            outputFile = tempOut,
+            archivePassword = task.archivePassword,
+            pdfPassword = task.pdfProtectPassword,
+            defaultWatermarkText = task.pdfWatermarkText.ifBlank { "OmniFormat" },
+            onStatusDetail = onStatusDetail,
+            onProgress = progress
+        )
+        return ExecutionOutcome(
+            exportFile = outcome.outputFile,
+            extensionOverride = outcome.extensionOverride,
+            mimeTypeOverride = outcome.mimeTypeOverride,
+            finalBaseName = finalBaseName
+        )
+    }
+
+    private suspend fun executePdfActionTask(
+        task: ConversionTask,
+        sources: List<File>,
+        target: FileFormat,
+        tempOut: File,
+        finalBaseName: String,
+        onStatusDetail: ((String?) -> Unit)?,
+        progress: (Float) -> Unit
+    ): ExecutionOutcome {
+        var extensionOverride: String? = null
+        var mimeTypeOverride: String? = null
+        val action = when {
+            task.pdfAction != PdfTaskAction.NONE -> task.pdfAction
+            sources.size > 1 -> PdfTaskAction.MERGE_PDFS
+            else -> PdfTaskAction.COMPRESS_PDF
+        }
+        when (action) {
+            PdfTaskAction.MERGE_PDFS -> pdfToolbox.mergePdfs(sources, tempOut, progress)
+            PdfTaskAction.COMPRESS_PDF -> pdfToolbox.compressPdf(sources.first(), task.quality, tempOut, progress)
+            PdfTaskAction.SPLIT_RANGE -> pdfToolbox.splitPdfByRanges(sources.first(), task.pdfSplitSpec, tempOut, progress)
+            PdfTaskAction.SPLIT_CHUNKS -> {
+                pdfToolbox.splitPdfByChunkSize(
+                    sourceFile = sources.first(),
+                    pagesPerChunk = task.pdfSplitChunkSize,
+                    baseName = finalBaseName,
+                    outputZipFile = tempOut,
+                    onProgress = progress
+                )
+                extensionOverride = "zip"
+                mimeTypeOverride = "application/zip"
+            }
+            PdfTaskAction.LONG_IMAGE -> imageConverter.renderPdfToLongImage(
+                pdfFile = sources.first(),
+                targetFormat = target,
+                quality = task.quality,
+                outputFile = tempOut,
+                onProgress = progress
+            )
+            PdfTaskAction.ORGANIZE_PAGES -> pdfToolbox.organizePdf(
+                sourceFile = sources.first(),
+                pagePlanSpec = task.pdfPagePlanSpec,
+                outputFile = tempOut,
+                onProgress = progress,
+                extraSourceFiles = sources.drop(1),
+                outlineSpec = task.pdfOutlineSpec
+            )
+            PdfTaskAction.ENCRYPT_PDF -> pdfToolbox.encryptPdf(
+                sourceFile = sources.first(),
+                password = task.pdfProtectPassword.ifBlank { task.archivePassword },
+                outputFile = tempOut,
+                onProgress = progress
+            )
+            PdfTaskAction.UNLOCK_PDF -> pdfToolbox.unlockPdf(
+                sourceFile = sources.first(),
+                password = task.pdfProtectPassword.ifBlank { task.archivePassword },
+                outputFile = tempOut,
+                onProgress = progress
+            )
+            PdfTaskAction.WATERMARK_PDF -> pdfToolbox.watermarkPdf(
+                sourceFile = sources.first(),
+                text = task.pdfWatermarkText,
+                opacity = task.pdfWatermarkOpacity,
+                angleDegrees = task.pdfWatermarkAngle,
+                fontSizeSp = task.pdfWatermarkFontSize,
+                tiled = task.pdfWatermarkTiled,
+                outputFile = tempOut,
+                colorArgb = (0xFF000000L or (task.pdfWatermarkColorArgb and 0xFFFFFFL)).toInt(),
+                onProgress = progress
+            )
+            PdfTaskAction.SCAN_ENHANCE -> {
+                val pairs = sources.map { it to detectFormat(it) }
+                val extOverride = documentSuiteEngine.runScanEnhance(
+                    sources = pairs,
+                    targetFormat = target,
+                    mode = task.scanEnhanceMode,
+                    contrastBoost = task.scanContrastBoost,
+                    quality = task.quality,
+                    enableSearchableOcr = task.enableScannedPdfOcr,
+                    ocrScript = task.ocrScript,
+                    outputFile = tempOut,
+                    perspectiveQuad = com.omniformat.app.domain.model.PerspectiveQuad.decode(task.scanPerspectiveQuadSpec),
+                    onStatusDetail = onStatusDetail,
+                    onProgress = progress
+                )
+                if (extOverride != null) {
+                    extensionOverride = extOverride
+                    mimeTypeOverride = "application/zip"
+                }
+            }
+            PdfTaskAction.A4_LAYOUT -> {
+                val pairs = sources.map { it to detectFormat(it) }
+                val extOverride = documentSuiteEngine.runA4Layout(
+                    sources = pairs,
+                    targetFormat = target,
+                    mode = task.a4LayoutMode,
+                    showCutLines = task.a4ShowCutLines,
+                    watermarkText = task.a4WatermarkText,
+                    quality = task.quality,
+                    outputFile = tempOut,
+                    marginPreset = task.a4MarginPreset,
+                    onStatusDetail = onStatusDetail,
+                    onProgress = progress
+                )
+                if (extOverride != null) {
+                    extensionOverride = extOverride
+                    mimeTypeOverride = "application/zip"
+                }
+            }
+            PdfTaskAction.SIGN_PDF -> {
+                if (task.pdfSignImagePath.isBlank() || !File(task.pdfSignImagePath).isFile) {
+                    throw ConversionException(ConversionError.SourceMissing)
+                }
+                pdfToolbox.signPdf(
+                    sourceFile = sources.first(),
+                    signatureImageFile = File(task.pdfSignImagePath),
+                    pageIndex = task.pdfSignPageIndex,
+                    scope = task.pdfSignPageScope,
+                    centerXRatio = task.pdfSignCenterXRatio,
+                    centerYRatio = task.pdfSignCenterYRatio,
+                    widthRatio = task.pdfSignWidthRatio,
+                    outputFile = tempOut,
+                    dateText = task.pdfSignDateFormat.formatDate(),
+                    onProgress = progress
+                )
+            }
+            PdfTaskAction.PRIVACY_REDACT -> privacySecurityEngine.runPrivacyRedaction(
+                sourceFile = sources.first(),
+                sourceFormat = task.sourceFormat,
+                targetFormat = target,
+                boxes = com.omniformat.app.domain.model.RedactionBox.decodeList(task.redactionSpec),
+                strokes = com.omniformat.app.domain.model.RedactionStroke.decodeList(task.redactionStrokesSpec),
+                quality = task.quality,
+                outputFile = tempOut,
+                onProgress = progress
+            )
+            PdfTaskAction.ADD_PAGE_NUMBERS -> pdfToolbox.addPageNumbers(
+                sourceFile = sources.first(),
+                format = task.pdfPageNumberFormat,
+                position = task.pdfPageNumberPosition,
+                fontSizePt = task.pdfPageNumberFontSize,
+                marginPt = task.pdfPageNumberMarginPt,
+                skipFirstPage = task.pdfPageNumberSkipFirst,
+                outputFile = tempOut,
+                onProgress = progress
+            )
+            PdfTaskAction.NONE -> Unit
+        }
+        return ExecutionOutcome(
+            exportFile = tempOut,
+            extensionOverride = extensionOverride,
+            mimeTypeOverride = mimeTypeOverride,
+            finalBaseName = finalBaseName
+        )
+    }
+
+    private suspend fun executeVideoActionTask(
+        task: ConversionTask,
+        sources: List<File>,
+        target: FileFormat,
+        tempOut: File,
+        finalBaseName: String,
+        progress: (Float) -> Unit
+    ): ExecutionOutcome {
+        var extensionOverride: String? = null
+        var mimeTypeOverride: String? = null
+        when (task.videoAction) {
+            VideoTaskAction.MUTE -> videoToolbox.muteVideo(
+                sourceFile = sources.first(),
+                targetFormat = target,
+                quality = task.quality,
+                outputFile = tempOut,
+                onProgress = progress
+            )
+            VideoTaskAction.EXTRACT_FRAMES -> {
+                videoToolbox.extractFramesToZip(
+                    sourceFile = sources.first(),
+                    quality = task.quality,
+                    outputZip = tempOut,
+                    onProgress = progress,
+                    intervalSec = task.videoFrameIntervalSec,
+                    outputPng = task.videoFrameOutputPng
+                )
+                extensionOverride = "zip"
+                mimeTypeOverride = "application/zip"
+            }
+            VideoTaskAction.EXTRACT_SINGLE_FRAME -> {
+                videoToolbox.extractSingleFrame(
+                    sourceFile = sources.first(),
+                    timestampMs = task.videoFrameTimestampMs,
+                    outputPng = task.videoFrameOutputPng,
+                    quality = task.quality,
+                    outputFile = tempOut,
+                    onProgress = progress
+                )
+            }
+            VideoTaskAction.SPLIT_SEGMENTS -> {
+                videoToolbox.splitMediaSegmentsToZip(
+                    sourceFile = sources.first(),
+                    targetFormat = target,
+                    segmentsSpec = task.mediaSplitSegmentsSpec,
+                    accurate = task.mediaTrimAccurate,
+                    quality = task.quality,
+                    outputZip = tempOut,
+                    onProgress = progress
+                )
+                extensionOverride = "zip"
+                mimeTypeOverride = "application/zip"
+            }
+            VideoTaskAction.COMPRESS -> videoToolbox.compressVideo(
+                sourceFile = sources.first(),
+                targetFormat = target,
+                quality = task.quality,
+                targetMaxHeight = task.videoTargetHeight,
+                outputFile = tempOut,
+                targetSizeMb = task.videoTargetSizeMb,
+                videoRotation = task.videoRotation,
+                videoCropAspect = task.videoCropAspect,
+                audioDenoise = task.audioDenoise,
+                onProgress = progress
+            )
+            VideoTaskAction.MERGE_SUBTITLE -> {
+                val videoSrc = sources.firstOrNull { detectFormat(it).category == MediaCategory.VIDEO }
+                    ?: sources.first()
+                val subSrc = sources.firstOrNull { detectFormat(it).category == MediaCategory.SUBTITLE }
+                    ?: sources.getOrNull(1)
+                    ?: throw ConversionException(ConversionError.MissingSubtitleFile)
+                videoToolbox.mergeSubtitleIntoVideo(
+                    videoFile = videoSrc,
+                    subtitleFile = subSrc,
+                    targetFormat = target,
+                    quality = task.quality,
+                    burnIn = task.videoSubtitleBurnIn,
+                    outputFile = tempOut,
+                    onProgress = progress
+                )
+            }
+            VideoTaskAction.TRIM_MEDIA -> videoToolbox.trimMedia(
+                sourceFile = sources.first(),
+                sourceFormat = task.sourceFormat,
+                targetFormat = target,
+                startMs = task.mediaTrimStartMs,
+                endMs = task.mediaTrimEndMs,
+                accurateReencode = task.mediaTrimAccurate,
+                quality = task.quality,
+                outputFile = tempOut,
+                mediaSpeed = task.mediaSpeed,
+                mediaVolumePercent = task.mediaVolumePercent,
+                audioFadeInSec = task.audioFadeInSec,
+                audioFadeOutSec = task.audioFadeOutSec,
+                audioNormalizeLoudness = task.audioNormalizeLoudness,
+                audioDenoise = task.audioDenoise,
+                videoRotation = task.videoRotation,
+                videoCropAspect = task.videoCropAspect,
+                onProgress = progress
+            )
+            VideoTaskAction.CONCAT_MEDIA -> videoToolbox.concatMedia(
+                sources = sources,
+                targetFormat = target,
+                quality = task.quality,
+                outputFile = tempOut,
+                onProgress = progress
+            )
+            VideoTaskAction.NONE -> Unit
+        }
+        return ExecutionOutcome(
+            exportFile = tempOut,
+            extensionOverride = extensionOverride,
+            mimeTypeOverride = mimeTypeOverride,
+            finalBaseName = finalBaseName
+        )
+    }
+
+    private suspend fun executeSpecializedTask(
+        engine: Engine,
+        task: ConversionTask,
+        sources: List<File>,
+        target: FileFormat,
+        tempOut: File,
+        finalBaseName: String,
+        onStatusDetail: ((String?) -> Unit)?,
+        progress: (Float) -> Unit
+    ): ExecutionOutcome {
+        var exportFile: File = tempOut
+        var extensionOverride: String? = null
+        var mimeTypeOverride: String? = null
+        var resolvedBaseName = finalBaseName
+        when (engine) {
+            Engine.BARCODE -> {
+                when (task.barcodeAction) {
+                    BarcodeTaskAction.GENERATE -> barcodeCodecEngine.generateToFile(
+                        payload = task.barcodePayload,
+                        format = task.barcodeFormat,
+                        qrEcc = task.barcodeQrEcc,
+                        sizePx = task.barcodeSizePx,
+                        fgArgb = task.barcodeFgArgb,
+                        bgArgb = task.barcodeBgArgb,
+                        targetFormat = target,
+                        outputFile = tempOut,
+                        onProgress = progress
+                    )
+                    BarcodeTaskAction.DECODE -> {
+                        val decoded = barcodeCodecEngine.decodeFromFile(
+                            sourceFile = sources.first(),
+                            onProgress = progress
+                        )
+                        tempOut.writeText(decoded.text, Charsets.UTF_8)
+                    }
+                    BarcodeTaskAction.NONE -> Unit
+                }
+            }
+            Engine.OCR -> {
+                val ocrSources = sources.map { it to detectFormat(it) }
+                val pageCallback: ((Int, Int) -> Unit)? = onStatusDetail?.let { cb ->
+                    { cur, tot -> cb("OCR $cur / $tot") }
+                }
+                when (target) {
+                    FileFormat.PDF -> offlineOcrEngine.runOcrToSearchablePdf(
+                        sources = ocrSources,
+                        quality = task.quality,
+                        outputFile = tempOut,
+                        script = task.ocrScript,
+                        onPageProgress = pageCallback,
+                        onProgress = progress
+                    )
+                    FileFormat.DOCX -> {
+                        val blocks = offlineOcrEngine.runOcrToDocxBlocks(
+                            sources = ocrSources,
+                            script = task.ocrScript,
+                            onPageProgress = pageCallback,
+                            onProgress = { p -> progress(p * 0.88f) }
+                        )
+                        officeDocumentEngine.writeDocxBlocks(blocks, tempOut)
+                        progress(0.95f)
+                    }
+                    FileFormat.TXT, FileFormat.MARKDOWN -> offlineOcrEngine.runOcrToTextOrMarkdown(
+                        sources = ocrSources,
+                        targetFormat = target,
+                        outputFile = tempOut,
+                        script = task.ocrScript,
+                        onPageProgress = pageCallback,
+                        onProgress = progress
+                    )
+                    else -> throw ConversionException(
+                        ConversionError.UnsupportedConversion(
+                            sourceLabel = "OCR",
+                            targetLabel = target.label
+                        )
+                    )
+                }
+            }
+            Engine.MERGE_PDF -> imageConverter.mergeImagesToPdf(
+                sources = sources.map { it to detectFormat(it) },
+                quality = task.quality,
+                outputFile = tempOut,
+                splitLongImages = task.imageEditOptions.splitLongImageToA4Pages,
+                onProgress = progress
+            )
+            Engine.STITCH_IMAGE -> imageConverter.stitchImages(
+                sources = sources.map { it to detectFormat(it) },
+                orientation = task.stitchOrientation,
+                targetFormat = target,
+                quality = task.quality,
+                outputFile = tempOut,
+                onProgress = progress
+            )
+            Engine.IMAGE_WATERMARK -> imageConverter.watermarkImage(
+                sourceFile = sources.first(),
+                sourceFormat = task.sourceFormat,
+                targetFormat = target,
+                text = task.pdfWatermarkText,
+                opacity = task.pdfWatermarkOpacity,
+                angleDegrees = task.pdfWatermarkAngle,
+                fontSizeSp = task.pdfWatermarkFontSize,
+                tiled = task.pdfWatermarkTiled,
+                colorArgb = task.pdfWatermarkColorArgb,
+                quality = task.quality,
+                outputFile = tempOut,
+                onProgress = progress
+            )
+            Engine.IMAGE_GRID -> {
+                val outcome = imageConverter.splitImageToGridZip(
+                    sourceFile = sources.first(),
+                    sourceFormat = task.sourceFormat,
+                    targetFormat = target,
+                    gridMode = task.imageGridMode,
+                    quality = task.quality,
+                    outputFile = tempOut,
+                    onProgress = progress
+                )
+                exportFile = outcome.outputFile
+                extensionOverride = outcome.extensionOverride
+                mimeTypeOverride = outcome.mimeTypeOverride
+                if (outcome.baseNameSuffix.isNotEmpty()) {
+                    resolvedBaseName += outcome.baseNameSuffix
+                }
+            }
+            Engine.PRIVACY_SECURITY -> privacySecurityEngine.scrubMetadata(
+                sourceFile = sources.first(),
+                sourceFormat = task.sourceFormat,
+                targetFormat = target,
+                quality = task.quality,
+                outputFile = tempOut,
+                onProgress = progress
+            )
+            Engine.LIVE_PHOTO -> {
+                imagePrivacyAndLivePhotoEngine.extractLivePhoto(
+                    sourceFile = sources.first(),
+                    sourceFormat = task.sourceFormat,
+                    targetFormat = target,
+                    outputFile = tempOut,
+                    onProgress = progress
+                )
+                if (target == FileFormat.ZIP) {
+                    extensionOverride = "zip"
+                    mimeTypeOverride = "application/zip"
+                }
+            }
+            Engine.SPECIALIZED_DOC -> {
+                specializedDocumentEngine.convert(
+                    sourceFile = sources.first(),
+                    sourceFormat = task.sourceFormat,
+                    targetFormat = target,
+                    quality = task.quality,
+                    outputFile = tempOut,
+                    baseTitle = resolvedBaseName,
+                    onProgress = progress
+                )
+                if (target == FileFormat.ZIP) {
+                    extensionOverride = "zip"
+                    mimeTypeOverride = "application/zip"
+                }
+            }
+            else -> throw ConversionException(
+                ConversionError.UnsupportedConversion(
+                    sourceLabel = task.sourceFormat.label,
+                    targetLabel = target.label
+                )
+            )
+        }
+        return ExecutionOutcome(
+            exportFile = exportFile,
+            extensionOverride = extensionOverride,
+            mimeTypeOverride = mimeTypeOverride,
+            finalBaseName = resolvedBaseName
+        )
+    }
+
+    private suspend fun executeArchiveOrFolderTask(
+        engine: Engine?,
+        task: ConversionTask,
+        sources: List<File>,
+        target: FileFormat,
+        tempOut: File,
+        finalBaseName: String,
+        progress: (Float) -> Unit
+    ): ArchiveOrFolderResult {
+        if (task.isFolderBatchConvert) {
+            val folderInputs = sources.mapIndexed { idx, file ->
+                val relPath = task.archiveEntryNames.getOrNull(idx)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: file.name
+                FolderBatchInput(
+                    sourceFile = file,
+                    sourceFormat = detectFormat(file),
+                    relativePath = relPath
+                )
+            }
+            val zipOut = File(exportTempDir, "${UUID.randomUUID()}.zip")
+            val folderWorkDir = File(exportTempDir, "folder_work_${UUID.randomUUID().toString().take(8)}")
+            try {
+                folderBatchConvertEngine.convertFolderToZip(
+                    entries = folderInputs,
+                    targetFormat = target,
+                    outputZip = zipOut,
+                    tempWorkDir = folderWorkDir,
+                    onProgress = { p -> progress(p * 0.94f) },
+                    convertSingle = convertSingle@{ srcFile, srcFmt, targetFmt, itemOutFile ->
+                        val route = RoutePlanner.findRoute(srcFmt, targetFmt, allowSameFormat = true)
+                        if (route.isEmpty() && srcFmt != targetFmt) {
+                            throw UnsupportedOperationException(
+                                "Unsupported folder batch route: ${srcFmt.label} -> ${targetFmt.label}"
+                            )
+                        }
+                        if (route.size < 2) {
+                            return@convertSingle srcFile
+                        }
+                        val itemTask = task.copy(
+                            sourcePaths = listOf(srcFile.absolutePath),
+                            sourceName = srcFile.name,
+                            sourceFormat = srcFmt,
+                            targetFormat = targetFmt,
+                            isFolderBatchConvert = false
+                        )
+                        val itemIntermediates = mutableListOf<File>()
+                        var currentFile = srcFile
+                        var imageEditsApplied = false
+                        var finalItemFile = itemOutFile
+                        try {
+                            val hopCount = route.size - 1
+                            for (hopIdx in 0 until hopCount) {
+                                val hopFrom = route[hopIdx]
+                                val hopTo = route[hopIdx + 1]
+                                val isFinalHop = hopIdx == hopCount - 1
+                                val hopOut = if (isFinalHop) {
+                                    itemOutFile
+                                } else {
+                                    File(
+                                        folderWorkDir,
+                                        "hop_${UUID.randomUUID().toString().take(8)}.${hopTo.extension}"
+                                    ).also { itemIntermediates += it }
+                                }
+                                val outcome = runSingleStandardHop(
+                                    sourceFile = currentFile,
+                                    sourceFormat = hopFrom,
+                                    targetFormat = hopTo,
+                                    task = itemTask,
+                                    outputFile = hopOut,
+                                    baseTitle = srcFile.name.substringBeforeLast('.').ifBlank { "item" },
+                                    applyImageEdits = !imageEditsApplied,
+                                    onProgress = {}
+                                )
+                                if (outcome != null) {
+                                    imageEditsApplied = true
+                                }
+                                if (!isFinalHop && outcome?.extensionOverride != null) {
+                                    throw UnsupportedOperationException(
+                                        "Intermediate hop produced .${outcome.extensionOverride}"
+                                    )
+                                }
+                                if (isFinalHop && outcome != null) {
+                                    finalItemFile = if (outcome.extensionOverride != null &&
+                                        outcome.outputFile.exists() &&
+                                        outcome.outputFile.length() > 0L
+                                    ) {
+                                        val ext = outcome.extensionOverride.trim().removePrefix(".")
+                                        if (ext.isNotBlank() &&
+                                            !outcome.outputFile.extension.equals(ext, ignoreCase = true)
+                                        ) {
+                                            val renamed = File(
+                                                folderWorkDir,
+                                                "${itemOutFile.nameWithoutExtension}.$ext"
+                                            )
+                                            if (outcome.outputFile.renameTo(renamed)) renamed else outcome.outputFile
+                                        } else {
+                                            outcome.outputFile
+                                        }
+                                    } else {
+                                        outcome.outputFile
+                                    }
+                                }
+                                currentFile = outcome?.outputFile ?: hopOut
+                            }
+                            finalItemFile
+                        } finally {
+                            itemIntermediates.forEach { runCatching { it.delete() } }
+                        }
+                    }
+                )
+            } catch (t: Throwable) {
+                zipOut.delete()
+                throw t
+            } finally {
+                runCatching { folderWorkDir.deleteRecursively() }
+            }
+            val base = finalBaseName.trim().ifBlank { "batch" }
+            val resolvedBaseName = if (base.endsWith("_folder", ignoreCase = true)) base else "${base}_folder"
+            return ArchiveOrFolderResult.TempOutput(
+                ExecutionOutcome(
+                    exportFile = zipOut,
+                    extensionOverride = "zip",
+                    mimeTypeOverride = "application/zip",
+                    finalBaseName = resolvedBaseName
+                )
+            )
+        }
+
+        return when (engine) {
+            Engine.PACK_ARCHIVE -> {
+                val namedSources = sources.mapIndexed { idx, file ->
+                    val entryName = task.archiveEntryNames.getOrNull(idx)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: if (sources.size == 1) task.sourceName else file.name
+                    file to entryName.ifBlank { "file_${idx + 1}" }
+                }
+                archiveConverter.packFiles(
+                    sources = namedSources,
+                    targetFormat = target,
+                    quality = task.quality,
+                    outputFile = tempOut,
+                    password = task.archivePassword,
+                    onProgress = progress
+                )
+                ArchiveOrFolderResult.TempOutput(ExecutionOutcome(exportFile = tempOut, finalBaseName = finalBaseName))
+            }
+            Engine.EXTRACT_ARCHIVE -> {
+                val extracted = archiveConverter.extractArchive(
+                    sourceFile = sources.first(),
+                    sourceFormat = task.sourceFormat,
+                    sourceDisplayName = task.sourceName,
+                    archiveBaseName = finalBaseName,
+                    outputWriter = outputWriter,
+                    password = task.archivePassword,
+                    selectedEntries = task.archiveSelectedEntries.toSet(),
+                    onProgress = progress
+                )
+                ArchiveOrFolderResult.AlreadySaved(extracted)
+            }
+            Engine.REPACK_ARCHIVE -> {
+                archiveConverter.repackArchive(
+                    sourceFile = sources.first(),
+                    sourceFormat = task.sourceFormat,
+                    targetFormat = target,
+                    quality = task.quality,
+                    outputFile = tempOut,
+                    sourceDisplayName = task.sourceName,
+                    password = task.archivePassword,
+                    onProgress = progress
+                )
+                ArchiveOrFolderResult.TempOutput(ExecutionOutcome(exportFile = tempOut, finalBaseName = finalBaseName))
+            }
+            else -> throw ConversionException(
+                ConversionError.UnsupportedConversion(
+                    sourceLabel = task.sourceFormat.label,
+                    targetLabel = target.label
+                )
+            )
+        }
+    }
+
+    private suspend fun executeStandardRouteTask(
+        engine: Engine?,
+        plannedRoute: List<FileFormat>,
+        task: ConversionTask,
+        sources: List<File>,
+        target: FileFormat,
+        tempOut: File,
+        finalBaseName: String,
+        intermediateFiles: MutableList<File>,
+        progress: (Float) -> Unit
+    ): ExecutionOutcome {
+        var exportFile: File = tempOut
+        var extensionOverride: String? = null
+        var mimeTypeOverride: String? = null
+        var resolvedBaseName = finalBaseName
+
+        if (plannedRoute.size > 2) {
+            var currentFile = sources.first()
+            var imageEditsApplied = false
+            val hopCount = plannedRoute.size - 1
+            for (i in 0 until hopCount) {
+                val hopFrom = plannedRoute[i]
+                val hopTo = plannedRoute[i + 1]
+                val isFinalHop = i == hopCount - 1
+                val hopOut = if (isFinalHop) {
+                    tempOut
+                } else {
+                    File(exportTempDir, "${UUID.randomUUID()}.${hopTo.extension}").also {
+                        intermediateFiles += it
+                    }
+                }
+                val hopBase = i.toFloat() / hopCount * 0.94f
+                val hopSpan = 0.94f / hopCount
+                val applyEditsThisHop = !imageEditsApplied
+                val outcome = runSingleStandardHop(
+                    sourceFile = currentFile,
+                    sourceFormat = hopFrom,
+                    targetFormat = hopTo,
+                    task = task,
+                    outputFile = hopOut,
+                    baseTitle = resolvedBaseName,
+                    applyImageEdits = applyEditsThisHop,
+                    onProgress = { p -> progress(hopBase + hopSpan * p) }
+                )
+                if (outcome != null) {
+                    imageEditsApplied = true
+                }
+                if (!isFinalHop && outcome?.extensionOverride != null) {
+                    throw ConversionException(
+                        ConversionError.UnsupportedConversion(
+                            sourceLabel = ".${outcome.extensionOverride}",
+                            targetLabel = target.label
+                        )
+                    )
+                }
+                if (isFinalHop && outcome != null) {
+                    exportFile = outcome.outputFile
+                    extensionOverride = outcome.extensionOverride
+                    mimeTypeOverride = outcome.mimeTypeOverride
+                    if (outcome.baseNameSuffix.isNotEmpty()) {
+                        resolvedBaseName += outcome.baseNameSuffix
+                    }
+                }
+                currentFile = outcome?.outputFile ?: hopOut
+            }
+            return ExecutionOutcome(
+                exportFile = exportFile,
+                extensionOverride = extensionOverride,
+                mimeTypeOverride = mimeTypeOverride,
+                finalBaseName = resolvedBaseName
+            )
+        }
+
+        when (engine) {
+            Engine.MEDIA -> mediaConverter.convert(
+                source = sources.first(),
+                sourceFormat = task.sourceFormat,
+                targetFormat = target,
+                quality = task.quality,
+                output = tempOut,
+                animatedFps = task.animatedFps,
+                animatedMaxWidth = task.animatedMaxWidth,
+                mediaSpeed = task.mediaSpeed,
+                mediaVolumePercent = task.mediaVolumePercent,
+                audioFadeInSec = task.audioFadeInSec,
+                audioFadeOutSec = task.audioFadeOutSec,
+                audioNormalizeLoudness = task.audioNormalizeLoudness,
+                audioDenoise = task.audioDenoise,
+                videoRotation = task.videoRotation,
+                videoCropAspect = task.videoCropAspect,
+                onProgress = progress
+            )
+            Engine.IMAGE -> {
+                val outcome = imageConverter.convertSingleImage(
+                    sourceFile = sources.first(),
+                    sourceFormat = task.sourceFormat,
+                    targetFormat = target,
+                    quality = task.quality,
+                    outputFile = tempOut,
+                    editOptions = task.imageEditOptions,
+                    onProgress = progress
+                )
+                exportFile = outcome.outputFile
+                extensionOverride = outcome.extensionOverride
+                mimeTypeOverride = outcome.mimeTypeOverride
+                if (outcome.baseNameSuffix.isNotEmpty()) {
+                    resolvedBaseName += outcome.baseNameSuffix
+                }
+            }
+            Engine.OFFICE -> {
+                officeDocumentEngine.convertOffice(
+                    sourceFile = sources.first(),
+                    sourceFormat = task.sourceFormat,
+                    targetFormat = target,
+                    quality = task.quality,
+                    outputFile = tempOut,
+                    baseTitle = resolvedBaseName,
+                    enableScannedPdfOcr = task.enableScannedPdfOcr,
+                    ocrScript = task.ocrScript,
+                    onProgress = progress
+                )
+                if (target == FileFormat.ZIP) {
+                    extensionOverride = "zip"
+                    mimeTypeOverride = "application/zip"
+                }
+            }
+            Engine.DOCUMENT -> documentConverter.convertDocument(
+                sourceFile = sources.first(),
+                sourceFormat = task.sourceFormat,
+                targetFormat = target,
+                quality = task.quality,
+                outputFile = tempOut,
+                baseTitle = resolvedBaseName,
+                enableScannedPdfOcr = task.enableScannedPdfOcr,
+                ocrScript = task.ocrScript,
+                onProgress = progress
+            )
+            Engine.FONT -> fontConverter.convert(
+                sourceFile = sources.first(),
+                sourceFormat = task.sourceFormat,
+                targetFormat = target,
+                quality = task.quality,
+                outputFile = tempOut,
+                onProgress = progress
+            )
+            Engine.SUBTITLE -> subtitleConverter.convert(
+                sourceFile = sources.first(),
+                sourceFormat = task.sourceFormat,
+                targetFormat = target,
+                outputFile = tempOut,
+                onProgress = progress
+            )
+            Engine.DATA -> dataConverter.convert(
+                sourceFile = sources.first(),
+                sourceFormat = task.sourceFormat,
+                targetFormat = target,
+                quality = task.quality,
+                outputFile = tempOut,
+                baseTitle = resolvedBaseName,
+                onProgress = progress
+            )
+            else -> throw ConversionException(
+                ConversionError.UnsupportedConversion(
+                    sourceLabel = task.sourceFormat.label,
+                    targetLabel = target.label
+                )
+            )
+        }
+        return ExecutionOutcome(
+            exportFile = exportFile,
+            extensionOverride = extensionOverride,
+            mimeTypeOverride = mimeTypeOverride,
+            finalBaseName = resolvedBaseName
+        )
     }
 
     private suspend fun runSingleStandardHop(
@@ -797,7 +1197,7 @@ class ConversionCoordinator @Inject constructor(
     }
 
     private enum class Engine {
-        OCR, MERGE_PDF, STITCH_IMAGE, IMAGE_WATERMARK, IMAGE_GRID, LIVE_PHOTO, PDF_TOOLBOX, PRIVACY_SECURITY, VIDEO_TOOLBOX, PACK_ARCHIVE, EXTRACT_ARCHIVE, REPACK_ARCHIVE, MEDIA, IMAGE, OFFICE, SPECIALIZED_DOC, DOCUMENT, SUBTITLE, DATA, FONT
+        OCR, BARCODE, MERGE_PDF, STITCH_IMAGE, IMAGE_WATERMARK, IMAGE_GRID, LIVE_PHOTO, PDF_TOOLBOX, PRIVACY_SECURITY, VIDEO_TOOLBOX, PACK_ARCHIVE, EXTRACT_ARCHIVE, REPACK_ARCHIVE, MEDIA, IMAGE, OFFICE, SPECIALIZED_DOC, DOCUMENT, SUBTITLE, DATA, FONT
     }
 
     private fun engineFor(task: ConversionTask): Engine {
@@ -805,6 +1205,7 @@ class ConversionCoordinator @Inject constructor(
         val target = task.targetFormat
         return when {
             task.isOcrTask -> Engine.OCR
+            task.barcodeAction != BarcodeTaskAction.NONE -> Engine.BARCODE
             task.isMetadataScrub -> Engine.PRIVACY_SECURITY
             task.pdfAction != PdfTaskAction.NONE -> Engine.PDF_TOOLBOX
             task.videoAction != VideoTaskAction.NONE -> Engine.VIDEO_TOOLBOX

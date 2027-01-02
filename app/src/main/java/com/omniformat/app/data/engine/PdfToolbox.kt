@@ -2,23 +2,27 @@ package com.omniformat.app.data.engine
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.ParcelFileDescriptor
 import android.graphics.pdf.PdfRenderer
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
+import com.omniformat.app.domain.model.PdfOutlineBookmark
 import com.omniformat.app.domain.model.PdfPageNumberFormat
 import com.omniformat.app.domain.model.PdfPageNumberPosition
 import com.omniformat.app.domain.model.PdfPagePlanItem
 import com.omniformat.app.domain.model.PdfSignPageScope
 import com.omniformat.app.domain.model.QualityPreset
-import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
@@ -26,14 +30,20 @@ import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
+import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDNamedDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import com.tom_roush.pdfbox.util.Matrix
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -56,12 +66,8 @@ import kotlin.math.sin
 class PdfToolbox @Inject constructor(
     @param:ApplicationContext private val context: Context
 ) {
-    private val pdfBoxReady = AtomicBoolean(false)
-
     private fun ensurePdfBoxInitialized() {
-        if (pdfBoxReady.compareAndSet(false, true)) {
-            PDFBoxResourceLoader.init(context.applicationContext)
-        }
+        PdfBoxInitializer.ensureReady(context)
     }
 
     suspend fun probePageCount(pdfFile: File): Int = withContext(Dispatchers.IO) {
@@ -101,40 +107,121 @@ class PdfToolbox @Inject constructor(
     }
 
     /**
-     * Lossless vector PDF page organizer: reorders, deletes, and rotates individual pages
-     * according to [pagePlanSpec] (e.g. `"2:90,0:0,1:180"`).
+     * Lossless vector PDF page organizer: reorders, deletes, rotates individual pages, inserts
+     * blank pages, interleaves pages from [extraSourceFiles], and optionally writes TOC outline
+     * bookmarks encoded via [encodeOutlineSpec].
+     *
+     * Supports legacy specs (`"2:90,0:0"`), blank pages (`"B:0,B:90"`), and cross-document page
+     * tokens (`"D1:2:90"` for doc index 1, page index 2, rotated 90 degrees).
      */
     suspend fun organizePdf(
         sourceFile: File,
         pagePlanSpec: String,
         outputFile: File,
+        extraSourceFiles: List<File> = emptyList(),
+        outlineSpec: String = "",
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
         ensurePdfBoxInitialized()
         onProgress(0.10f)
-        loadPdfSafely(sourceFile).use { srcDoc ->
-            val totalPages = srcDoc.numberOfPages
-            require(totalPages > 0) { "PDF 文件不含任何页面" }
-            val plan = parsePagePlan(pagePlanSpec, totalPages)
-            require(plan.isNotEmpty()) { "至少需要保留 1 页才能导出 PDF" }
+        val allFiles = listOf(sourceFile) + extraSourceFiles
+        val allDocs = mutableListOf<PDDocument>()
+        try {
+            for (file in allFiles) {
+                ensureActive()
+                allDocs += loadPdfSafely(file)
+            }
+            val docPageCounts = allDocs.map { it.numberOfPages }
+            if (docPageCounts.isEmpty() || docPageCounts.first() <= 0) {
+                throw ConversionException(ConversionError.EmptyDocument)
+            }
+            val plan = parsePagePlan(pagePlanSpec, docPageCounts)
+            if (plan.isEmpty()) {
+                throw ConversionException(ConversionError.InvalidPageRange)
+            }
 
-            PDDocument().use { outDoc ->
+            PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { outDoc ->
+                var lastMediaBox: PDRectangle? = null
                 plan.forEachIndexed { idx, item ->
                     ensureActive()
-                    val srcPage = srcDoc.getPage(item.originalPageIndex)
-                    val imported = outDoc.importPage(srcPage)
-                    if (item.rotationDegrees != 0) {
-                        val combined = ((imported.rotation + item.rotationDegrees) % 360 + 360) % 360
-                        imported.rotation = combined
+                    if (item.isBlank) {
+                        val neighborBox = lastMediaBox ?: run {
+                            plan.drop(idx + 1).firstOrNull { !it.isBlank }?.let { nextItem ->
+                                allDocs.getOrNull(nextItem.sourceDocIndex)
+                                    ?.getPage(nextItem.originalPageIndex)
+                                    ?.mediaBox
+                            }
+                        } ?: PDRectangle.A4
+                        val blankPage = PDPage(
+                            PDRectangle(
+                                neighborBox.lowerLeftX,
+                                neighborBox.lowerLeftY,
+                                neighborBox.width,
+                                neighborBox.height
+                            )
+                        )
+                        if (item.rotationDegrees != 0) {
+                            blankPage.rotation = ((item.rotationDegrees % 360) + 360) % 360
+                        }
+                        outDoc.addPage(blankPage)
+                        lastMediaBox = blankPage.mediaBox
+                    } else {
+                        val srcDoc = allDocs[item.sourceDocIndex]
+                        val srcPage = srcDoc.getPage(item.originalPageIndex)
+                        val imported = outDoc.importPage(srcPage)
+                        if (item.rotationDegrees != 0) {
+                            val combined = ((imported.rotation + item.rotationDegrees) % 360 + 360) % 360
+                            imported.rotation = combined
+                        }
+                        lastMediaBox = imported.mediaBox
                     }
                     onProgress(0.15f + 0.72f * ((idx + 1).toFloat() / plan.size))
                 }
+
+                if (outlineSpec.isNotBlank() && outDoc.numberOfPages > 0) {
+                    val bookmarks = decodeOutlineSpec(outlineSpec, maxPages = outDoc.numberOfPages)
+                    if (bookmarks.isNotEmpty()) {
+                        val outline = PDDocumentOutline()
+                        bookmarks.forEach { bm ->
+                            ensureActive()
+                            val safeIdx = bm.pageIndex.coerceIn(0, outDoc.numberOfPages - 1)
+                            val dest = PDPageFitDestination().apply {
+                                page = outDoc.getPage(safeIdx)
+                            }
+                            val node = PDOutlineItem().apply {
+                                title = bm.title
+                                destination = dest
+                            }
+                            outline.addLast(node)
+                        }
+                        outline.openNode()
+                        outDoc.documentCatalog.documentOutline = outline
+                    }
+                }
+
                 ensureActive()
                 outDoc.save(outputFile)
             }
+        } finally {
+            allDocs.forEach { doc -> runCatching { doc.close() } }
         }
         onProgress(0.96f)
     }
+
+    /**
+     * Reads flattened top-level and nested outline bookmarks from a PDF file.
+     * Returns an empty list if the file is unreadable, encrypted, or has no outline.
+     */
+    suspend fun readOutlineBookmarks(pdfFile: File): List<PdfOutlineBookmark> =
+        withContext(Dispatchers.IO) {
+            if (!pdfFile.exists() || pdfFile.length() <= 0L) return@withContext emptyList()
+            ensurePdfBoxInitialized()
+            runCatching {
+                loadPdfSafely(pdfFile).use { doc ->
+                    extractOutlineBookmarks(doc)
+                }
+            }.getOrDefault(emptyList())
+        }
 
     /**
      * Encrypts an unencrypted PDF with AES-256 standard password protection.
@@ -146,17 +233,19 @@ class PdfToolbox @Inject constructor(
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
         val cleanPwd = password.trim()
-        require(cleanPwd.isNotEmpty()) { "请输入要设置的 PDF 加密密码" }
+        if (cleanPwd.isEmpty()) {
+            throw ConversionException(ConversionError.InvalidParameters("password required"))
+        }
         ensurePdfBoxInitialized()
         onProgress(0.12f)
         val doc = try {
             PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly())
         } catch (e: InvalidPasswordException) {
-            throw IllegalArgumentException("该 PDF 已有密码保护，请切换为「解密」模式", e)
+            throw ConversionException(ConversionError.PasswordRequired, e)
         }
         doc.use { pd ->
             if (pd.isEncrypted) {
-                throw IllegalArgumentException("该 PDF 已有密码保护，请切换为「解密」模式")
+                throw ConversionException(ConversionError.PasswordRequired)
             }
             ensureActive()
             onProgress(0.42f)
@@ -199,10 +288,10 @@ class PdfToolbox @Inject constructor(
                 try {
                     PDDocument.load(sourceFile, trimmed, MemoryUsageSetting.setupTempFileOnly())
                 } catch (e2: InvalidPasswordException) {
-                    throw IllegalArgumentException("密码不正确，请核对 PDF 密码后重试", e2)
+                    throw ConversionException(ConversionError.WrongPassword, e2)
                 }
             } else {
-                throw IllegalArgumentException("密码不正确，请核对 PDF 密码后重试", e)
+                throw ConversionException(ConversionError.WrongPassword, e)
             }
         }
         doc.use { pd ->
@@ -237,10 +326,13 @@ class PdfToolbox @Inject constructor(
         fontSizeSp: Float,
         tiled: Boolean,
         outputFile: File,
+        colorArgb: Int = 0xFF6B7280.toInt(),
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
         val cleanText = text.trim()
-        require(cleanText.isNotEmpty()) { "请输入水印文字内容" }
+        if (cleanText.isEmpty()) {
+            throw ConversionException(ConversionError.InvalidParameters("watermark text required"))
+        }
         ensurePdfBoxInitialized()
         onProgress(0.08f)
 
@@ -255,7 +347,8 @@ class PdfToolbox @Inject constructor(
                 text = cleanText,
                 fontSizePt = stampPtSize,
                 opacity = safeOpacity,
-                angleDegrees = safeAngle
+                angleDegrees = safeAngle,
+                colorArgb = colorArgb
             )
             try {
                 val stampXObj = LosslessFactory.createFromImage(doc, stampBitmap)
@@ -351,11 +444,12 @@ class PdfToolbox @Inject constructor(
         text: String,
         fontSizePt: Float,
         opacity: Float,
-        angleDegrees: Float
+        angleDegrees: Float,
+        colorArgb: Int = 0xFF6B7280.toInt()
     ): Triple<Bitmap, Float, Float> {
         val renderScale = 2.0f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            color = Color.rgb(92, 102, 118)
+            color = colorArgb
             alpha = (opacity * 255f).roundToInt().coerceIn(16, 220)
             textSize = fontSizePt * renderScale
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -413,7 +507,9 @@ class PdfToolbox @Inject constructor(
 
         loadPdfSafely(sourceFile).use { doc ->
             val totalPages = doc.numberOfPages
-            require(totalPages > 0) { "PDF 文件不含任何页面" }
+            if (totalPages <= 0) {
+                throw ConversionException(ConversionError.EmptyDocument)
+            }
             val startIndex = if (skipFirstPage && totalPages > 1) 1 else 0
             val numberedTotal = (totalPages - startIndex).coerceAtLeast(1)
             val helvetica = PDType1Font.HELVETICA
@@ -555,33 +651,39 @@ class PdfToolbox @Inject constructor(
         dateText: String = "",
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
-        require(signatureImageFile.exists() && signatureImageFile.length() > 0L) {
-            "请先手写签名或选择签名照片"
+        if (!signatureImageFile.exists() || signatureImageFile.length() <= 0L) {
+            throw ConversionException(ConversionError.SignatureInvalid("missing signature image"))
         }
         ensurePdfBoxInitialized()
         onProgress(0.10f)
 
-        val rawSigBitmap = BitmapFactory.decodeFile(
-            signatureImageFile.absolutePath,
-            BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
-        ) ?: throw IllegalArgumentException("无法读取签名图片，请重新生成签名")
+        val rawSigBitmap = SafeBitmapDecoder.decodeBoundedFile(
+            signatureImageFile,
+            maxSidePx = 2048
+        ) ?: throw ConversionException(ConversionError.SignatureInvalid("unreadable image"))
 
         val cleanDate = dateText.trim()
         val sigBitmap = if (cleanDate.isNotEmpty()) {
-            val composed = composeSignatureWithDateBitmap(rawSigBitmap, cleanDate)
-            rawSigBitmap.recycle()
-            composed
+            try {
+                composeSignatureWithDateBitmap(rawSigBitmap, cleanDate)
+            } finally {
+                rawSigBitmap.recycle()
+            }
         } else {
             rawSigBitmap
         }
 
         try {
-            require(sigBitmap.width > 0 && sigBitmap.height > 0) { "签名图片尺寸无效" }
+            if (sigBitmap.width <= 0 || sigBitmap.height <= 0) {
+                throw ConversionException(ConversionError.SignatureInvalid("invalid dimensions"))
+            }
             val sigAspect = sigBitmap.height.toFloat() / sigBitmap.width.toFloat()
 
             loadPdfSafely(sourceFile).use { doc ->
                 val totalPages = doc.numberOfPages
-                require(totalPages > 0) { "PDF 文件不含任何页面" }
+                if (totalPages <= 0) {
+                    throw ConversionException(ConversionError.EmptyDocument)
+                }
                 val targetIndices = when (scope) {
                     PdfSignPageScope.CURRENT_PAGE -> listOf(pageIndex.coerceIn(0, totalPages - 1))
                     PdfSignPageScope.LAST_PAGE -> listOf(totalPages - 1)
@@ -670,27 +772,40 @@ class PdfToolbox @Inject constructor(
         val sigW = signature.width.coerceAtLeast(1)
         val sigH = signature.height.coerceAtLeast(1)
         val targetW = max(sigW, 320)
-        val textSizePx = (targetW * 0.088f).coerceIn(22f, 64f)
+        val baseTextSizePx = (targetW * 0.088f).coerceIn(22f, 64f)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             color = Color.rgb(30, 41, 59)
-            textSize = textSizePx
+            textSize = baseTextSizePx
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             textAlign = Paint.Align.CENTER
         }
-        val measuredW = paint.measureText(dateText).roundToInt() + 24
+        val measuredW = paint.measureText(dateText)
+        val baseFm = paint.fontMetrics
+        val baseTextH = (baseFm.descent - baseFm.ascent).roundToInt().coerceAtLeast(24)
+        val layout = computeSignatureCompositeLayout(
+            sigW = sigW,
+            sigH = sigH,
+            measuredTextW = measuredW,
+            textH = baseTextH
+        )
+        paint.textSize = (baseTextSizePx * layout.scale).coerceAtLeast(10f)
         val fm = paint.fontMetrics
-        val textH = (fm.descent - fm.ascent).roundToInt().coerceAtLeast(24)
-        val gap = (textH * 0.28f).roundToInt().coerceAtLeast(8)
-        val outW = max(targetW, measuredW).coerceIn(64, 1400)
-        val outH = (sigH + gap + textH + 10).coerceIn(64, 1400)
 
-        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val sigLeft = (outW - sigW) * 0.5f
-        canvas.drawBitmap(signature, sigLeft, 0f, null)
-        val baseline = sigH + gap - fm.ascent
-        canvas.drawText(dateText, outW * 0.5f, baseline, paint)
-        return out
+        val out = Bitmap.createBitmap(layout.outW, layout.outH, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(out)
+            val sigLeft = (layout.outW - layout.drawSigW) * 0.5f
+            val sigDest = RectF(sigLeft, 0f, sigLeft + layout.drawSigW, layout.drawSigH)
+            val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(signature, null, sigDest, bmpPaint)
+            val maxBaseline = (layout.outH - fm.descent).coerceAtLeast(layout.drawSigH)
+            val baseline = (layout.drawSigH + layout.gapPx - fm.ascent).coerceAtMost(maxBaseline)
+            canvas.drawText(dateText, layout.outW * 0.5f, baseline, paint)
+            return out
+        } catch (t: Throwable) {
+            if (!out.isRecycled) out.recycle()
+            throw t
+        }
     }
 
     suspend fun mergePdfs(
@@ -698,7 +813,9 @@ class PdfToolbox @Inject constructor(
         outputFile: File,
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
-        require(sources.size >= 2) { "至少需要 2 份 PDF 才能合并" }
+        if (sources.size < 2) {
+            throw ConversionException(ConversionError.NotEnoughInputs)
+        }
         ensurePdfBoxInitialized()
         onProgress(0.15f)
         val merger = PDFMergerUtility()
@@ -720,11 +837,11 @@ class PdfToolbox @Inject constructor(
         val doc = try {
             PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly())
         } catch (e: InvalidPasswordException) {
-            throw IllegalArgumentException("该 PDF 文件已加密，暂不支持直接处理", e)
+            throw ConversionException(ConversionError.PasswordRequired, e)
         }
         if (doc.isEncrypted) {
             runCatching { doc.close() }
-            throw IllegalArgumentException("该 PDF 文件已加密，暂不支持直接处理")
+            throw ConversionException(ConversionError.PasswordRequired)
         }
         return doc
     }
@@ -739,11 +856,15 @@ class PdfToolbox @Inject constructor(
         onProgress(0.12f)
         loadPdfSafely(sourceFile).use { srcDoc ->
             val totalPages = srcDoc.numberOfPages
-            require(totalPages > 0) { "PDF 文件不含任何页面" }
+            if (totalPages <= 0) {
+                throw ConversionException(ConversionError.EmptyDocument)
+            }
             val selectedPages = parsePageRanges(pageRangeSpec, totalPages)
-            require(selectedPages.isNotEmpty()) { "页码范围未匹配到任何有效页面（共 $totalPages 页）" }
+            if (selectedPages.isEmpty()) {
+                throw ConversionException(ConversionError.InvalidPageRange)
+            }
 
-            PDDocument().use { outDoc ->
+            PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { outDoc ->
                 selectedPages.forEachIndexed { idx, pageNum ->
                     ensureActive()
                     outDoc.importPage(srcDoc.getPage(pageNum - 1))
@@ -766,7 +887,9 @@ class PdfToolbox @Inject constructor(
         onProgress(0.10f)
         loadPdfSafely(sourceFile).use { srcDoc ->
             val totalPages = srcDoc.numberOfPages
-            require(totalPages > 0) { "PDF 文件不含任何页面" }
+            if (totalPages <= 0) {
+                throw ConversionException(ConversionError.EmptyDocument)
+            }
             val chunks = buildFixedChunkRanges(totalPages, pagesPerChunk)
             val cleanBase = baseName.ifBlank { "split" }
 
@@ -851,7 +974,36 @@ class PdfToolbox @Inject constructor(
                                 continue
                             }
                             val originalBytes: Long = runCatching { xObj.stream.length.toLong() }.getOrDefault(-1L)
-                            val srcBmp = runCatching { xObj.image }.getOrNull()
+                            val srcBmp = try {
+                                val imgW = xObj.width
+                                val imgH = xObj.height
+                                if (imgW <= 0 || imgH <= 0) {
+                                    null
+                                } else {
+                                    val maxPixels = 16_000_000L
+                                    val subsampling = SafeBitmapDecoder.computeBoundedSampleSize(
+                                        srcWidth = imgW,
+                                        srcHeight = imgH,
+                                        maxSidePx = maxImageSide,
+                                        maxPixels = maxPixels
+                                    )
+                                    val estW = (imgW.toLong() + subsampling - 1L) / subsampling
+                                    val estH = (imgH.toLong() + subsampling - 1L) / subsampling
+                                    if (estW <= 0L || estH <= 0L || estW > maxImageSide || estH > maxImageSide ||
+                                        estW * estH > maxPixels
+                                    ) {
+                                        null
+                                    } else {
+                                        xObj.getImage(null, subsampling)
+                                    }
+                                }
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (err: Error) {
+                                throw err
+                            } catch (_: Exception) {
+                                null
+                            }
                             if (srcBmp == null) {
                                 recompressedCache[streamCos] = null
                                 continue
@@ -923,7 +1075,49 @@ class PdfToolbox @Inject constructor(
         return flattened
     }
 
+    internal data class SignatureCompositeLayout(
+        val outW: Int,
+        val outH: Int,
+        val drawSigW: Float,
+        val drawSigH: Float,
+        val gapPx: Float,
+        val scale: Float
+    )
+
     companion object {
+        internal const val MAX_SIGNATURE_COMPOSITE_DIM = 1400
+
+        internal fun computeSignatureCompositeLayout(
+            sigW: Int,
+            sigH: Int,
+            measuredTextW: Float,
+            textH: Int,
+            maxDim: Int = MAX_SIGNATURE_COMPOSITE_DIM
+        ): SignatureCompositeLayout {
+            val safeSigW = sigW.coerceAtLeast(1)
+            val safeSigH = sigH.coerceAtLeast(1)
+            val safeMaxDim = maxDim.coerceAtLeast(64)
+            val targetW = max(safeSigW, 320)
+            val safeTextH = textH.coerceAtLeast(24)
+            val rawGap = (safeTextH * 0.28f).roundToInt().coerceAtLeast(8)
+            val rawOutW = max(targetW, measuredTextW.roundToInt() + 24).coerceAtLeast(64)
+            val rawOutH = (safeSigH + rawGap + safeTextH + 10).coerceAtLeast(64)
+            val scale = if (rawOutW > safeMaxDim || rawOutH > safeMaxDim) {
+                minOf(safeMaxDim.toFloat() / rawOutW.toFloat(), safeMaxDim.toFloat() / rawOutH.toFloat())
+            } else {
+                1f
+            }
+            val outW = (rawOutW * scale).roundToInt().coerceIn(64, safeMaxDim)
+            val outH = (rawOutH * scale).roundToInt().coerceIn(64, safeMaxDim)
+            return SignatureCompositeLayout(
+                outW = outW,
+                outH = outH,
+                drawSigW = (safeSigW * scale).coerceIn(1f, outW.toFloat()),
+                drawSigH = (safeSigH * scale).coerceIn(1f, outH.toFloat()),
+                gapPx = rawGap * scale,
+                scale = scale
+            )
+        }
         /**
          * Parses expressions like `"1-3, 5, 8-10"` into ordered unique 1-based page numbers
          * within `1..totalPages`.
@@ -986,34 +1180,207 @@ class PdfToolbox @Inject constructor(
             }
         }
 
+        /**
+         * Encodes an ordered list of [PdfPagePlanItem] into compact string spec:
+         * - Blank pages: `"B:0"` / `"B:90"`
+         * - Extra source documents (`sourceDocIndex > 0`): `"D1:2:90"`
+         * - Primary document (`sourceDocIndex == 0`): `"0:90"` (backward compatible)
+         */
         fun encodePagePlan(items: List<PdfPagePlanItem>): String =
             items.joinToString(",") { item ->
                 val normRot = ((item.rotationDegrees % 360) + 360) % 360
-                "${item.originalPageIndex}:$normRot"
+                when {
+                    item.isBlank -> "B:$normRot"
+                    item.sourceDocIndex > 0 -> "D${item.sourceDocIndex}:${item.originalPageIndex}:$normRot"
+                    else -> "${item.originalPageIndex}:$normRot"
+                }
             }
 
         /**
-         * Parses `"0:90,2:0,1:180"` into validated [PdfPagePlanItem] entries within `0 until totalPages`.
-         * Falls back to identity page order when [spec] is blank.
+         * Parses `"0:90,B:0,D1:2:180"` into validated [PdfPagePlanItem] entries for a single
+         * document with [totalPages] pages. Falls back to identity page order when [spec] is blank.
          */
-        fun parsePagePlan(spec: String, totalPages: Int): List<PdfPagePlanItem> {
-            if (totalPages <= 0) return emptyList()
+        fun parsePagePlan(spec: String, totalPages: Int): List<PdfPagePlanItem> =
+            parsePagePlan(spec, if (totalPages > 0) listOf(totalPages) else emptyList())
+
+        /**
+         * Parses legacy (`"0:90,2:0"`), blank (`"B:0,B:90"`), and cross-document (`"D1:2:90"`)
+         * tokens validated against [docPageCounts]. Falls back to identity order across all
+         * non-empty documents when [spec] is blank.
+         */
+        fun parsePagePlan(spec: String, docPageCounts: List<Int>): List<PdfPagePlanItem> {
+            if (docPageCounts.isEmpty() || docPageCounts.all { it <= 0 }) return emptyList()
             val trimmed = spec.trim()
             if (trimmed.isEmpty()) {
-                return List(totalPages) { PdfPagePlanItem(originalPageIndex = it, rotationDegrees = 0) }
+                val identity = mutableListOf<PdfPagePlanItem>()
+                docPageCounts.forEachIndexed { docIdx, count ->
+                    for (pageIdx in 0 until count.coerceAtLeast(0)) {
+                        identity += PdfPagePlanItem(
+                            originalPageIndex = pageIdx,
+                            rotationDegrees = 0,
+                            sourceDocIndex = docIdx,
+                            isBlank = false
+                        )
+                    }
+                }
+                return identity
             }
             val result = mutableListOf<PdfPagePlanItem>()
             trimmed.split(',').forEach { raw ->
                 val token = raw.trim()
                 if (token.isEmpty()) return@forEach
                 val parts = token.split(':')
-                val pageIdx = parts.getOrNull(0)?.trim()?.toIntOrNull() ?: return@forEach
-                if (pageIdx !in 0 until totalPages) return@forEach
-                val rotRaw = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
-                val normRot = (((rotRaw / 90) * 90) % 360 + 360) % 360
-                result += PdfPagePlanItem(originalPageIndex = pageIdx, rotationDegrees = normRot)
+                val head = parts.getOrNull(0)?.trim().orEmpty()
+                if (head.isEmpty()) return@forEach
+
+                if (head.equals("B", ignoreCase = true)) {
+                    if (parts.size > 2) return@forEach
+                    val rotRaw = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
+                    val normRot = (((rotRaw / 90) * 90) % 360 + 360) % 360
+                    result += PdfPagePlanItem(
+                        originalPageIndex = -1,
+                        rotationDegrees = normRot,
+                        sourceDocIndex = 0,
+                        isBlank = true
+                    )
+                } else if (head.startsWith("D", ignoreCase = true)) {
+                    if (parts.size !in 2..3) return@forEach
+                    val docIdx = head.substring(1).toIntOrNull() ?: return@forEach
+                    if (docIdx !in docPageCounts.indices) return@forEach
+                    val pageIdx = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: return@forEach
+                    if (pageIdx !in 0 until docPageCounts[docIdx]) return@forEach
+                    val rotRaw = parts.getOrNull(2)?.trim()?.toIntOrNull() ?: 0
+                    val normRot = (((rotRaw / 90) * 90) % 360 + 360) % 360
+                    result += PdfPagePlanItem(
+                        originalPageIndex = pageIdx,
+                        rotationDegrees = normRot,
+                        sourceDocIndex = docIdx,
+                        isBlank = false
+                    )
+                } else {
+                    val pageIdx = head.toIntOrNull() ?: return@forEach
+                    val primaryCount = docPageCounts.getOrNull(0) ?: 0
+                    if (pageIdx !in 0 until primaryCount) return@forEach
+                    val rotRaw = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
+                    val normRot = (((rotRaw / 90) * 90) % 360 + 360) % 360
+                    result += PdfPagePlanItem(
+                        originalPageIndex = pageIdx,
+                        rotationDegrees = normRot,
+                        sourceDocIndex = 0,
+                        isBlank = false
+                    )
+                }
             }
             return result
+        }
+
+        /**
+         * Encodes [PdfOutlineBookmark] items as `pageIndex|escapedTitle` records separated by `;`.
+         * Safely escapes `\`, `|`, and `;`, collapses newlines, and drops blank or negative-page entries.
+         */
+        fun encodeOutlineSpec(bookmarks: List<PdfOutlineBookmark>): String =
+            bookmarks.take(100).mapNotNull { bm ->
+                val cleanTitle = bm.title.replace('\r', ' ').replace('\n', ' ').trim().take(120)
+                if (cleanTitle.isEmpty() || bm.pageIndex < 0) return@mapNotNull null
+                "${bm.pageIndex}|${escapeOutlineTitle(cleanTitle)}"
+            }.joinToString(";")
+
+        /**
+         * Decodes an outline spec created by [encodeOutlineSpec], dropping malformed records,
+         * blank titles, negative page indices, and entries with `pageIndex >= maxPages`.
+         */
+        fun decodeOutlineSpec(
+            spec: String,
+            maxPages: Int = Int.MAX_VALUE
+        ): List<PdfOutlineBookmark> {
+            if (spec.isBlank() || maxPages <= 0) return emptyList()
+            val result = mutableListOf<PdfOutlineBookmark>()
+            for (rawToken in spec.split(';')) {
+                if (result.size >= 100) break
+                val token = rawToken.trim()
+                if (token.isEmpty()) continue
+                val sepIdx = token.indexOf('|')
+                if (sepIdx <= 0) continue
+                val pageIdx = token.substring(0, sepIdx).trim().toIntOrNull() ?: continue
+                if (pageIdx < 0 || pageIdx >= maxPages) continue
+                val title = unescapeOutlineTitle(token.substring(sepIdx + 1)).trim().take(120)
+                if (title.isEmpty()) continue
+                result += PdfOutlineBookmark(title = title, pageIndex = pageIdx)
+            }
+            return result
+        }
+
+        internal fun extractOutlineBookmarks(doc: PDDocument): List<PdfOutlineBookmark> {
+            val outline = doc.documentCatalog?.documentOutline ?: return emptyList()
+            val totalPages = doc.numberOfPages
+            if (totalPages <= 0) return emptyList()
+            val result = mutableListOf<PdfOutlineBookmark>()
+            val visited = java.util.Collections.newSetFromMap(
+                java.util.IdentityHashMap<PDOutlineItem, Boolean>()
+            )
+
+            fun walk(firstNode: PDOutlineItem?, depth: Int) {
+                if (depth > 8) return
+                var current = firstNode
+                while (current != null && visited.add(current)) {
+                    val title = current.title?.replace('\r', ' ')?.replace('\n', ' ')?.trim().orEmpty()
+                    if (title.isNotEmpty()) {
+                        val pageIdx = resolveOutlinePageIndex(doc, current)
+                        if (pageIdx != null && pageIdx in 0 until totalPages) {
+                            result += PdfOutlineBookmark(title = title, pageIndex = pageIdx)
+                        }
+                    }
+                    walk(current.firstChild, depth + 1)
+                    current = current.nextSibling
+                }
+            }
+
+            walk(outline.firstChild, depth = 0)
+            return result
+        }
+
+        private fun resolveOutlinePageIndex(doc: PDDocument, item: PDOutlineItem): Int? =
+            runCatching {
+                val rawDest = item.destination ?: (item.action as? PDActionGoTo)?.destination
+                val pageDest = when (rawDest) {
+                    is PDPageDestination -> rawDest
+                    is PDNamedDestination -> doc.documentCatalog?.findNamedDestinationPage(rawDest)
+                    else -> null
+                } ?: return@runCatching null
+
+                val directPage = pageDest.page
+                if (directPage != null) {
+                    val idx = doc.pages.indexOf(directPage)
+                    if (idx >= 0) return@runCatching idx
+                }
+                val num = pageDest.retrievePageNumber()
+                if (num >= 0) num else null
+            }.getOrNull()
+
+        private fun escapeOutlineTitle(raw: String): String =
+            raw.replace("\\", "\\\\")
+                .replace("|", "\\p")
+                .replace(";", "\\s")
+
+        private fun unescapeOutlineTitle(escaped: String): String {
+            val sb = StringBuilder(escaped.length)
+            var i = 0
+            while (i < escaped.length) {
+                val c = escaped[i]
+                if (c == '\\' && i + 1 < escaped.length) {
+                    when (val next = escaped[i + 1]) {
+                        '\\' -> sb.append('\\')
+                        'p' -> sb.append('|')
+                        's' -> sb.append(';')
+                        else -> sb.append(next)
+                    }
+                    i += 2
+                } else {
+                    sb.append(c)
+                    i++
+                }
+            }
+            return sb.toString()
         }
     }
 }

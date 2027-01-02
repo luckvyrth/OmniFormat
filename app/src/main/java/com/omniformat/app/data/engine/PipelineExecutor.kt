@@ -1,5 +1,7 @@
 package com.omniformat.app.data.engine
 
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.ConversionPipeline
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.ImageEditOptions
@@ -60,17 +62,21 @@ class PipelineExecutor @Inject constructor(
         onStatusDetail: ((String?) -> Unit)? = null,
         onProgress: (Float) -> Unit
     ): PipelineExecutionOutcome = withContext(Dispatchers.IO) {
-        require(sources.isNotEmpty()) { "流程至少需要 1 个输入文件" }
+        if (sources.isEmpty()) {
+            throw ConversionException(ConversionError.NotEnoughInputs)
+        }
         // Validate EVERY input file against the pipeline contract before burning CPU
         sources.forEach { (file, fmt) ->
             val check = PipelineValidator.validate(pipeline, fmt)
-            require(check.isValid) {
-                "${file.name}：${check.errorReason ?: "输入格式不兼容此流程"}"
+            if (!check.isValid) {
+                throw ConversionException(ConversionError.InvalidPipelineConfig)
             }
         }
         val effectivePdfPassword = pdfPassword.ifBlank { archivePassword }.trim()
         if (pipeline.requiresPdfProtectPassword) {
-            require(effectivePdfPassword.isNotEmpty()) { "此流程包含「PDF 密码加密」，请先设置 PDF 保护密码" }
+            if (effectivePdfPassword.isEmpty()) {
+                throw ConversionException(ConversionError.InvalidParameters("PDF password required"))
+            }
         }
 
         val workDir = File(
@@ -86,7 +92,7 @@ class PipelineExecutor @Inject constructor(
                 currentCoroutineContext().ensureActive()
                 val stepStart = stepIdx.toFloat() / stepCount * 0.94f
                 val stepSpan = 0.94f / stepCount
-                onStatusDetail?.invoke("步骤 ${stepIdx + 1}/$stepCount")
+                onStatusDetail?.invoke("Step ${stepIdx + 1}/$stepCount")
 
                 val isLastStep = stepIdx == stepCount - 1
                 val stepOutFormat = step.resolvedOutputFormat(currentItems.first().second)
@@ -111,8 +117,11 @@ class PipelineExecutor @Inject constructor(
                 } catch (cancel: kotlinx.coroutines.CancellationException) {
                     throw cancel
                 } catch (t: Throwable) {
-                    val msg = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
-                    throw IllegalStateException("第 ${stepIdx + 1} 步执行失败：$msg", t)
+                    val causeErr = when (t) {
+                        is ConversionException -> t.error
+                        else -> ConversionError.Unknown(t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName)
+                    }
+                    throw ConversionException(ConversionError.PipelineStepFailed(stepIdx + 1, causeErr), t)
                 }
 
                 if (stepIdx > 0) {
@@ -309,7 +318,7 @@ class PipelineExecutor @Inject constructor(
             PipelineStepKind.OFFLINE_OCR -> {
                 val out = finalOutputTarget ?: File(stepDir, "ocr.${stepOutFormat.extension}")
                 val pageCb: ((Int, Int) -> Unit)? = onStatusDetail?.let { cb ->
-                    { cur, tot -> cb("步骤 ${stepIndex + 1}/$stepTotal · OCR $cur/$tot") }
+                    { cur, tot -> cb("Step ${stepIndex + 1}/$stepTotal · OCR $cur/$tot") }
                 }
                 when (stepOutFormat) {
                     FileFormat.PDF -> offlineOcrEngine.runOcrToSearchablePdf(
@@ -338,7 +347,9 @@ class PipelineExecutor @Inject constructor(
                         onPageProgress = pageCb,
                         onProgress = onProgress
                     )
-                    else -> throw UnsupportedOperationException("OCR 流程步骤不支持输出 ${stepOutFormat.label}")
+                    else -> throw ConversionException(
+                        ConversionError.UnsupportedConversion(sourceLabel = "OCR", targetLabel = stepOutFormat.label)
+                    )
                 }
                 return listOf(out to stepOutFormat)
             }
@@ -540,7 +551,9 @@ class PipelineExecutor @Inject constructor(
                             ocrScript = step.ocrScript,
                             onProgress = itemProgress
                         )
-                        else -> throw UnsupportedOperationException("PDF 导出步骤不支持目标格式 ${itemFmt.label}")
+                        else -> throw ConversionException(
+                            ConversionError.UnsupportedConversion(sourceLabel = "PDF", targetLabel = itemFmt.label)
+                        )
                     }
                 }
 

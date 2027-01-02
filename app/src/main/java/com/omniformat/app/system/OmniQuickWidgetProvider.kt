@@ -10,6 +10,7 @@ import android.widget.RemoteViews
 import com.omniformat.app.MainActivity
 import com.omniformat.app.R
 import com.omniformat.app.data.preferences.UserPreferencesRepository
+import com.omniformat.app.domain.model.AppDistribution
 import com.omniformat.app.domain.model.AppLanguage
 import com.omniformat.app.domain.model.ToolWorkspaceId
 import com.omniformat.app.ui.theme.stringsForLanguage
@@ -83,13 +84,7 @@ class OmniQuickWidgetProvider : AppWidgetProvider() {
                 return stringsForLanguage(language).uiCraft.heroTrustBadge
             }
             if (!hideFilename) return trimmed
-            return when (language) {
-                AppLanguage.ZH_CN -> "已完成最近一次离线转换（已隐藏文件名）"
-                AppLanguage.ZH_TW -> "已完成最近一次離線轉換（已隱藏檔名）"
-                AppLanguage.EN -> "Latest offline conversion complete (filename hidden)"
-                AppLanguage.KO -> "최근 오프라인 변환 완료 (파일 이름 숨김)"
-                AppLanguage.JA -> "最新のオフライン変換が完了しました（ファイル名非表示）"
-            }
+            return stringsForLanguage(language).v140.widgetHiddenSummary
         }
 
         private fun readLatestStatus(context: Context): String {
@@ -126,11 +121,21 @@ class OmniQuickWidgetProvider : AppWidgetProvider() {
             val strings = runCatching {
                 stringsForLanguage(UserPreferencesRepository(context.applicationContext).getAppLanguage())
             }.getOrNull()
+            val secondWorkspace = if (AppDistribution.hasOfflineOcr) {
+                ToolWorkspaceId.WORKFLOW_OCR
+            } else {
+                ToolWorkspaceId.WORKFLOW_PDF_MERGE
+            }
             views.setTextViewText(R.id.widget_status, statusText)
             if (strings != null) {
+                val secondTitle = if (AppDistribution.hasOfflineOcr) {
+                    strings.ocr.toolWsOcrTitle
+                } else {
+                    strings.toolsWfPdfMergeTitle
+                }
                 views.setTextViewText(R.id.widget_btn_import, strings.importButton)
-                views.setTextViewText(R.id.widget_btn_ocr, strings.ocr.toolWsOcrTitle.take(12))
-                views.setTextViewText(R.id.widget_btn_watermark, strings.track1.toolWsPdfWatermarkTitle.take(12))
+                views.setTextViewText(R.id.widget_btn_ocr, secondTitle)
+                views.setTextViewText(R.id.widget_btn_watermark, strings.track1.toolWsPdfWatermarkTitle)
             }
 
             val homeIntent = Intent(context, MainActivity::class.java).apply {
@@ -159,7 +164,7 @@ class OmniQuickWidgetProvider : AppWidgetProvider() {
                 PendingIntent.getActivity(
                     context,
                     RC_OCR,
-                    OmniShortcutManager.buildWorkspaceIntent(context, ToolWorkspaceId.WORKFLOW_OCR),
+                    OmniShortcutManager.buildWorkspaceIntent(context, secondWorkspace),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
             )

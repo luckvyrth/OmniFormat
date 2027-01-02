@@ -1,9 +1,0 @@
-<resources>
-    <string name="app_name">OmniFormat</string>
-    <string name="qs_tile_label">OmniFormat</string>
-    <string name="widget_description">One-tap Quick Import, Offline OCR, and PDF Watermark</string>
-    <string name="widget_btn_import">Import</string>
-    <string name="widget_btn_ocr">OCR</string>
-    <string name="widget_btn_watermark">Watermark</string>
-    <string name="widget_idle_status">93 offline formats · Ready to convert</string>
-</resources>

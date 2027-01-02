@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
@@ -20,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
@@ -33,6 +35,7 @@ import com.omniformat.app.domain.model.LiquidGlassLevel
 import com.omniformat.app.domain.model.SliderStyle
 import com.omniformat.app.domain.model.ThemeMode
 import com.omniformat.app.domain.model.TileStyle
+import com.omniformat.app.ui.components.rememberReducedMotion
 
 @Immutable
 data class OmniThemeState(
@@ -73,7 +76,13 @@ data class OmniExtendedColors(
     val liquidGlassLevel: LiquidGlassLevel,
     val cardCornerRadiusDp: Float,
     val tileStyle: TileStyle = TileStyle.STAMP_SLOT,
-    val sliderStyle: SliderStyle = SliderStyle.SEA_WAVE
+    val sliderStyle: SliderStyle = SliderStyle.SEA_WAVE,
+    val accentInk: Color = IosBlue,
+    val accentContainer: Color = IosBlue.copy(alpha = 0.14f),
+    val accentOutline: Color = Color.Transparent,
+    val dangerInk: Color = IosRed,
+    val dangerContainer: Color = IosRed.copy(alpha = 0.12f),
+    val subtleBorder: Color = HairlineLight
 )
 
 val LocalOmniColors = staticCompositionLocalOf {
@@ -93,9 +102,22 @@ val LocalOmniColors = staticCompositionLocalOf {
         warning = IosOrange,
         isDark = false,
         liquidGlassLevel = LiquidGlassLevel.STANDARD,
-        cardCornerRadiusDp = 28f
+        cardCornerRadiusDp = 28f,
+        accentInk = IosBlue,
+        accentContainer = IosBlue.copy(alpha = 0.13f),
+        accentOutline = Color.Transparent,
+        dangerInk = IosRed,
+        dangerContainer = IosRed.copy(alpha = 0.12f),
+        subtleBorder = HairlineLight
     )
 }
+
+private fun accessibleOnColor(background: Color, darkInk: Color = Color(0xFF10131A)): Color =
+    if (contrastRatio(background, Color.White) >= contrastRatio(background, darkInk)) {
+        Color.White
+    } else {
+        darkInk
+    }
 
 private fun buildLightColorScheme(primary: Color) = run {
     val onPrimary = if (primary.luminance() > 0.60f) Color(0xFF111827) else Color.White
@@ -105,7 +127,7 @@ private fun buildLightColorScheme(primary: Color) = run {
         primaryContainer = primary.copy(alpha = 0.14f),
         onPrimaryContainer = primary,
         secondary = IosIndigo,
-        onSecondary = Color.White,
+        onSecondary = accessibleOnColor(IosIndigo),
         secondaryContainer = IosIndigo.copy(alpha = 0.12f),
         onSecondaryContainer = IosIndigo,
         background = IosLightBackground,
@@ -115,7 +137,7 @@ private fun buildLightColorScheme(primary: Color) = run {
         surfaceVariant = IosLightSecondaryCard,
         onSurfaceVariant = TextSecondaryLight,
         error = IosRed,
-        onError = Color.White,
+        onError = accessibleOnColor(IosRed),
         outline = HairlineLight
     )
 }
@@ -128,7 +150,7 @@ private fun buildDarkColorScheme(primary: Color) = run {
         primaryContainer = primary.copy(alpha = 0.22f),
         onPrimaryContainer = primary,
         secondary = IosIndigoDark,
-        onSecondary = Color.White,
+        onSecondary = accessibleOnColor(IosIndigoDark),
         secondaryContainer = IosIndigoDark.copy(alpha = 0.22f),
         onSecondaryContainer = IosIndigoDark,
         background = IosDarkBackground,
@@ -138,7 +160,7 @@ private fun buildDarkColorScheme(primary: Color) = run {
         surfaceVariant = IosDarkSecondaryCard,
         onSurfaceVariant = TextSecondaryDark,
         error = IosRedDark,
-        onError = Color.White,
+        onError = accessibleOnColor(IosRedDark),
         outline = HairlineDark
     )
 }
@@ -241,7 +263,7 @@ fun buildDuotonePalette(
         }
     }
 
-    val onPrimary = if (contrastRatio(clash, base) >= 2.8f) {
+    val onPrimary = if (contrastRatio(clash, base) >= 4.5f) {
         base
     } else if (contrastRatio(clash, Color.White) >= contrastRatio(clash, Color(0xFF111214))) {
         Color.White
@@ -250,7 +272,14 @@ fun buildDuotonePalette(
     }
 
     val primaryContainer = clash.copy(alpha = if (effectiveIsDark) 0.24f else 0.16f)
-    val onPrimaryContainer = if (contrastRatio(card, clash) >= 2.8f) clash else onSurface
+    val onPrimaryContainer = if (
+        contrastRatio(card, clash) >= 4.5f &&
+        contrastRatio(primaryContainer.compositeOver(card), clash) >= 4.5f
+    ) {
+        clash
+    } else {
+        onSurface
+    }
     val primaryOutlineColor = if (contrastRatio(card, clash) < 2.0f) {
         onSurface.copy(alpha = 0.28f)
     } else {
@@ -260,7 +289,8 @@ fun buildDuotonePalette(
     val hairline = onSurface.copy(alpha = if (effectiveIsDark) 0.16f else 0.13f)
     val glassBorder = onSurface.copy(alpha = if (effectiveIsDark) 0.22f else 0.16f)
     val sheetBorderTop = onSurface.copy(alpha = if (effectiveIsDark) 0.28f else 0.18f)
-    val errorColor = if (effectiveIsDark) IosRedDark else IosRed
+    val errorColor = onPrimaryContainer
+    val onErrorColor = accessibleOnColor(errorColor)
 
     val scheme = if (effectiveIsDark) {
         darkColorScheme(
@@ -279,7 +309,9 @@ fun buildDuotonePalette(
             surfaceVariant = secondaryCard,
             onSurfaceVariant = onSurfaceVariant,
             error = errorColor,
-            onError = Color.White,
+            onError = onErrorColor,
+            errorContainer = primaryContainer,
+            onErrorContainer = onPrimaryContainer,
             outline = hairline
         )
     } else {
@@ -299,7 +331,9 @@ fun buildDuotonePalette(
             surfaceVariant = secondaryCard,
             onSurfaceVariant = onSurfaceVariant,
             error = errorColor,
-            onError = Color.White,
+            onError = onErrorColor,
+            errorContainer = primaryContainer,
+            onErrorContainer = onPrimaryContainer,
             outline = hairline
         )
     }
@@ -316,13 +350,23 @@ fun buildDuotonePalette(
         sheetCardBackground = sheetCard,
         sheetBorderTop = sheetBorderTop,
         sheetScrim = Color(0x88000000),
-        success = clash,
-        warning = clash,
+        success = onPrimaryContainer,
+        warning = onPrimaryContainer,
         isDark = effectiveIsDark,
         isDuotoneTheme = true,
         primaryOutlineColor = primaryOutlineColor,
         liquidGlassLevel = liquidGlassLevel,
-        cardCornerRadiusDp = cardCornerRadiusDp
+        cardCornerRadiusDp = cardCornerRadiusDp,
+        accentInk = onPrimaryContainer,
+        accentContainer = primaryContainer,
+        accentOutline = if (primaryOutlineColor != Color.Transparent) {
+            primaryOutlineColor
+        } else {
+            onPrimaryContainer.copy(alpha = 0.45f)
+        },
+        dangerInk = onPrimaryContainer,
+        dangerContainer = primaryContainer,
+        subtleBorder = hairline
     )
 
     return DuotonePalette(
@@ -358,9 +402,7 @@ internal fun buildStyledPalette(
         ColorStyle.MONOCHROME -> if (darkTheme) Color(0xFFECEFF6) else Color(0xFF14171F)
     }
     val darkInk = Color(0xFF10131A)
-    // Prefer crisp white text on classic saturated accents (e.g. iOS Blue #007AFF = 4.02:1),
-    // switching to dark ink on high-luminance bright/pastel primaries (e.g. Dark Emerald #34C759, Dark Monochrome).
-    val onPrimary = if (contrastRatio(primary, Color.White) >= 3.3f) Color.White else darkInk
+    val onPrimary = accessibleOnColor(primary, darkInk)
 
     val bg: Color
     val card: Color
@@ -474,7 +516,16 @@ internal fun buildStyledPalette(
         darkTheme -> primary.copy(alpha = 0.22f)
         else -> primary.copy(alpha = 0.13f)
     }
-    val onPrimaryContainer = if (isMono) onBg else primary
+    val onPrimaryContainer = if (
+        isMono ||
+        contrastRatio(card, primary) < 4.5f ||
+        contrastRatio(primaryContainer.compositeOver(card), primary) < 4.5f
+    ) {
+        onBg
+    } else {
+        primary
+    }
+    val onSecondaryContainer = if (contrastRatio(card, secondary) >= 4.5f) secondary else onBg
 
     val scheme = if (darkTheme) {
         darkColorScheme(
@@ -483,9 +534,9 @@ internal fun buildStyledPalette(
             primaryContainer = primaryContainer,
             onPrimaryContainer = onPrimaryContainer,
             secondary = secondary,
-            onSecondary = Color.White,
+            onSecondary = accessibleOnColor(secondary, darkInk),
             secondaryContainer = secondary.copy(alpha = 0.20f),
-            onSecondaryContainer = secondary,
+            onSecondaryContainer = onSecondaryContainer,
             background = bg,
             onBackground = onBg,
             surface = card,
@@ -493,7 +544,7 @@ internal fun buildStyledPalette(
             surfaceVariant = secondaryCard,
             onSurfaceVariant = onSurfaceVar,
             error = IosRedDark,
-            onError = Color.White,
+            onError = accessibleOnColor(IosRedDark, darkInk),
             outline = divider
         )
     } else {
@@ -503,9 +554,9 @@ internal fun buildStyledPalette(
             primaryContainer = primaryContainer,
             onPrimaryContainer = onPrimaryContainer,
             secondary = secondary,
-            onSecondary = Color.White,
+            onSecondary = accessibleOnColor(secondary, darkInk),
             secondaryContainer = secondary.copy(alpha = 0.12f),
-            onSecondaryContainer = secondary,
+            onSecondaryContainer = onSecondaryContainer,
             background = bg,
             onBackground = onBg,
             surface = card,
@@ -513,7 +564,7 @@ internal fun buildStyledPalette(
             surfaceVariant = secondaryCard,
             onSurfaceVariant = onSurfaceVar,
             error = IosRed,
-            onError = Color.White,
+            onError = accessibleOnColor(IosRed, darkInk),
             outline = divider
         )
     }
@@ -531,13 +582,27 @@ internal fun buildStyledPalette(
         sheetBorderTop = if (darkTheme) Color(0x28FFFFFF) else Color(0x1C3C3C43),
         sheetScrim = if (darkTheme) Color(0x7A000000) else Color(0x33000000),
         success = if (isMono) onBg else if (darkTheme) IosEmeraldDark else IosEmerald,
-        warning = if (isMono) onSurfaceVar else IosOrange,
+        warning = if (isMono) onSurfaceVar else if (darkTheme) IosOrangeDark else IosOrange,
         isDark = darkTheme,
         isDuotoneTheme = false,
         isMonochromeStyle = isMono,
         primaryOutlineColor = Color.Transparent,
         liquidGlassLevel = liquidGlassLevel,
-        cardCornerRadiusDp = cardCornerRadiusDp
+        cardCornerRadiusDp = cardCornerRadiusDp,
+        accentInk = onPrimaryContainer,
+        accentContainer = primaryContainer,
+        accentOutline = if (isMono) {
+            onBg.copy(alpha = if (darkTheme) 0.32f else 0.24f)
+        } else {
+            primary.copy(alpha = if (darkTheme) 0.42f else 0.32f)
+        },
+        dangerInk = if (isMono) onBg else if (darkTheme) IosRedDark else IosRed,
+        dangerContainer = if (isMono) {
+            onBg.copy(alpha = if (darkTheme) 0.14f else 0.08f)
+        } else {
+            (if (darkTheme) IosRedDark else IosRed).copy(alpha = if (darkTheme) 0.20f else 0.12f)
+        },
+        subtleBorder = divider
     )
 
     return DuotonePalette(
@@ -652,7 +717,13 @@ fun OmniFormatTheme(
                 isMonochromeStyle = false,
                 primaryOutlineColor = Color.Transparent,
                 liquidGlassLevel = liquidGlassLevel,
-                cardCornerRadiusDp = cardCornerRadiusDp
+                cardCornerRadiusDp = cardCornerRadiusDp,
+                accentInk = targetColorScheme.onPrimaryContainer,
+                accentContainer = targetColorScheme.primaryContainer,
+                accentOutline = targetColorScheme.primary.copy(alpha = 0.42f),
+                dangerInk = targetColorScheme.error,
+                dangerContainer = targetColorScheme.errorContainer,
+                subtleBorder = HairlineDark
             )
             else -> OmniExtendedColors(
                 cardBackground = targetColorScheme.surface,
@@ -673,13 +744,22 @@ fun OmniFormatTheme(
                 isMonochromeStyle = false,
                 primaryOutlineColor = Color.Transparent,
                 liquidGlassLevel = liquidGlassLevel,
-                cardCornerRadiusDp = cardCornerRadiusDp
+                cardCornerRadiusDp = cardCornerRadiusDp,
+                accentInk = targetColorScheme.onPrimaryContainer,
+                accentContainer = targetColorScheme.primaryContainer,
+                accentOutline = targetColorScheme.primary.copy(alpha = 0.32f),
+                dangerInk = targetColorScheme.error,
+                dangerContainer = targetColorScheme.errorContainer,
+                subtleBorder = HairlineLight
             )
         }
     }
 
     // G5 smooth theme crossfade for primary, background, and surface transitions
-    val animSpec = remember { tween<Color>(durationMillis = 220, easing = FastOutSlowInEasing) }
+    val reducedMotion = rememberReducedMotion()
+    val animSpec = remember(reducedMotion) {
+        if (reducedMotion) snap<Color>() else tween<Color>(durationMillis = 220, easing = FastOutSlowInEasing)
+    }
     val animBg by animateColorAsState(targetColorScheme.background, animSpec, label = "theme_bg")
     val animSurface by animateColorAsState(targetColorScheme.surface, animSpec, label = "theme_surface")
     val animPrimary by animateColorAsState(targetColorScheme.primary, animSpec, label = "theme_primary")
@@ -702,8 +782,8 @@ fun OmniFormatTheme(
 
     val view = LocalView.current
     if (!view.isInEditMode) {
-        LaunchedEffect(view, effectiveIsDark) {
-            val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
+        androidx.compose.runtime.SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
             WindowCompat.getInsetsController(window, view).apply {
                 isAppearanceLightStatusBars = !effectiveIsDark
                 isAppearanceLightNavigationBars = !effectiveIsDark

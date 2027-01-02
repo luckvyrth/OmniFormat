@@ -35,6 +35,7 @@ import com.omniformat.app.data.engine.VideoToolbox
 import com.omniformat.app.data.io.FormatSniffer
 import com.omniformat.app.data.io.MediaStoreOutputWriter
 import com.omniformat.app.data.preferences.UserPreferencesRepository
+import com.omniformat.app.domain.model.AppDistribution
 import com.omniformat.app.domain.model.ConversionTask
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.ImageEditOptions
@@ -51,6 +52,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -318,6 +320,11 @@ class Stage2DevilSampleInstrumentedTest {
                     assertFalse("Zip-Slip traversal entry must NEVER survive repack: $names", names.any { it.contains("..") })
                     assertTrue("Safe entry should remain: $names", names.any { it.endsWith("ok.txt") })
                 }
+            } catch (e: com.omniformat.app.domain.model.ConversionException) {
+                assertTrue(
+                    "Expected ArchivePathTraversal, got: ${e.error}",
+                    e.error == com.omniformat.app.domain.model.ConversionError.ArchivePathTraversal
+                )
             } catch (e: IllegalArgumentException) {
                 val msg = e.message.orEmpty()
                 assertTrue(
@@ -466,6 +473,7 @@ class Stage2DevilSampleInstrumentedTest {
 
     @Test
     fun devil5_dataSubtitlesAndCoordinatorMultiHopScannedPdfToEpubAndMixedOcr(): Unit = runBlocking {
+        Assume.assumeTrue("Requires full flavor with offline OCR", AppDistribution.hasOfflineOcr)
         val dir = File(context.cacheDir, "devil_coord").apply { mkdirs() }
         val createdUris = mutableListOf<android.net.Uri>()
         try {
@@ -523,6 +531,7 @@ class Stage2DevilSampleInstrumentedTest {
                     imagePrivacyEngine = ImagePrivacyAndLivePhotoEngine(),
                     imageConverter = ImageConverter()
                 ),
+                barcodeCodecEngine = com.omniformat.app.data.engine.BarcodeCodecEngine(context),
                 pipelineExecutor = com.omniformat.app.data.engine.PipelineExecutor(
                     imageConverter = ImageConverter(),
                     documentConverter = docConverter,
@@ -600,6 +609,11 @@ class Stage2DevilSampleInstrumentedTest {
             var encMsg = ""
             try {
                 coordinator.execute(encOcrTask) {}
+            } catch (e: com.omniformat.app.domain.model.ConversionException) {
+                encMsg = com.omniformat.app.ui.theme.ConversionErrorFormatter.format(
+                    e.error,
+                    com.omniformat.app.domain.model.AppLanguage.ZH_CN
+                )
             } catch (e: IllegalStateException) {
                 encMsg = e.message.orEmpty()
             }
@@ -659,15 +673,34 @@ class Stage2DevilSampleInstrumentedTest {
 
     @Test
     fun devil6_realSystemFontsAndMultiScriptJapaneseKoreanOcr(): Unit = runBlocking {
+        Assume.assumeTrue("Requires full flavor with offline OCR", AppDistribution.hasOfflineOcr)
         val dir = File(context.cacheDir, "devil_b1_b2").apply { mkdirs() }
         try {
-            // 1. Verify zero INTERNET permission even after bundling Japanese + Korean ML Kit models
-            val pkgInfo = context.packageManager.getPackageInfo(
-                context.packageName,
-                android.content.pm.PackageManager.GET_PERMISSIONS
+            // 1. Verify zero datatransport components & allowBackup=false even after bundling Japanese + Korean ML Kit models
+            assertEquals(
+                "allowBackup must remain disabled",
+                0,
+                context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_ALLOW_BACKUP
             )
-            val perms = pkgInfo.requestedPermissions?.toSet().orEmpty()
-            assertFalse("App must NEVER request INTERNET permission: $perms", "android.permission.INTERNET" in perms)
+            val compFlags = android.content.pm.PackageManager.GET_SERVICES or
+                android.content.pm.PackageManager.GET_RECEIVERS
+            val pkgInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(compFlags.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, compFlags)
+            }
+            val dtServices = pkgInfo.services.orEmpty()
+                .mapNotNull { it.name }
+                .filter { it.contains("datatransport", ignoreCase = true) }
+            val dtReceivers = pkgInfo.receivers.orEmpty()
+                .mapNotNull { it.name }
+                .filter { it.contains("datatransport", ignoreCase = true) }
+            assertTrue("Unexpected datatransport services: $dtServices", dtServices.isEmpty())
+            assertTrue("Unexpected datatransport receivers: $dtReceivers", dtReceivers.isEmpty())
 
             // 2. Real Android system TTF -> WOFF -> TTF roundtrip + Android Typeface.createFromFile() validation
             val fontConverter = FontConverter()

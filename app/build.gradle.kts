@@ -1,4 +1,16 @@
+import org.gradle.api.provider.Property
+import org.gradle.api.provider.ValueSource
+import org.gradle.api.provider.ValueSourceParameters
+import java.io.File
 import java.util.Properties
+
+abstract class FileExistsValueSource : ValueSource<Boolean, FileExistsValueSource.Parameters> {
+    interface Parameters : ValueSourceParameters {
+        val filePath: Property<String>
+    }
+
+    override fun obtain(): Boolean = File(parameters.filePath.get()).isFile
+}
 
 plugins {
     alias(libs.plugins.android.application)
@@ -14,12 +26,32 @@ android {
     defaultConfig {
         applicationId = "com.omniformat.app"
         minSdk = 28
-        targetSdk = 35
-        // SemVer encoded: MAJOR * 10000 + MINOR * 100 + PATCH (e.g. 1.3.0 -> 10300)
-        versionCode = 10300
-        versionName = "1.3.0"
+        targetSdk = 36
+        // SemVer encoded: MAJOR * 10000 + MINOR * 100 + PATCH (e.g. 1.4.0 -> 10400)
+        versionCode = 10400
+        versionName = "1.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("full") {
+            dimension = "distribution"
+            isDefault = true
+            buildConfigField("boolean", "IS_FOSS_FLAVOR", "false")
+            buildConfigField("boolean", "HAS_OFFLINE_OCR", "true")
+            buildConfigField("boolean", "HAS_RAR_SUPPORT", "true")
+            buildConfigField("boolean", "HAS_IN_APP_UPDATER", "true")
+            proguardFile("src/full/proguard-rules-full.pro")
+        }
+        create("foss") {
+            dimension = "distribution"
+            buildConfigField("boolean", "IS_FOSS_FLAVOR", "true")
+            buildConfigField("boolean", "HAS_OFFLINE_OCR", "false")
+            buildConfigField("boolean", "HAS_RAR_SUPPORT", "false")
+            buildConfigField("boolean", "HAS_IN_APP_UPDATER", "false")
+        }
     }
 
     dependenciesInfo {
@@ -38,35 +70,49 @@ android {
         }
     }
 
-    val keystorePropsFile = rootProject.file("keystore.properties")
+    val keystorePropsFile = rootProject.layout.projectDirectory.file("keystore.properties")
+    val keystorePropsText = providers.fileContents(keystorePropsFile).asText.orNull
     val keystoreProps = Properties().apply {
-        if (keystorePropsFile.isFile) {
-            keystorePropsFile.inputStream().use { load(it) }
+        if (!keystorePropsText.isNullOrBlank()) {
+            keystorePropsText.reader().use { load(it) }
         }
     }
     val releaseStorePath = keystoreProps.getProperty("storeFile")
-        ?: System.getenv("OMNI_KEYSTORE_PATH")
+        ?: providers.environmentVariable("OMNI_KEYSTORE_PATH").orNull
     val releaseStorePassword = keystoreProps.getProperty("storePassword")
-        ?: System.getenv("OMNI_KEYSTORE_PASSWORD")
+        ?: providers.environmentVariable("OMNI_KEYSTORE_PASSWORD").orNull
     val releaseKeyAlias = keystoreProps.getProperty("keyAlias")
-        ?: System.getenv("OMNI_KEY_ALIAS")
+        ?: providers.environmentVariable("OMNI_KEY_ALIAS").orNull
     val releaseKeyPassword = keystoreProps.getProperty("keyPassword")
-        ?: System.getenv("OMNI_KEY_PASSWORD")
-    val hasReleaseSigning = !releaseStorePath.isNullOrBlank() &&
+        ?: providers.environmentVariable("OMNI_KEY_PASSWORD").orNull
+    val resolvedStoreFile = releaseStorePath?.takeIf { it.isNotBlank() }?.let {
+        rootProject.layout.projectDirectory.file(it).asFile
+    }
+    val storeFileExists = resolvedStoreFile?.let { candidate ->
+        providers.of(FileExistsValueSource::class) {
+            parameters.filePath.set(candidate.absolutePath)
+        }.orNull == true
+    } == true
+    val hasReleaseSigning = resolvedStoreFile != null &&
         !releaseStorePassword.isNullOrBlank() &&
         !releaseKeyAlias.isNullOrBlank() &&
         !releaseKeyPassword.isNullOrBlank() &&
-        file(releaseStorePath).isFile
+        storeFileExists
+    val allowDebugReleaseSign =
+        providers.gradleProperty("allowDebugReleaseSign").orNull.equals("true", ignoreCase = true) ||
+            providers.environmentVariable("OMNI_ALLOW_DEBUG_RELEASE_SIGN").orNull.equals("true", ignoreCase = true)
 
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
-                storeFile = file(releaseStorePath!!)
+                storeFile = resolvedStoreFile
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
-                enableV1Signing = true
+                // minSdk = 28 supports APK Signature Scheme v2/v3; legacy JAR v1 signing is unneeded.
+                enableV1Signing = false
                 enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -75,10 +121,10 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            signingConfig = when {
+                hasReleaseSigning -> signingConfigs.getByName("release")
+                allowDebugReleaseSign -> signingConfigs.getByName("debug")
+                else -> null
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -94,6 +140,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -109,6 +156,10 @@ android {
             // Picnic/SIKE lookup tables pulled in transitively by pdfbox-android;
             // AES-128/256 PDF encryption & decryption remain 100% intact.
             excludes += "org/bouncycastle/pqc/**"
+            // Strip unused Apache Commons Codec Beider-Morse phonetic tables and
+            // kotlinx.coroutines debugger probe metadata.
+            excludes += "org/apache/commons/codec/language/bm/**"
+            excludes += "DebugProbesKt.bin"
         }
     }
 }
@@ -138,16 +189,17 @@ dependencies {
     implementation(libs.commons.compress)
     implementation(libs.tukaani.xz)
     implementation(libs.zip4j)
-    implementation(libs.junrar)
+    "fullImplementation"(libs.junrar)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.commonmark)
     implementation(libs.androidsvg)
     implementation(libs.pdfbox.android)
     implementation(libs.ffmpeg.kit.full.gpl)
-    implementation(libs.mlkit.text.recognition.chinese)
-    implementation(libs.mlkit.text.recognition.japanese)
-    implementation(libs.mlkit.text.recognition.korean)
+    "fullImplementation"(libs.mlkit.text.recognition.chinese)
+    "fullImplementation"(libs.mlkit.text.recognition.japanese)
+    "fullImplementation"(libs.mlkit.text.recognition.korean)
     implementation(libs.brotli.dec)
+    implementation(libs.zxing.core)
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.ext.junit)

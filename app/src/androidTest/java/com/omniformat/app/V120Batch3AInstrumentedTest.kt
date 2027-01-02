@@ -23,6 +23,7 @@ import com.omniformat.app.data.engine.PipelineExecutor
 import com.omniformat.app.data.engine.PrivacySecurityEngine
 import com.omniformat.app.data.engine.SpecializedDocumentEngine
 import com.omniformat.app.data.engine.VideoToolbox
+import com.omniformat.app.domain.model.AppDistribution
 import com.omniformat.app.domain.model.ConversionPipeline
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.OcrScript
@@ -43,6 +44,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -170,6 +172,7 @@ class V120Batch3AInstrumentedTest {
 
     @Test
     fun test2_threeStepScanEnhancePngOcrWatermarkPdf_preservesSearchableText() = runBlocking {
+        Assume.assumeTrue("Requires full flavor with offline OCR", AppDistribution.hasOfflineOcr)
         val scanImg = File(workDir, "contract_photo.png")
         val bmp = Bitmap.createBitmap(1200, 1600, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)

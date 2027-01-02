@@ -283,7 +283,10 @@ class RouteCPrivacySecurityInstrumentedTest {
             selectedEntries = setOf("docs/contract.txt"),
             onProgress = {}
         )
-        assertTrue("Selective extract display path should report exactly 1 file: ${result.displayPath}", result.displayPath.contains("(1 个文件)"))
+        assertTrue(
+            "Selective extract display path should report exactly 1 file: ${result.displayPath}",
+            result.displayPath.contains("(1 个文件)") || result.displayPath.contains("(1 files)")
+        )
         assertEquals("Contract Payload Alpha".length.toLong(), result.outputSizeBytes)
         // Clean up the created MediaStore entry
         runCatching { context.contentResolver.delete(android.net.Uri.parse(result.contentUriString), null, null) }

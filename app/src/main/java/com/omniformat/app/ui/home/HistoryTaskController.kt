@@ -8,14 +8,19 @@ import com.omniformat.app.data.engine.MediaFileInspector
 import com.omniformat.app.data.history.TaskRepository
 import com.omniformat.app.data.io.MediaStoreOutputWriter
 import com.omniformat.app.data.io.UriCacheRepository
+import com.omniformat.app.domain.model.AppDistribution
+import com.omniformat.app.domain.model.ConversionError
 import com.omniformat.app.domain.model.ConversionPipeline
 import com.omniformat.app.domain.model.ConversionTask
 import com.omniformat.app.domain.model.FileFormat
+import com.omniformat.app.domain.model.ImportedFileItem
 import com.omniformat.app.domain.model.PdfTaskAction
 import com.omniformat.app.domain.model.TaskStatus
 import com.omniformat.app.domain.model.ToolWorkspaceId
 import com.omniformat.app.system.OmniQuickWidgetProvider
+import com.omniformat.app.ui.theme.ConversionErrorFormatter
 import com.omniformat.app.ui.theme.OmniStrings
+import com.omniformat.app.work.ConversionNotifier
 import com.omniformat.app.work.ConversionWorkScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +31,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
@@ -41,9 +48,16 @@ internal enum class StreamCopyResult {
     UNREADABLE
 }
 
+internal data class PendingDeletedTask(
+    val task: ConversionTask,
+    val originalIndex: Int,
+    val deferredCleanupPaths: List<String>
+)
+
 /**
- * Domain controller owning history task management (cancel, delete, batch delete, clear,
- * retry, rename), output continuation handoffs, and bounded offline file inspection.
+ * Domain controller owning history task management (cancel, delete with Undo staging,
+ * batch delete, clear, retry, rename), output continuation handoffs, and bounded offline
+ * file inspection.
  */
 internal class HistoryTaskController(
     private val appContext: Context,
@@ -52,20 +66,23 @@ internal class HistoryTaskController(
     private val taskRepository: TaskRepository,
     private val uriCacheRepository: UriCacheRepository,
     private val workScheduler: ConversionWorkScheduler,
+    private val notifier: ConversionNotifier,
     private val mediaStoreOutputWriter: MediaStoreOutputWriter,
     private val mediaFileInspector: MediaFileInspector,
     private val pipelineSessionId: AtomicLong,
     private val cancelHomeImport: () -> Unit,
     private val deleteUnreferencedStaged: (List<String>) -> Unit,
-    private val importUris: (List<Uri>, Boolean) -> Unit,
+    private val importUris: (List<Uri>, Boolean, Boolean) -> Unit,
     private val openToolWorkspace: (ToolWorkspaceId) -> Unit,
-    private val appendToolUris: (List<Uri>) -> Unit,
-    private val showBannerMessage: (String) -> Unit,
-    private val newBanner: (String?) -> BannerEvent?,
+    private val appendToolUris: (List<Uri>, Boolean) -> Unit,
+    private val showBannerMessage: (String, BannerSeverity) -> Unit,
+    private val newBanner: (String?, BannerSeverity, BannerAction?) -> BannerEvent?,
     private val strings: () -> OmniStrings
 ) {
     private val inspectionToken = AtomicLong(0L)
     private var inspectionJob: Job? = null
+    private val pendingDeleteMutex = Mutex()
+    private var pendingDeletedTask: PendingDeletedTask? = null
 
     fun cancelActiveTask(task: ConversionTask) {
         scope.launch {
@@ -86,34 +103,174 @@ internal class HistoryTaskController(
                 if (previous.status == TaskStatus.CONVERTING && siblingActive.isNotEmpty()) {
                     val newJobId = UUID.randomUUID().toString()
                     siblingActive.forEach { sibling ->
-                        taskRepository.update(sibling.id) { it.copy(jobId = newJobId, progress = 0f) }
+                        taskRepository.update(sibling.id) {
+                            guardSiblingJobUpdate(it, newJobId)
+                        }
                     }
                     workScheduler.enqueue(newJobId)
                 }
             }
-            uiState.update { it.copy(bannerEvent = newBanner(s.bannerTaskCancelled(previous.sourceName))) }
+            uiState.update {
+                it.copy(
+                    bannerEvent = newBanner(
+                        s.bannerTaskCancelled(previous.sourceName),
+                        BannerSeverity.INFO,
+                        null
+                    )
+                )
+            }
         }
     }
 
+    fun cancelAllActiveTasks() {
+        scope.launch {
+            val s = strings()
+            val timestamp = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date())
+            val cancelled = taskRepository.cancelAllActive(s.taskCancelledReason, timestamp)
+            if (cancelled.isEmpty()) return@launch
+
+            val pathsToClean = cancelled
+                .flatMap { task ->
+                    task.sourcePaths + listOfNotNull(task.pdfSignImagePath.takeIf { it.isNotBlank() })
+                }
+                .distinct()
+            if (pathsToClean.isNotEmpty()) {
+                deleteUnreferencedStaged(pathsToClean)
+            }
+
+            cancelled.map { it.jobId }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .forEach { jid ->
+                    workScheduler.cancelJob(jid)
+                    notifier.cancel(ConversionNotifier.notificationIdForJob(jid))
+                }
+
+            uiState.update {
+                it.copy(
+                    bannerEvent = newBanner(
+                        s.v131.batchCancelAllBanner(cancelled.size),
+                        BannerSeverity.INFO,
+                        null
+                    )
+                )
+            }
+        }
+    }
+
+    fun pendingProtectedPaths(): Set<String> {
+        val pending = pendingDeletedTask ?: return emptySet()
+        return buildSet {
+            addAll(pending.deferredCleanupPaths)
+            pending.task.beforePreviewPath?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }
+    }
+
+    /**
+     * Deletes a single history item from [TaskRepository] immediately while staging it in memory
+     * so the user can undo the removal before deferred cache cleanup executes.
+     */
     fun deleteHistoryTask(taskId: String) {
         scope.launch {
-            val removedPaths = taskRepository.find(taskId)
-                ?.takeIf { it.status == TaskStatus.FAILED }
-                ?.let { t -> t.sourcePaths + listOfNotNull(t.pdfSignImagePath.takeIf { it.isNotBlank() }) }
-                .orEmpty()
-            taskRepository.delete(taskId)
-            if (removedPaths.isNotEmpty()) {
-                deleteUnreferencedStaged(removedPaths)
+            var safeStalePaths: List<String> = emptyList()
+            var staleBeforePreview: String? = null
+            var deletedForUndo: ConversionTask? = null
+            pendingDeleteMutex.withLock {
+                taskRepository.awaitLoaded()
+                val snapshot = taskRepository.tasks.value
+                val originalIndex = snapshot.indexOfFirst { it.id == taskId }
+                if (originalIndex < 0) return@launch
+                val target = snapshot[originalIndex]
+                if (!target.status.isActive) {
+                    val deferredPaths = target
+                        .takeIf { it.status == TaskStatus.FAILED }
+                        ?.let { t -> t.sourcePaths + listOfNotNull(t.pdfSignImagePath.takeIf { it.isNotBlank() }) }
+                        .orEmpty()
+                    val prevPending = pendingDeletedTask
+                    pendingDeletedTask = PendingDeletedTask(
+                        task = target,
+                        originalIndex = originalIndex,
+                        deferredCleanupPaths = deferredPaths
+                    )
+                    val keepDeferred = deferredPaths.toHashSet()
+                    safeStalePaths = prevPending?.deferredCleanupPaths
+                        .orEmpty()
+                        .filterNot { it in keepDeferred }
+                    staleBeforePreview = prevPending?.task?.beforePreviewPath
+                    deletedForUndo = target
+                }
+                taskRepository.delete(taskId, preserveBeforePreview = !target.status.isActive)
             }
-            val latestCompleted = taskRepository.tasks.value
-                .firstOrNull { it.status == TaskStatus.COMPLETED }
-            if (latestCompleted == null) {
-                OmniQuickWidgetProvider.clearLatestTaskSummary(appContext)
-            } else {
-                val shortOut = latestCompleted.outputDisplayPath.trimEnd('/').substringAfterLast('/')
-                    .ifBlank { latestCompleted.sourceName }
-                OmniQuickWidgetProvider.recordLatestTaskSummary(appContext, "✓ $shortOut")
+            if (safeStalePaths.isNotEmpty()) {
+                deleteUnreferencedStaged(safeStalePaths)
             }
+            staleBeforePreview?.let { path ->
+                taskRepository.purgeUnreferencedBeforePreviews(listOf(path))
+            }
+            refreshLatestWidgetSummary()
+            deletedForUndo?.let { deleted ->
+                val s = strings()
+                uiState.update {
+                    it.copy(
+                        bannerEvent = newBanner(
+                            s.v140.bannerTaskDeleted(deleted.sourceName),
+                            BannerSeverity.INFO,
+                            BannerAction.UndoDeleteTask(deleted.id)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /** Restores the staged deleted task back to its original position if [taskId] matches. */
+    fun undoDeleteHistoryTask(taskId: String) {
+        scope.launch {
+            val restored = pendingDeleteMutex.withLock {
+                val pending = pendingDeletedTask ?: return@withLock false
+                if (pending.task.id != taskId) return@withLock false
+                pendingDeletedTask = null
+                taskRepository.restore(pending.task, pending.originalIndex)
+                true
+            }
+            if (!restored) return@launch
+            refreshLatestWidgetSummary()
+            uiState.update { state ->
+                if (state.bannerEvent?.action == BannerAction.UndoDeleteTask(taskId)) {
+                    state.copy(bannerEvent = null)
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
+    /** Cleans up any deferred staged files once the Undo Snackbar expires or is dismissed. */
+    fun finalizePendingDelete() {
+        scope.launch {
+            val (pathsToClean, beforePreviewPath) = pendingDeleteMutex.withLock {
+                val pending = pendingDeletedTask ?: return@withLock emptyList<String>() to null
+                pendingDeletedTask = null
+                pending.deferredCleanupPaths to pending.task.beforePreviewPath
+            }
+            if (pathsToClean.isNotEmpty()) {
+                deleteUnreferencedStaged(pathsToClean)
+            }
+            beforePreviewPath?.let { path ->
+                taskRepository.purgeUnreferencedBeforePreviews(listOf(path))
+            }
+        }
+    }
+
+    private fun refreshLatestWidgetSummary() {
+        val latestCompleted = taskRepository.tasks.value
+            .firstOrNull { it.status == TaskStatus.COMPLETED }
+        if (latestCompleted == null) {
+            OmniQuickWidgetProvider.clearLatestTaskSummary(appContext)
+        } else {
+            val shortOut = latestCompleted.outputDisplayPath.trimEnd('/').substringAfterLast('/')
+                .ifBlank { latestCompleted.sourceName }
+            OmniQuickWidgetProvider.recordLatestTaskSummary(appContext, "✓ $shortOut")
         }
     }
 
@@ -122,10 +279,20 @@ internal class HistoryTaskController(
         if (task.status != TaskStatus.FAILED) return
         scope.launch {
             val s = strings()
-            val needsPassword = task.pdfAction == PdfTaskAction.ENCRYPT_PDF ||
-                task.pdfAction == PdfTaskAction.UNLOCK_PDF
-            if (needsPassword) {
-                uiState.update { it.copy(bannerEvent = newBanner(s.mediaExtras.taskRetryNeedsPassword)) }
+            if (needsPasswordRequired(task)) {
+                uiState.update {
+                    it.copy(
+                        bannerEvent = newBanner(
+                            s.mediaExtras.taskRetryNeedsPassword,
+                            BannerSeverity.ERROR,
+                            null
+                        )
+                    )
+                }
+                return@launch
+            }
+            if (!AppDistribution.hasOfflineOcr && task.isOcrTask) {
+                notifyOcrUnavailable()
                 return@launch
             }
             val filesReady = withContext(Dispatchers.IO) {
@@ -134,24 +301,128 @@ internal class HistoryTaskController(
                     (task.pdfSignImagePath.isBlank() || File(task.pdfSignImagePath).exists())
             }
             if (!filesReady) {
-                uiState.update { it.copy(bannerEvent = newBanner(s.mediaExtras.taskRetrySourceMissing)) }
+                uiState.update {
+                    it.copy(
+                        bannerEvent = newBanner(
+                            s.mediaExtras.taskRetrySourceMissing,
+                            BannerSeverity.ERROR,
+                            null
+                        )
+                    )
+                }
                 return@launch
             }
             val newJobId = UUID.randomUUID().toString()
             val timestamp = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date())
+            var queued = false
+            var blockedForPassword = false
             taskRepository.update(task.id) { current ->
-                if (current.status != TaskStatus.FAILED) current
-                else current.copy(
-                    status = TaskStatus.QUEUED,
-                    progress = 0f,
-                    errorMessage = null,
-                    statusDetail = null,
-                    timestampText = timestamp,
-                    jobId = newJobId
+                queued = false
+                blockedForPassword = false
+                if (current.status != TaskStatus.FAILED) {
+                    current
+                } else if (needsPasswordRequired(current)) {
+                    blockedForPassword = true
+                    current
+                } else {
+                    queued = true
+                    current.copy(
+                        status = TaskStatus.QUEUED,
+                        progress = 0f,
+                        errorMessage = null,
+                        statusDetail = null,
+                        timestampText = timestamp,
+                        jobId = newJobId,
+                        requiresPassword = current.requiresPassword
+                    )
+                }
+            }
+            if (blockedForPassword) {
+                uiState.update {
+                    it.copy(
+                        bannerEvent = newBanner(
+                            s.mediaExtras.taskRetryNeedsPassword,
+                            BannerSeverity.ERROR,
+                            null
+                        )
+                    )
+                }
+                return@launch
+            }
+            if (!queued) return@launch
+            workScheduler.enqueue(newJobId)
+            uiState.update {
+                it.copy(
+                    bannerEvent = newBanner(
+                        s.mediaExtras.taskRetryStarted,
+                        BannerSeverity.INFO,
+                        null
+                    )
                 )
             }
-            workScheduler.enqueue(newJobId)
-            uiState.update { it.copy(bannerEvent = newBanner(s.mediaExtras.taskRetryStarted)) }
+        }
+    }
+
+    fun retryAllFailedTasks() {
+        scope.launch {
+            val s = strings()
+            val allFailed = taskRepository.tasks.value.filter { it.status == TaskStatus.FAILED }
+            if (allFailed.isEmpty()) return@launch
+
+            val candidates = taskRepository.getRetryableFailedTasks()
+            val readyTasks = withContext(Dispatchers.IO) {
+                candidates.filter { task ->
+                    if (needsPasswordRequired(task)) return@filter false
+                    if (!AppDistribution.hasOfflineOcr && task.isOcrTask) return@filter false
+                    task.sourcePaths.isNotEmpty() &&
+                        task.sourcePaths.all { path ->
+                            File(path).let { it.exists() && it.isFile && it.length() > 0L }
+                        } &&
+                        (task.pdfSignImagePath.isBlank() ||
+                            File(task.pdfSignImagePath).let { it.exists() && it.isFile && it.length() > 0L })
+                }
+            }
+
+            val newJobId = UUID.randomUUID().toString()
+            val timestamp = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date())
+            var retriedCount = 0
+            if (readyTasks.isNotEmpty()) {
+                readyTasks.forEach { task ->
+                    var queued = false
+                    taskRepository.update(task.id) { current ->
+                        queued = false
+                        if (current.status != TaskStatus.FAILED || needsPasswordRequired(current)) {
+                            current
+                        } else {
+                            queued = true
+                            current.copy(
+                                status = TaskStatus.QUEUED,
+                                progress = 0f,
+                                errorMessage = null,
+                                statusDetail = null,
+                                timestampText = timestamp,
+                                jobId = newJobId,
+                                requiresPassword = current.requiresPassword
+                            )
+                        }
+                    }
+                    if (queued) retriedCount++
+                }
+                if (retriedCount > 0) {
+                    workScheduler.enqueue(newJobId)
+                }
+            }
+            val skippedCount = (allFailed.size - retriedCount).coerceAtLeast(0)
+            val severity = if (retriedCount > 0) BannerSeverity.INFO else BannerSeverity.ERROR
+            uiState.update {
+                it.copy(
+                    bannerEvent = newBanner(
+                        s.v131.batchRetryFailedBanner(retriedCount, skippedCount),
+                        severity,
+                        null
+                    )
+                )
+            }
         }
     }
 
@@ -159,44 +430,62 @@ internal class HistoryTaskController(
     fun continueTaskToGeneralConvert(task: ConversionTask) {
         val uriStr = task.outputUriString
         if (uriStr.isNullOrBlank()) {
-            showBannerMessage(strings().mediaExtras.taskContinueFileMissing)
+            showBannerMessage(strings().mediaExtras.taskContinueFileMissing, BannerSeverity.ERROR)
             return
         }
         scope.launch {
             val uri = Uri.parse(uriStr)
             val readable = isUriReadable(uri)
             if (!readable) {
-                showBannerMessage(strings().mediaExtras.taskContinueFileMissing)
+                showBannerMessage(strings().mediaExtras.taskContinueFileMissing, BannerSeverity.ERROR)
                 return@launch
             }
-            importUris(listOf(uri), true)
+            importUris(listOf(uri), true, true)
         }
+    }
+
+    private fun notifyOcrUnavailable() {
+        showBannerMessage(
+            ConversionErrorFormatter.format(
+                ConversionError.FeatureUnavailableInFoss("OCR"),
+                uiState.value.appearance.appLanguage
+            ),
+            BannerSeverity.INFO
+        )
     }
 
     /** A1 Seamless output handoff: open target specialized workspace with the completed output pre-staged. */
     fun continueTaskToWorkspace(task: ConversionTask, toolId: ToolWorkspaceId) {
+        if (!AppDistribution.hasOfflineOcr && toolId == ToolWorkspaceId.WORKFLOW_OCR) {
+            notifyOcrUnavailable()
+            return
+        }
         val uriStr = task.outputUriString
         if (uriStr.isNullOrBlank()) {
-            showBannerMessage(strings().mediaExtras.taskContinueFileMissing)
+            showBannerMessage(strings().mediaExtras.taskContinueFileMissing, BannerSeverity.ERROR)
             return
         }
         scope.launch {
             val uri = Uri.parse(uriStr)
             val readable = isUriReadable(uri)
             if (!readable) {
-                showBannerMessage(strings().mediaExtras.taskContinueFileMissing)
+                showBannerMessage(strings().mediaExtras.taskContinueFileMissing, BannerSeverity.ERROR)
                 return@launch
             }
             openToolWorkspace(toolId)
-            appendToolUris(listOf(uri))
+            appendToolUris(listOf(uri), true)
         }
     }
 
     /** A1 Seamless output handoff: safely probe & stage a completed output into a compatible pipeline runner. */
     fun continueTaskToPipeline(task: ConversionTask, pipeline: ConversionPipeline) {
+        if (PipelineFlowController.isBlockedOfflineOcr(pipeline)) {
+            notifyOcrUnavailable()
+            return
+        }
         val uriStr = task.outputUriString
         if (uriStr.isNullOrBlank()) {
-            showBannerMessage(strings().mediaExtras.taskContinueFileMissing)
+            showBannerMessage(strings().mediaExtras.taskContinueFileMissing, BannerSeverity.ERROR)
             return
         }
         val sessionId = pipelineSessionId.incrementAndGet()
@@ -205,13 +494,13 @@ internal class HistoryTaskController(
             val readable = isUriReadable(uri)
             if (!readable) {
                 if (pipelineSessionId.get() == sessionId) {
-                    showBannerMessage(strings().mediaExtras.taskContinueFileMissing)
+                    showBannerMessage(strings().mediaExtras.taskContinueFileMissing, BannerSeverity.ERROR)
                 }
                 return@launch
             }
             if (pipelineSessionId.get() != sessionId) return@launch
 
-            val result = uriCacheRepository.stageUris(listOf(uri))
+            val result = uriCacheRepository.stageUris(listOf(uri), allowInternalFileProvider = true)
             if (pipelineSessionId.get() != sessionId) {
                 deleteUnreferencedStaged(result.imported.mapNotNull { it.cachedPath })
                 return@launch
@@ -226,7 +515,7 @@ internal class HistoryTaskController(
                     val names = (result.unsupportedNames + rejected.map { it.displayName }).joinToString(", ")
                     strings().bannerUnsupported(names)
                 }
-                showBannerMessage(message)
+                showBannerMessage(message, BannerSeverity.ERROR)
                 return@launch
             }
 
@@ -235,30 +524,42 @@ internal class HistoryTaskController(
             var pathsToClean: List<String> = emptyList()
             var committed = false
             uiState.update { state ->
+                committed = false
+                pathsToClean = emptyList()
                 if (pipelineSessionId.get() != sessionId) {
-                    committed = false
-                    pathsToClean = emptyList()
                     state
                 } else {
                     committed = true
-                    val closingHomeSheet = state.showQuickShareSheet || state.showConfigSheet
+                    val qi = state.quickImport
+                    val p = state.pipeline
+                    val closingHomeSheet = qi.showQuickShareSheet || qi.showConfigSheet
                     val oldPendingPaths = if (closingHomeSheet) {
-                        state.pendingImportFiles.mapNotNull { it.cachedPath }
+                        qi.pendingImportFiles.mapNotNull { it.cachedPath }
                     } else {
                         emptyList()
                     }
-                    val oldPipelinePaths = state.pipelineStagedFiles.mapNotNull { it.cachedPath }
+                    val oldPipelinePaths = p.pipelineStagedFiles.mapNotNull { it.cachedPath }
                     pathsToClean = oldPipelinePaths + oldPendingPaths + rejected.mapNotNull { it.cachedPath }
                     state.copy(
-                        isImporting = false,
-                        showQuickShareSheet = false,
-                        showConfigSheet = false,
-                        pendingImportFiles = if (closingHomeSheet) emptyList() else state.pendingImportFiles,
-                        activePipelineForRun = pipeline,
-                        pipelineStagedFiles = accepted,
-                        showPipelineBuilder = false,
-                        editingPipeline = null,
-                        isForkingPipeline = false
+                        secondaryRoutes = OmniBackStack.push(
+                            state.secondaryRoutes.filterNot {
+                                it is OmniRoute.PipelineRunner || it is OmniRoute.PipelineEditor
+                            },
+                            OmniRoute.PipelineRunner(pipeline.id)
+                        ),
+                        quickImport = qi.copy(
+                            isImporting = false,
+                            showQuickShareSheet = false,
+                            showConfigSheet = false,
+                            pendingImportFiles = if (closingHomeSheet) emptyList() else qi.pendingImportFiles
+                        ),
+                        pipeline = p.copy(
+                            activePipelineForRun = pipeline,
+                            pipelineStagedFiles = accepted,
+                            showPipelineBuilder = false,
+                            editingPipeline = null,
+                            isForkingPipeline = false
+                        )
                     )
                 }
             }
@@ -280,6 +581,9 @@ internal class HistoryTaskController(
                     displayPath = task.outputDisplayPath,
                     targetFormat = task.targetFormat
                 )
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                if (err is Error) throw err
             }.onSuccess { renamed ->
                 val cleanBase = renamed.finalFileName.let { name ->
                     val lower = name.lowercase(Locale.ROOT)
@@ -306,12 +610,25 @@ internal class HistoryTaskController(
                     )
                 }
                 uiState.update {
-                    it.copy(bannerEvent = newBanner(strings().bannerRenamed(renamed.finalFileName)))
+                    it.copy(
+                        bannerEvent = newBanner(
+                            strings().bannerRenamed(renamed.finalFileName),
+                            BannerSeverity.SUCCESS,
+                            null
+                        )
+                    )
                 }
             }.onFailure { err ->
-                uiState.update {
+                uiState.update { state ->
                     val s = strings()
-                    it.copy(bannerEvent = newBanner(s.bannerRenameFailed(err.message ?: s.unknownErrorLabel)))
+                    val localized = ConversionErrorFormatter.localizeException(err, state.appearance.appLanguage)
+                    state.copy(
+                        bannerEvent = newBanner(
+                            s.bannerRenameFailed(localized),
+                            BannerSeverity.ERROR,
+                            null
+                        )
+                    )
                 }
             }
         }
@@ -320,16 +637,28 @@ internal class HistoryTaskController(
     fun clearHistoryRecords() {
         if (uiState.value.recentTasks.isEmpty()) return
         scope.launch {
-            val failedPaths = taskRepository.tasks.value
-                .filter { it.status == TaskStatus.FAILED }
-                .flatMap { t -> t.sourcePaths + listOfNotNull(t.pdfSignImagePath.takeIf { it.isNotBlank() }) }
-            taskRepository.clearFinished()
-            if (failedPaths.isNotEmpty()) {
-                deleteUnreferencedStaged(failedPaths)
+            val (failedPaths, pendingPaths) = pendingDeleteMutex.withLock {
+                val pending = pendingDeletedTask
+                pendingDeletedTask = null
+                val failed = taskRepository.tasks.value
+                    .filter { it.status == TaskStatus.FAILED }
+                    .flatMap { t -> t.sourcePaths + listOfNotNull(t.pdfSignImagePath.takeIf { it.isNotBlank() }) }
+                taskRepository.clearFinished()
+                failed to pending?.deferredCleanupPaths.orEmpty()
+            }
+            val cleanup = (failedPaths + pendingPaths).distinct()
+            if (cleanup.isNotEmpty()) {
+                deleteUnreferencedStaged(cleanup)
             }
             OmniQuickWidgetProvider.clearLatestTaskSummary(appContext)
             uiState.update {
-                it.copy(bannerEvent = newBanner(strings().bannerHistoryCleared))
+                it.copy(
+                    bannerEvent = newBanner(
+                        strings().bannerHistoryCleared,
+                        BannerSeverity.INFO,
+                        null
+                    )
+                )
             }
         }
     }
@@ -337,12 +666,23 @@ internal class HistoryTaskController(
     fun deleteHistoryTasks(ids: Set<String>) {
         if (ids.isEmpty()) return
         scope.launch {
-            val failedPaths = taskRepository.tasks.value
-                .filter { it.status == TaskStatus.FAILED && it.id in ids }
-                .flatMap { t -> t.sourcePaths + listOfNotNull(t.pdfSignImagePath.takeIf { it.isNotBlank() }) }
-            taskRepository.deleteFinishedByIds(ids)
-            if (failedPaths.isNotEmpty()) {
-                deleteUnreferencedStaged(failedPaths)
+            val (failedPaths, pendingPaths) = pendingDeleteMutex.withLock {
+                val pending = pendingDeletedTask
+                val droppedPendingPaths = if (pending != null && pending.task.id in ids) {
+                    pendingDeletedTask = null
+                    pending.deferredCleanupPaths
+                } else {
+                    emptyList()
+                }
+                val failed = taskRepository.tasks.value
+                    .filter { it.status == TaskStatus.FAILED && it.id in ids }
+                    .flatMap { t -> t.sourcePaths + listOfNotNull(t.pdfSignImagePath.takeIf { it.isNotBlank() }) }
+                taskRepository.deleteFinishedByIds(ids)
+                failed to droppedPendingPaths
+            }
+            val cleanup = (failedPaths + pendingPaths).distinct()
+            if (cleanup.isNotEmpty()) {
+                deleteUnreferencedStaged(cleanup)
             }
             val remaining = taskRepository.tasks.value.any { !it.status.isActive }
             if (!remaining) {
@@ -365,9 +705,74 @@ internal class HistoryTaskController(
                 uiState = uiState,
                 token = token,
                 currentToken = inspectionToken::get,
-                missingBanner = { newBanner(strings().mediaExtras.taskContinueFileMissing) },
+                missingBanner = {
+                    newBanner(strings().mediaExtras.taskContinueFileMissing, BannerSeverity.ERROR, null)
+                },
                 resolveAndInspect = ::resolveAndInspectTask
             )
+        }
+    }
+
+    fun inspectStagedFile(item: ImportedFileItem) {
+        val token = inspectionToken.incrementAndGet()
+        inspectionJob?.cancel()
+        inspectionJob = scope.launch {
+            uiState.update {
+                if (inspectionToken.get() == token) {
+                    it.copy(isInspectingFile = true, activeInspectionReport = null)
+                } else {
+                    it
+                }
+            }
+            try {
+                val report = withContext(Dispatchers.IO) {
+                    val path = item.cachedPath?.takeIf { it.isNotBlank() } ?: return@withContext null
+                    val file = File(path)
+                    if (!file.exists() || !file.isFile || file.length() <= 0L) return@withContext null
+                    mediaFileInspector.inspect(
+                        file = file,
+                        displayName = item.displayName,
+                        format = item.format
+                    )
+                }
+                if (inspectionToken.get() != token) return@launch
+                uiState.update { state ->
+                    if (inspectionToken.get() != token) {
+                        state
+                    } else if (report != null) {
+                        state.copy(isInspectingFile = false, activeInspectionReport = report)
+                    } else {
+                        state.copy(
+                            isInspectingFile = false,
+                            activeInspectionReport = null,
+                            bannerEvent = newBanner(
+                                strings().mediaExtras.taskContinueFileMissing,
+                                BannerSeverity.ERROR,
+                                null
+                            ) ?: state.bannerEvent
+                        )
+                    }
+                }
+            } catch (cancel: CancellationException) {
+                if (inspectionToken.get() == token) {
+                    uiState.update { it.copy(isInspectingFile = false) }
+                }
+                throw cancel
+            } catch (_: Throwable) {
+                if (inspectionToken.get() == token) {
+                    uiState.update { state ->
+                        state.copy(
+                            isInspectingFile = false,
+                            activeInspectionReport = null,
+                            bannerEvent = newBanner(
+                                strings().mediaExtras.taskContinueFileMissing,
+                                BannerSeverity.ERROR,
+                                null
+                            ) ?: state.bannerEvent
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -462,6 +867,20 @@ internal class HistoryTaskController(
     companion object {
         internal const val MAX_INSPECT_BYTES = 256L * 1024L * 1024L
         private const val COPY_BUFFER_BYTES = 32 * 1024
+
+        internal fun needsPasswordRequired(task: ConversionTask): Boolean =
+            task.requiresPassword ||
+                task.pdfAction == PdfTaskAction.ENCRYPT_PDF ||
+                task.pdfAction == PdfTaskAction.UNLOCK_PDF
+
+        internal fun guardSiblingJobUpdate(
+            sibling: ConversionTask,
+            newJobId: String
+        ): ConversionTask = if (sibling.status.isActive) {
+            sibling.copy(jobId = newJobId, progress = 0f)
+        } else {
+            sibling
+        }
 
         internal fun resolveInspectionDisplayName(task: ConversionTask): String {
             val fromPath = task.outputDisplayPath.trimEnd('/').substringAfterLast('/')

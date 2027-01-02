@@ -1,5 +1,7 @@
 package com.omniformat.app.data.engine
 
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.FileFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -32,14 +34,16 @@ class SubtitleConverter @Inject constructor() {
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
         onProgress(0.15f)
-        require(sourceFile.length() <= MAX_TEXT_FILE_BYTES) {
-            "字幕文件过大（超过 32 MB），不支持作为纯文本解析"
+        if (sourceFile.length() > MAX_TEXT_FILE_BYTES) {
+            throw ConversionException(ConversionError.FileSizeLimitExceeded("32 MB"))
         }
         val raw = DocumentConverter.decodeBytesWithCharsetFallback(sourceFile.readBytes())
         onProgress(0.45f)
 
         val cues = parse(raw, sourceFormat)
-        require(cues.isNotEmpty()) { "未在 ${sourceFormat.label} 中解析到有效时间轴对白或歌词" }
+        if (cues.isEmpty()) {
+            throw ConversionException(ConversionError.InvalidSubtitleData(sourceFormat.label))
+        }
         onProgress(0.75f)
 
         val rendered = render(cues, targetFormat)
@@ -56,7 +60,7 @@ class SubtitleConverter @Inject constructor() {
             FileFormat.LRC -> parseLrc(text)
             FileFormat.SBV -> parseSbv(text)
             FileFormat.TTML -> parseTtml(text)
-            else -> throw IllegalArgumentException("字幕引擎不支持输入格式: ${format.label}")
+            else -> throw ConversionException(ConversionError.UnsupportedConversion(sourceLabel = format.label))
         }
     }
 
@@ -69,7 +73,7 @@ class SubtitleConverter @Inject constructor() {
         FileFormat.SBV -> renderSbv(cues)
         FileFormat.TTML -> renderTtml(cues)
         FileFormat.TXT -> cues.joinToString("\n") { cleanTags(it.text) }
-        else -> throw IllegalArgumentException("字幕引擎不支持输出格式: ${format.label}")
+        else -> throw ConversionException(ConversionError.UnsupportedConversion(targetLabel = format.label))
     }
 
     // ---------------------------------------------------------------- parsers

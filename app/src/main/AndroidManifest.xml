@@ -9,10 +9,6 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
-    <!-- Strictly block transitive ML Kit telemetry from adding network access; OmniFormat stays 100% offline. -->
-    <uses-permission
-        android:name="android.permission.INTERNET"
-        tools:node="remove" />
 
     <queries>
         <package android:name="com.android.filemanager" />
@@ -27,9 +23,11 @@
     <application
         android:name=".OmniFormatApp"
         android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
+        android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"
         android:theme="@style/Theme.OmniFormat">
 
@@ -92,6 +90,10 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/omni_quick_widget_info" />
         </receiver>
+
+        <receiver
+            android:name=".work.ConversionCancelReceiver"
+            android:exported="false" />
 
         <!-- Disable default WorkManager initializer so HiltWorkerFactory is used -->
         <provider

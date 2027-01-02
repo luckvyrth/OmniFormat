@@ -30,7 +30,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,11 +52,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -65,30 +66,35 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.omniformat.app.domain.model.AppDistribution
 import com.omniformat.app.domain.model.ConversionPipeline
 import com.omniformat.app.domain.model.ConversionRecipe
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.MediaCategory
+import com.omniformat.app.domain.model.PipelineStepKind
 import com.omniformat.app.domain.model.ToolWorkspaceId
 import com.omniformat.app.domain.routing.FormatRouter
 import com.omniformat.app.ui.components.AsymmetricSquircleShape
 import com.omniformat.app.ui.components.CompactSpecFormatGrid
 import com.omniformat.app.ui.components.LiquidGlassCapsuleSelector
 import com.omniformat.app.ui.components.OmniBrandIcons
-import com.omniformat.app.ui.components.OmniUiIcons
 import com.omniformat.app.ui.components.OmniCard
+import com.omniformat.app.ui.components.OmniPrimaryButton
+import com.omniformat.app.ui.components.OmniSearchBar
 import com.omniformat.app.ui.components.OmniSelectableTile
 import com.omniformat.app.ui.components.OmniSheetDragHandle
 import com.omniformat.app.ui.components.PipelineSummaryCard
 import com.omniformat.app.ui.components.PrecisionCategoryGrid
 import com.omniformat.app.ui.components.SpecFormatCell
 import com.omniformat.app.ui.components.liquidPressScale
+import com.omniformat.app.ui.components.omniHeading
 import com.omniformat.app.ui.components.pressSurfaceGlow
 import com.omniformat.app.ui.components.resolveAdaptiveTileCornerDp
 import com.omniformat.app.ui.components.sheetBoundaryBorder
 import com.omniformat.app.ui.components.squircleShape
 import com.omniformat.app.ui.theme.LocalOmniColors
 import com.omniformat.app.ui.theme.LocalOmniStrings
+import com.omniformat.app.ui.theme.OmniStrings
 import com.omniformat.app.ui.theme.domainAccentFor
 import kotlinx.coroutines.launch
 
@@ -98,17 +104,38 @@ private enum class ToolsTopTab {
     FLOWS
 }
 
-private data class ToolCategoryShortcut(
-    val toolId: ToolWorkspaceId,
-    val title: String,
-    val searchKeywords: String,
-    val icon: ImageVector
-)
+private fun ToolboxGroupId.tabLabel(strings: OmniStrings): String = when (this) {
+    ToolboxGroupId.FORMATS -> strings.v120.toolsTopTabFormats
+    ToolboxGroupId.MEDIA -> strings.mediaExtras.toolsGroupTabMedia
+    ToolboxGroupId.IMAGE -> strings.mediaExtras.toolsGroupTabImage
+    ToolboxGroupId.PDF_DOC -> strings.mediaExtras.toolsGroupTabDocPdf
+    ToolboxGroupId.UTILITY -> strings.v140.toolsGroupTabUtility
+}
+
+private fun ToolboxGroupId.groupTitle(strings: OmniStrings): String = when (this) {
+    ToolboxGroupId.FORMATS -> strings.v120.toolsTopTabFormats
+    ToolboxGroupId.MEDIA -> strings.toolsGroupMediaTitle
+    ToolboxGroupId.IMAGE -> strings.toolsGroupImageTitle
+    ToolboxGroupId.PDF_DOC -> strings.toolsGroupPdfTitle
+    ToolboxGroupId.UTILITY -> strings.v140.toolsGroupUtilityTitle
+}
+
+private fun MediaCategory.hubToolId(): ToolWorkspaceId = when (this) {
+    MediaCategory.AUDIO -> ToolWorkspaceId.CATEGORY_AUDIO
+    MediaCategory.VIDEO -> ToolWorkspaceId.CATEGORY_VIDEO
+    MediaCategory.IMAGE -> ToolWorkspaceId.CATEGORY_IMAGE
+    MediaCategory.DOCUMENT -> ToolWorkspaceId.CATEGORY_DOCUMENT
+    MediaCategory.SUBTITLE -> ToolWorkspaceId.CATEGORY_SUBTITLE
+    MediaCategory.DATA -> ToolWorkspaceId.CATEGORY_DATA
+    MediaCategory.ARCHIVE -> ToolWorkspaceId.CATEGORY_ARCHIVE
+    MediaCategory.FONT -> ToolWorkspaceId.CATEGORY_FONT
+}
 
 private sealed interface ToolboxGridEntry {
     val stableKey: String
     val title: String
     val searchSubtitle: String
+    val searchKeywords: String
     val icon: ImageVector
     val category: MediaCategory
 
@@ -116,6 +143,7 @@ private sealed interface ToolboxGridEntry {
         val recipe: ConversionRecipe,
         override val title: String,
         override val searchSubtitle: String,
+        override val searchKeywords: String = "",
         override val icon: ImageVector,
         override val category: MediaCategory
     ) : ToolboxGridEntry {
@@ -126,6 +154,7 @@ private sealed interface ToolboxGridEntry {
         val toolId: ToolWorkspaceId,
         override val title: String,
         override val searchSubtitle: String,
+        override val searchKeywords: String = "",
         override val icon: ImageVector,
         override val category: MediaCategory
     ) : ToolboxGridEntry {
@@ -134,7 +163,7 @@ private sealed interface ToolboxGridEntry {
 }
 
 private data class ToolWorkflowGroup(
-    val id: String,
+    val groupId: ToolboxGroupId,
     val tabLabel: String,
     val title: String,
     val workflows: List<ToolboxGridEntry.WorkflowEntry>
@@ -162,6 +191,7 @@ fun ToolsTabContent(
     hasBottomNav: Boolean = true,
     topContentPadding: Dp = 8.dp,
     listState: LazyListState = rememberLazyListState(),
+    recentToolIds: List<ToolWorkspaceId> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val omniColors = LocalOmniColors.current
@@ -169,141 +199,39 @@ fun ToolsTabContent(
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
 
-    val shortcuts = remember(strings) {
-        listOf(
-            ToolCategoryShortcut(
-                toolId = ToolWorkspaceId.CATEGORY_AUDIO,
-                title = strings.toolsAudioTitle,
-                searchKeywords = "MP3 FLAC WAV M4A APE WV TTA",
-                icon = ToolWorkspaceId.CATEGORY_AUDIO.icon()
-            ),
-            ToolCategoryShortcut(
-                toolId = ToolWorkspaceId.CATEGORY_VIDEO,
-                title = strings.toolsVideoTitle,
-                searchKeywords = "MP4 MKV MOV AVI WEBM OGV VOB",
-                icon = ToolWorkspaceId.CATEGORY_VIDEO.icon()
-            ),
-            ToolCategoryShortcut(
-                toolId = ToolWorkspaceId.CATEGORY_IMAGE,
-                title = strings.toolsImageTitle,
-                searchKeywords = "JPG PNG WEBP HEIC AVIF ICO SVG",
-                icon = ToolWorkspaceId.CATEGORY_IMAGE.icon()
-            ),
-            ToolCategoryShortcut(
-                toolId = ToolWorkspaceId.CATEGORY_DOCUMENT,
-                title = strings.toolsDocTitle,
-                searchKeywords = "PDF DOCX DOC XLSX PPTX MD TXT OFD EPUB",
-                icon = ToolWorkspaceId.CATEGORY_DOCUMENT.icon()
-            ),
-            ToolCategoryShortcut(
-                toolId = ToolWorkspaceId.CATEGORY_SUBTITLE,
-                title = strings.toolsSubtitleTitle,
-                searchKeywords = "SRT VTT ASS SSA LRC TTML",
-                icon = ToolWorkspaceId.CATEGORY_SUBTITLE.icon()
-            ),
-            ToolCategoryShortcut(
-                toolId = ToolWorkspaceId.CATEGORY_DATA,
-                title = strings.toolsDataTitle,
-                searchKeywords = "JSON YAML TOML XML CSV TSV VCF ICS",
-                icon = ToolWorkspaceId.CATEGORY_DATA.icon()
-            ),
-            ToolCategoryShortcut(
-                toolId = ToolWorkspaceId.CATEGORY_ARCHIVE,
-                title = strings.toolsArchiveTitle,
-                searchKeywords = "ZIP 7Z RAR TAR GZ TGZ TBZ2 TXZ",
-                icon = ToolWorkspaceId.CATEGORY_ARCHIVE.icon()
-            ),
-            ToolCategoryShortcut(
-                toolId = ToolWorkspaceId.CATEGORY_FONT,
-                title = strings.workflowExtras.toolsFontTitle,
-                searchKeywords = "TTF OTF WOFF WOFF2 TTC",
-                icon = ToolWorkspaceId.CATEGORY_FONT.icon()
-            )
-        )
+    val shortcuts = remember {
+        ToolUiRegistry.categoryDescriptors()
     }
 
     val workflowGroups = remember(strings) {
-        fun wf(id: ToolWorkspaceId, title: String, sub: String) = ToolboxGridEntry.WorkflowEntry(
-            toolId = id,
-            title = title,
-            searchSubtitle = sub,
-            icon = id.icon(),
-            category = id.domainCategory()
-        )
-        listOf(
+        ToolUiRegistry.workflowGroups.map { groupId ->
             ToolWorkflowGroup(
-                id = "media",
-                tabLabel = strings.mediaExtras.toolsGroupTabMedia,
-                title = strings.toolsGroupMediaTitle,
-                workflows = listOf(
-                    wf(ToolWorkspaceId.WORKFLOW_EXTRACT_AUDIO, strings.toolsWfExtractTitle, strings.toolsWfExtractSub),
-                    wf(ToolWorkspaceId.WORKFLOW_VIDEO_GIF, strings.toolsWfGifTitle, strings.toolsWfGifSub),
-                    wf(ToolWorkspaceId.WORKFLOW_VIDEO_MUTE, strings.toolWsVideoMuteTitle, strings.toolWsVideoMuteDesc),
-                    wf(ToolWorkspaceId.WORKFLOW_VIDEO_COMPRESS, strings.toolWsVideoCompressTitle, strings.toolWsVideoCompressDesc),
-                    wf(ToolWorkspaceId.WORKFLOW_VIDEO_FRAMES, strings.toolWsVideoFramesTitle, strings.toolWsVideoFramesDesc),
-                    wf(ToolWorkspaceId.WORKFLOW_VIDEO_SUBTITLE, strings.toolWsVideoSubtitleTitle, strings.toolWsVideoSubtitleDesc),
-                    wf(ToolWorkspaceId.WORKFLOW_MEDIA_TRIM, strings.track1.toolWsMediaTrimTitle, strings.track1.toolWsMediaTrimDesc),
-                    wf(ToolWorkspaceId.WORKFLOW_MEDIA_CONCAT, strings.track1.toolWsMediaConcatTitle, strings.track1.toolWsMediaConcatDesc)
-                )
-            ),
-            ToolWorkflowGroup(
-                id = "image",
-                tabLabel = strings.mediaExtras.toolsGroupTabImage,
-                title = strings.toolsGroupImageTitle,
-                workflows = listOf(
-                    wf(ToolWorkspaceId.WORKFLOW_MERGE_PDF, strings.toolsWfMergePdfTitle, strings.toolsWfMergePdfSub),
-                    wf(ToolWorkspaceId.WORKFLOW_STITCH_IMAGE, strings.toolsWfStitchTitle, strings.toolsWfStitchSub),
-                    wf(ToolWorkspaceId.WORKFLOW_IMAGE_WATERMARK, strings.mediaExtras.toolWsImageWatermarkTitle, strings.mediaExtras.toolWsImageWatermarkDesc),
-                    wf(ToolWorkspaceId.WORKFLOW_IMAGE_GRID, strings.mediaExtras.toolWsImageGridTitle, strings.mediaExtras.toolWsImageGridDesc),
-                    wf(ToolWorkspaceId.WORKFLOW_PRIVACY_REDACT, strings.routeC.toolWsRedactTitle, strings.routeC.toolWsRedactDesc),
-                    wf(ToolWorkspaceId.WORKFLOW_STRIP_EXIF, strings.routeC.toolWsScrubTitle, strings.routeC.toolWsScrubDesc),
-                    wf(ToolWorkspaceId.WORKFLOW_LIVE_PHOTO, strings.toolWsLivePhotoTitle, strings.toolWsLivePhotoDesc)
-                )
-            ),
-            ToolWorkflowGroup(
-                id = "pdf_doc",
-                tabLabel = strings.mediaExtras.toolsGroupTabDocPdf,
-                title = strings.toolsGroupPdfTitle,
-                workflows = listOf(
-                    wf(ToolWorkspaceId.WORKFLOW_DOC_SCAN_ENHANCE, strings.routeB.toolWsScanTitle, strings.routeB.toolWsScanDesc),
-                    wf(ToolWorkspaceId.WORKFLOW_A4_LAYOUT, strings.routeB.toolWsA4Title, strings.routeB.toolWsA4Desc),
-                    wf(ToolWorkspaceId.WORKFLOW_PDF_SIGN, strings.routeB.toolWsSignTitle, strings.routeB.toolWsSignDesc),
-                    wf(ToolWorkspaceId.WORKFLOW_OCR, strings.ocr.toolWsOcrTitle, strings.ocr.toolWsOcrDesc),
-                    wf(ToolWorkspaceId.WORKFLOW_PDF_MERGE, strings.toolsWfPdfMergeTitle, strings.toolsWfPdfMergeSub),
-                    wf(ToolWorkspaceId.WORKFLOW_PDF_SPLIT, strings.toolsWfPdfSplitTitle, strings.toolsWfPdfSplitSub),
-                    wf(ToolWorkspaceId.WORKFLOW_PDF_ORGANIZE, strings.track1.toolWsPdfOrganizeTitle, strings.track1.toolWsPdfOrganizeDesc),
-                    wf(ToolWorkspaceId.WORKFLOW_PDF_PROTECT, strings.track1.toolWsPdfProtectTitle, strings.track1.toolWsPdfProtectDesc),
-                    wf(ToolWorkspaceId.WORKFLOW_PDF_WATERMARK, strings.track1.toolWsPdfWatermarkTitle, strings.track1.toolWsPdfWatermarkDesc),
-                    wf(ToolWorkspaceId.WORKFLOW_PDF_PAGE_NUMBER, strings.mediaExtras.toolWsPdfPageNumTitle, strings.mediaExtras.toolWsPdfPageNumDesc),
-                    wf(ToolWorkspaceId.WORKFLOW_PDF_LONG_IMAGE, strings.toolsWfPdfLongImgTitle, strings.toolsWfPdfLongImgSub),
-                    wf(ToolWorkspaceId.WORKFLOW_PDF_IMAGES, strings.toolsWfPdfImgTitle, strings.toolsWfPdfImgSub),
-                    wf(ToolWorkspaceId.WORKFLOW_PDF_TEXT, strings.toolsWfPdfTxtTitle, strings.toolsWfPdfTxtSub)
-                )
-            ),
-            ToolWorkflowGroup(
-                id = "archive",
-                tabLabel = strings.mediaExtras.toolsGroupTabArchive,
-                title = strings.toolsGroupArchiveTitle,
-                workflows = listOf(
-                    wf(ToolWorkspaceId.WORKFLOW_EXTRACT_ARCHIVE, strings.toolsWfExtractArchiveTitle, strings.toolsWfExtractArchiveSub)
-                )
+                groupId = groupId,
+                tabLabel = groupId.tabLabel(strings),
+                title = groupId.groupTitle(strings),
+                workflows = ToolUiRegistry.visibleWorkflowDescriptors(groupId).map { descriptor ->
+                    ToolboxGridEntry.WorkflowEntry(
+                        toolId = descriptor.id,
+                        title = descriptor.titleProvider(strings),
+                        searchSubtitle = descriptor.descriptionProvider(strings),
+                        searchKeywords = descriptor.searchKeywords,
+                        icon = descriptor.icon,
+                        category = descriptor.domainCategory
+                    )
+                }
             )
-        )
+        }
     }
 
     // 2B: Pin one-tap recipes directly at the TOP of their corresponding Toolbox group
-    val recipeEntriesByGroup = remember(recipes, strings, workflowGroups) {
-        val map = mutableMapOf<String, MutableList<ToolboxGridEntry.RecipeEntry>>()
+    val recipeEntriesByGroup = remember(recipes, strings) {
+        val map = mutableMapOf<ToolboxGroupId, MutableList<ToolboxGridEntry.RecipeEntry>>()
         recipes.forEach { recipe ->
-            val cat = recipe.toolId.domainCategory()
-            val groupId = workflowGroups.firstOrNull { g ->
-                g.workflows.any { it.toolId == recipe.toolId }
-            }?.id ?: when (recipe.toolId) {
-                ToolWorkspaceId.CATEGORY_AUDIO, ToolWorkspaceId.CATEGORY_VIDEO, ToolWorkspaceId.CATEGORY_SUBTITLE -> "media"
-                ToolWorkspaceId.CATEGORY_IMAGE -> "image"
-                ToolWorkspaceId.CATEGORY_ARCHIVE -> "archive"
-                else -> "pdf_doc"
+            if (!AppDistribution.hasOfflineOcr && recipe.toolId == ToolWorkspaceId.WORKFLOW_OCR) {
+                return@forEach
             }
+            val descriptor = ToolUiRegistry.descriptorFor(recipe.toolId)
+            val groupId = ToolUiRegistry.recipeGroupFor(recipe.toolId)
             val title = if (recipe.isBuiltIn) {
                 strings.track2.builtInRecipeName(recipe.builtInKey.orEmpty())
             } else {
@@ -319,8 +247,9 @@ fun ToolsTabContent(
                     recipe = recipe,
                     title = title,
                     searchSubtitle = sub,
-                    icon = recipe.toolId.icon(),
-                    category = cat
+                    searchKeywords = descriptor.searchKeywords,
+                    icon = descriptor.icon,
+                    category = descriptor.domainCategory
                 )
             )
         }
@@ -329,7 +258,7 @@ fun ToolsTabContent(
 
     val combinedGroupItems = remember(workflowGroups, recipeEntriesByGroup) {
         workflowGroups.map { group ->
-            val topRecipes = recipeEntriesByGroup[group.id].orEmpty()
+            val topRecipes = recipeEntriesByGroup[group.groupId].orEmpty()
             topRecipes + group.workflows
         }
     }
@@ -349,10 +278,11 @@ fun ToolsTabContent(
     // Keep Tablet Master-Detail highlight visible when an external shortcut opens a specific tool
     LaunchedEffect(selectedToolId) {
         val id = selectedToolId ?: return@LaunchedEffect
-        if (id.name.startsWith("CATEGORY_")) {
+        val targetGroup = ToolUiRegistry.groupFor(id)
+        if (targetGroup == ToolboxGroupId.FORMATS) {
             onSelectTopTabIdx(ToolsTopTab.FORMATS.ordinal)
         } else {
-            val groupIdx = workflowGroups.indexOfFirst { g -> g.workflows.any { it.toolId == id } }
+            val groupIdx = workflowGroups.indexOfFirst { it.groupId == targetGroup }
             if (groupIdx >= 0) {
                 onSelectTopTabIdx(ToolsTopTab.WORKFLOWS.ordinal)
                 onSelectWorkflowGroupIdx(groupIdx)
@@ -364,16 +294,17 @@ fun ToolsTabContent(
     val normalizedQuery = searchQuery.trim()
     val isSearching = normalizedQuery.isNotEmpty()
 
-    val matchedCategories = remember(shortcuts, normalizedQuery) {
+    val matchedCategories = remember(shortcuts, normalizedQuery, strings) {
         if (normalizedQuery.isEmpty()) {
             shortcuts
         } else {
             shortcuts.filter { cat ->
-                val domain = cat.toolId.domainCategory()
-                cat.title.contains(normalizedQuery, ignoreCase = true) ||
+                val domain = cat.domainCategory
+                cat.titleProvider(strings).contains(normalizedQuery, ignoreCase = true) ||
                     cat.searchKeywords.contains(normalizedQuery, ignoreCase = true) ||
                     FileFormat.entries.any { fmt ->
-                        fmt.category == domain && (
+                        fmt.category == domain &&
+                            (AppDistribution.hasRarSupport || fmt != FileFormat.RAR) && (
                             fmt.label.contains(normalizedQuery, ignoreCase = true) ||
                                 fmt.extension.contains(normalizedQuery, ignoreCase = true)
                             )
@@ -390,7 +321,8 @@ fun ToolsTabContent(
                 combinedGroupItems[idx].filter { entry ->
                     groupMatches ||
                         entry.title.contains(normalizedQuery, ignoreCase = true) ||
-                        entry.searchSubtitle.contains(normalizedQuery, ignoreCase = true)
+                        entry.searchSubtitle.contains(normalizedQuery, ignoreCase = true) ||
+                        (entry.searchKeywords.isNotEmpty() && entry.searchKeywords.contains(normalizedQuery, ignoreCase = true))
                 }
             }
         } else {
@@ -399,10 +331,18 @@ fun ToolsTabContent(
     }
 
     val matchedPipelines = remember(pipelines, normalizedQuery, strings) {
-        if (normalizedQuery.isEmpty()) {
+        val visiblePipelines = if (AppDistribution.hasOfflineOcr) {
             pipelines
         } else {
             pipelines.filter { pipe ->
+                pipe.builtInKey != ConversionPipeline.KEY_SCAN_OCR_WATERMARK &&
+                    pipe.steps.none { it.kind == PipelineStepKind.OFFLINE_OCR }
+            }
+        }
+        if (normalizedQuery.isEmpty()) {
+            visiblePipelines
+        } else {
+            visiblePipelines.filter { pipe ->
                 val title = if (pipe.isBuiltIn) {
                     strings.v120.builtInPipelineName(pipe.builtInKey.orEmpty())
                 } else {
@@ -428,17 +368,20 @@ fun ToolsTabContent(
         matchedToolboxEntries.isNotEmpty() ||
         matchedPipelines.isNotEmpty()
 
+    val recentEntries = remember(recentToolIds) {
+        recentToolIds
+            .distinct()
+            .filter { AppDistribution.hasOfflineOcr || it != ToolWorkspaceId.WORKFLOW_OCR }
+            .take(4)
+            .map { id -> ToolUiRegistry.descriptorFor(id) }
+    }
     val cardShape = remember(omniColors.cardCornerRadiusDp) {
         squircleShape(omniColors.cardCornerRadiusDp)
     }
-    val searchShape = remember(omniColors.cardCornerRadiusDp) {
+    val recentTileShape = remember(omniColors.cardCornerRadiusDp) {
         squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.68f, minDp = 12f, maxDp = 18f))
     }
-    val accentInk = if (omniColors.isDuotoneTheme) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.primary
-    }
+    val accentInk = omniColors.accentInk
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     LazyColumn(
@@ -458,67 +401,15 @@ fun ToolsTabContent(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(searchShape)
-                        .background(omniColors.cardBackground)
-                        .border(0.75.dp, omniColors.hairlineDivider, searchShape)
-                        .padding(horizontal = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = OmniUiIcons.Search,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = strings.v120.toolsGlobalSearchHint,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { onSearchQueryChange(it.take(40)) },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = MaterialTheme.colorScheme.onSurface
-                            ),
-                            cursorBrush = SolidColor(accentInk),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    if (searchQuery.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSearchQueryChange("")
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = OmniBrandIcons.ActionClose,
-                                contentDescription = strings.workflowExtras.historyFilterResetAction,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
+                val focusManager = LocalFocusManager.current
+                OmniSearchBar(
+                    value = searchQuery,
+                    onValueChange = { onSearchQueryChange(it.take(40)) },
+                    placeholder = strings.v120.toolsGlobalSearchHint,
+                    clearContentDescription = strings.workflowExtras.historyFilterResetAction,
+                    onImeAction = { focusManager.clearFocus() },
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 if (!isSearching) {
                     LiquidGlassCapsuleSelector(
@@ -576,14 +467,16 @@ fun ToolsTabContent(
                         text = strings.v120.toolsTopTabFormats,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+                        modifier = Modifier
+                            .padding(start = 4.dp, top = 2.dp)
+                            .omniHeading()
                     )
                 }
             }
 
             items(
                 items = shortcutRows,
-                key = { row -> "cat_row_${row.first().toolId.name}_$safeCols" },
+                key = { row -> "cat_row_${row.first().id.name}_$safeCols" },
                 contentType = { row -> if (row.size == 1) "cat_row_wide" else "cat_row_grid" }
             ) { row ->
                 if (row.size == 1) {
@@ -591,10 +484,10 @@ fun ToolsTabContent(
                     CategoryToolTile(
                         item = item,
                         isWide = true,
-                        isSelected = item.toolId == selectedToolId,
+                        isSelected = item.id == selectedToolId,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenToolWorkspace(item.toolId)
+                            onOpenToolWorkspace(item.id)
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -609,10 +502,10 @@ fun ToolsTabContent(
                             CategoryToolTile(
                                 item = item,
                                 isWide = false,
-                                isSelected = item.toolId == selectedToolId,
+                                isSelected = item.id == selectedToolId,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onOpenToolWorkspace(item.toolId)
+                                    onOpenToolWorkspace(item.id)
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -643,7 +536,8 @@ fun ToolsTabContent(
                             )
                             .clickable(
                                 interactionSource = matrixInteraction,
-                                indication = null
+                                indication = null,
+                                role = Role.Button
                             ) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showFormatMatrixSheet = true
@@ -688,10 +582,102 @@ fun ToolsTabContent(
                         text = strings.v120.toolsTopTabWorkflows,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.padding(start = 4.dp)
+                        modifier = Modifier
+                            .padding(start = 4.dp)
+                            .omniHeading()
                     )
                 }
             } else {
+                if (recentEntries.isNotEmpty()) {
+                    item(key = "wf_recent_section", contentType = "workflow_recent") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = strings.v140.toolsRecentHeader,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .padding(start = 4.dp)
+                                    .omniHeading()
+                            )
+                            recentEntries.chunked(2).forEach { row ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    row.forEach { descriptor ->
+                                        key("recent_${descriptor.id.name}") {
+                                            val itemInteraction = remember { MutableInteractionSource() }
+                                            val itemAccent = if (omniColors.isDuotoneTheme) {
+                                                omniColors.accentInk
+                                            } else {
+                                                domainAccentFor(descriptor.domainCategory, omniColors.isDark).content
+                                            }
+                                            val isSelected = descriptor.id == selectedToolId
+                                            OmniCard(
+                                                shape = recentTileShape,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .liquidPressScale(itemInteraction, pressedScaleX = 0.96f, pressedScaleY = 0.95f)
+                                                    .clip(recentTileShape)
+                                                    .then(
+                                                        if (isSelected) Modifier.border(1.4.dp, itemAccent, recentTileShape)
+                                                        else Modifier
+                                                    )
+                                                    .pressSurfaceGlow(
+                                                        interactionSource = itemInteraction,
+                                                        glowColor = MaterialTheme.colorScheme.onSurface,
+                                                        maxAlpha = 0.06f
+                                                    )
+                                                    .clickable(
+                                                        interactionSource = itemInteraction,
+                                                        indication = null,
+                                                        role = Role.Button
+                                                    ) {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        onOpenToolWorkspace(descriptor.id)
+                                                    }
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 48.dp)
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = descriptor.icon,
+                                                        contentDescription = null,
+                                                        tint = itemAccent,
+                                                        modifier = Modifier.size(19.dp)
+                                                    )
+                                                    Text(
+                                                        text = descriptor.titleProvider(strings),
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (row.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 item(key = "wf_group_tabs", contentType = "workflow_group_tabs") {
                     Row(
                         modifier = Modifier
@@ -709,6 +695,7 @@ fun ToolsTabContent(
                                 minHeight = 52.dp,
                                 titleFontSizeSp = 12f,
                                 horizontalPaddingOverride = 4.dp,
+                                role = Role.Tab,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -802,7 +789,8 @@ fun ToolsTabContent(
                             )
                             .clickable(
                                 interactionSource = createInteraction,
-                                indication = null
+                                indication = null,
+                                role = Role.Button
                             ) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onCreatePipeline()
@@ -847,7 +835,9 @@ fun ToolsTabContent(
                         text = strings.v120.toolsTopTabFlows,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.padding(start = 4.dp)
+                        modifier = Modifier
+                            .padding(start = 4.dp)
+                            .omniHeading()
                     )
                 }
             }
@@ -860,7 +850,9 @@ fun ToolsTabContent(
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+                            modifier = Modifier
+                                .padding(start = 4.dp, top = 4.dp)
+                                .omniHeading()
                         )
                     }
                 }
@@ -904,7 +896,9 @@ fun ToolsTabContent(
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+                            modifier = Modifier
+                                .padding(start = 4.dp, top = 4.dp)
+                                .omniHeading()
                         )
                     }
                 }
@@ -946,17 +940,14 @@ fun ToolsTabContent(
         FormatMatrixBottomSheet(
             selectedCategory = selectedMatrixCategory,
             onSelectCategory = { onSelectMatrixCategoryIdx(it.ordinal) },
+            onOpenToolWorkspace = onOpenToolWorkspace,
             onDismiss = { showFormatMatrixSheet = false }
         )
     }
 
     val recipeToDelete = pendingDeleteRecipe
     if (recipeToDelete != null) {
-        val deleteAccent = if (omniColors.isDuotoneTheme) {
-            MaterialTheme.colorScheme.onPrimaryContainer
-        } else {
-            MaterialTheme.colorScheme.error
-        }
+        val deleteAccent = omniColors.dangerInk
         AlertDialog(
             onDismissRequest = { pendingDeleteRecipe = null },
             containerColor = omniColors.sheetCardBackground,
@@ -1006,13 +997,18 @@ fun ToolsTabContent(
 private fun FormatMatrixBottomSheet(
     selectedCategory: MediaCategory,
     onSelectCategory: (MediaCategory) -> Unit,
+    onOpenToolWorkspace: (ToolWorkspaceId) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
+    val haptic = LocalHapticFeedback.current
     val (inputs, outputs) = remember(selectedCategory, strings) {
         formatSpecCellsFor(selectedCategory, strings)
+    }
+    val categoryHubToolId = remember(selectedCategory) {
+        selectedCategory.hubToolId()
     }
 
     ModalBottomSheet(
@@ -1038,7 +1034,8 @@ private fun FormatMatrixBottomSheet(
                 text = strings.toolsMatrixTitle,
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.omniHeading()
             )
             Spacer(modifier = Modifier.height(14.dp))
             PrecisionCategoryGrid(
@@ -1052,7 +1049,8 @@ private fun FormatMatrixBottomSheet(
             Text(
                 text = strings.toolsMatrixInputsLabel,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.omniHeading()
             )
             Spacer(modifier = Modifier.height(8.dp))
             CompactSpecFormatGrid(
@@ -1065,35 +1063,59 @@ private fun FormatMatrixBottomSheet(
             Text(
                 text = strings.toolsMatrixOutputsLabel,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (omniColors.isDuotoneTheme) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.primary
-                }
+                color = omniColors.accentInk,
+                modifier = Modifier.omniHeading()
             )
             Spacer(modifier = Modifier.height(8.dp))
             CompactSpecFormatGrid(
                 cells = outputs,
                 highlighted = true
             )
+            Spacer(modifier = Modifier.height(20.dp))
+            OmniPrimaryButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onDismiss()
+                    onOpenToolWorkspace(categoryHubToolId)
+                },
+                height = 52.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = strings.v140.formatMatrixOpenCategoryAction(strings.categoryLabel(selectedCategory)),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.size(6.dp))
+                Icon(
+                    imageVector = OmniBrandIcons.ActionChevronRight,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }
 
 private fun formatSpecCellsFor(
     category: MediaCategory,
-    strings: com.omniformat.app.ui.theme.OmniStrings
+    strings: OmniStrings
 ): Pair<List<SpecFormatCell>, List<SpecFormatCell>> {
     fun canonicalCode(fmt: FileFormat): String = when (fmt) {
         FileFormat.MARKDOWN -> "MD"
         FileFormat.PROPERTIES -> "PROP"
         else -> fmt.label
     }
-    val sources = FileFormat.entries.filter { it.category == category }
+    val sources = FileFormat.entries.filter {
+        it.category == category && (AppDistribution.hasRarSupport || it != FileFormat.RAR)
+    }
     val inputs = sources.map { SpecFormatCell(code = canonicalCode(it)) }
     val outputs = sources
         .flatMap { FormatRouter.targetsFor(it) }
         .distinct()
+        .filter { AppDistribution.hasRarSupport || it != FileFormat.RAR }
         .map { target ->
             when {
                 category == MediaCategory.DOCUMENT && target.category == MediaCategory.IMAGE ->
@@ -1127,20 +1149,24 @@ private fun formatSpecCellsFor(
  */
 @Composable
 private fun CategoryToolTile(
-    item: ToolCategoryShortcut,
+    item: ToolUiDescriptor,
     isWide: Boolean = false,
     isSelected: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val omniColors = LocalOmniColors.current
+    val strings = LocalOmniStrings.current
+    val title = remember(item, strings) { item.titleProvider(strings) }
     val interaction = remember { MutableInteractionSource() }
-    val category = item.toolId.domainCategory()
+    val category = item.domainCategory
     val formatCount = remember(category) {
-        FileFormat.entries.count { it.category == category }
+        FileFormat.entries.count {
+            it.category == category && (AppDistribution.hasRarSupport || it != FileFormat.RAR)
+        }
     }
     val accentInk = if (omniColors.isDuotoneTheme) {
-        MaterialTheme.colorScheme.onPrimaryContainer
+        omniColors.accentInk
     } else {
         domainAccentFor(category, omniColors.isDark).content
     }
@@ -1165,6 +1191,7 @@ private fun CategoryToolTile(
             .clickable(
                 interactionSource = interaction,
                 indication = null,
+                role = Role.Button,
                 onClick = onClick
             )
     ) {
@@ -1187,6 +1214,7 @@ private fun CategoryToolTile(
                     .align(Alignment.TopEnd)
                     .offset(x = (-4).dp, y = (-5).dp)
                     .graphicsLayer { rotationZ = -8f }
+                    .clearAndSetSemantics {}
             )
 
             if (isWide) {
@@ -1200,12 +1228,12 @@ private fun CategoryToolTile(
                 ) {
                     Icon(
                         imageVector = item.icon,
-                        contentDescription = item.title,
+                        contentDescription = null,
                         tint = accentInk,
                         modifier = Modifier.size(28.dp)
                     )
                     Text(
-                        text = item.title,
+                        text = title,
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontSize = 17.sp,
                             letterSpacing = (-0.25).sp
@@ -1227,13 +1255,13 @@ private fun CategoryToolTile(
                 ) {
                     Icon(
                         imageVector = item.icon,
-                        contentDescription = item.title,
+                        contentDescription = null,
                         tint = accentInk,
                         modifier = Modifier.size(26.dp)
                     )
                     Spacer(modifier = Modifier.height(18.dp))
                     Text(
-                        text = item.title,
+                        text = title,
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontSize = 16.5.sp,
                             letterSpacing = (-0.25).sp
@@ -1272,7 +1300,7 @@ private fun ToolboxEntryCard(
         squircleShape(omniColors.cardCornerRadiusDp)
     }
     val accentInk = if (omniColors.isDuotoneTheme) {
-        MaterialTheme.colorScheme.onPrimaryContainer
+        omniColors.accentInk
     } else {
         domainAccentFor(entry.category, omniColors.isDark).content
     }
@@ -1296,6 +1324,7 @@ private fun ToolboxEntryCard(
             .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
+                role = Role.Button,
                 onClick = onClick,
                 onLongClickLabel = if (canLongPressDelete) strings.track2.recipesDeleteDesc else null,
                 onLongClick = if (canLongPressDelete) {
@@ -1332,7 +1361,7 @@ private fun ToolboxEntryCard(
                 ) {
                     Icon(
                         imageVector = entry.icon,
-                        contentDescription = entry.title,
+                        contentDescription = null,
                         tint = accentInk,
                         modifier = Modifier.size(27.dp)
                     )
@@ -1362,7 +1391,7 @@ private fun ToolboxEntryCard(
                 ) {
                     Icon(
                         imageVector = entry.icon,
-                        contentDescription = entry.title,
+                        contentDescription = null,
                         tint = accentInk,
                         modifier = Modifier.size(25.dp)
                     )

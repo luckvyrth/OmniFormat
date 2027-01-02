@@ -1,7 +1,9 @@
 package com.omniformat.app
 
 import android.content.ComponentName
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -79,7 +81,7 @@ class Track2ProductivityInstrumentedTest {
     }
 
     @Test
-    fun t2_widgetAndQuickSettingsTileManifestRegistrationAndZeroInternetPerm() {
+    fun t2_widgetAndQuickSettingsTileManifestRegistrationAndPrivacyGuards() {
         val pm = ctx.packageManager
         val tileInfo = pm.getServiceInfo(
             ComponentName(ctx, OmniQuickImportTileService::class.java),
@@ -97,9 +99,26 @@ class Track2ProductivityInstrumentedTest {
         OmniQuickWidgetProvider.recordLatestTaskSummary(ctx, "✓ demo_output.webp")
         OmniQuickWidgetProvider.clearLatestTaskSummary(ctx)
 
-        // Offline guarantee still intact
-        val pkgInfo = pm.getPackageInfo(ctx.packageName, PackageManager.GET_PERMISSIONS)
-        val perms = pkgInfo.requestedPermissions?.toSet().orEmpty()
-        assertFalse("INTERNET permission must remain stripped", "android.permission.INTERNET" in perms)
+        // Privacy guarantees still intact: allowBackup disabled & 0 datatransport components
+        assertEquals(
+            "allowBackup must remain disabled",
+            0,
+            ctx.applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP
+        )
+        val compFlags = PackageManager.GET_SERVICES or PackageManager.GET_RECEIVERS
+        val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(ctx.packageName, PackageManager.PackageInfoFlags.of(compFlags.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(ctx.packageName, compFlags)
+        }
+        val dtServices = pkgInfo.services.orEmpty()
+            .mapNotNull { it.name }
+            .filter { it.contains("datatransport", ignoreCase = true) }
+        val dtReceivers = pkgInfo.receivers.orEmpty()
+            .mapNotNull { it.name }
+            .filter { it.contains("datatransport", ignoreCase = true) }
+        assertTrue("Unexpected datatransport services: $dtServices", dtServices.isEmpty())
+        assertTrue("Unexpected datatransport receivers: $dtReceivers", dtReceivers.isEmpty())
     }
 }

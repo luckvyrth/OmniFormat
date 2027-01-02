@@ -2,6 +2,8 @@ package com.omniformat.app.data.engine
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -117,8 +119,8 @@ internal object ImageCodecSupport {
 
             try {
                 val pngStream = ByteArrayOutputStream(16 * 1024)
-                check(frameBmp.compress(Bitmap.CompressFormat.PNG, 100, pngStream)) {
-                    "ICO PNG 子图编码失败"
+                if (!frameBmp.compress(Bitmap.CompressFormat.PNG, 100, pngStream)) {
+                    throw ConversionException(ConversionError.CodecFailure("ICO PNG encode failed"))
                 }
                 entries += Triple(frameBmp.width, frameBmp.height, pngStream.toByteArray())
             } finally {

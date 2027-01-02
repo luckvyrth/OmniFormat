@@ -43,16 +43,15 @@
     public static ** valueOf(java.lang.String);
 }
 
-# ML Kit Offline OCR + Firebase ComponentDiscovery (R8 full mode strips zero-arg <init>() on
-# ComponentRegistrar & dynamically loaded bundled OCR creators unless members are explicitly kept!)
--keep class * implements com.google.firebase.components.ComponentRegistrar {
-    public <init>();
-    java.util.List getComponents();
-}
--keep class com.google.mlkit.common.internal.MlKitInitProvider { *; }
--keep class com.google.mlkit.common.sdkinternal.SharedPrefManager { *; }
--keep class com.google.mlkit.vision.text.** { *; }
--keep class com.google.android.libraries.vision.visionkit.pipeline.** { *; }
+# Preserve native JNI method names across release R8 shrinking (e.g., FFmpegKit, bundled codecs).
 -keepclasseswithmembernames class * {
     native <methods>;
+}
+
+# Strip verbose/debug/info Logcat calls in release builds
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+    public static boolean isLoggable(java.lang.String, int);
 }

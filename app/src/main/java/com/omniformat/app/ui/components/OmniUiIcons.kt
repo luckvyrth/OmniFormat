@@ -43,7 +43,7 @@ object OmniUiIcons {
     }
 
     val RotateLeft: ImageVector by lazy {
-        icon24("OmniUiRotateLeft", autoMirror = true) {
+        icon24("OmniUiRotateLeft", autoMirror = false) {
             strokePath(width = 1.9f) {
                 // Counter-clockwise arc from ~11 o'clock around right to bottom-left
                 moveTo(8.0f, 6.4f)
@@ -57,7 +57,7 @@ object OmniUiIcons {
     }
 
     val RotateRight: ImageVector by lazy {
-        icon24("OmniUiRotateRight", autoMirror = true) {
+        icon24("OmniUiRotateRight", autoMirror = false) {
             strokePath(width = 1.9f) {
                 // Clockwise arc from ~1 o'clock around left to bottom-right
                 moveTo(16.0f, 6.4f)

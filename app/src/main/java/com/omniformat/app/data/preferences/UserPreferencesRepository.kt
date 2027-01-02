@@ -9,8 +9,11 @@ import com.omniformat.app.domain.model.LiquidGlassLevel
 import com.omniformat.app.domain.model.SliderStyle
 import com.omniformat.app.domain.model.ThemeMode
 import com.omniformat.app.domain.model.TileStyle
+import com.omniformat.app.domain.model.ToolWorkspaceId
 import com.omniformat.app.system.OmniQuickWidgetProvider
+import com.omniformat.app.system.PerAppLocaleSync
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -38,7 +41,9 @@ data class AppearanceBackupSnapshot(
     val hasExplicitDuotoneSwapped: Boolean = true,
     val hasExplicitDuotoneSwappedPresets: Boolean = true,
     val widgetHideFilename: Boolean = false,
-    val hasExplicitWidgetHideFilename: Boolean = true
+    val hasExplicitWidgetHideFilename: Boolean = true,
+    val autoCheckUpdates: Boolean = false,
+    val hasExplicitAutoCheckUpdates: Boolean = true
 )
 
 @Singleton
@@ -65,7 +70,7 @@ class UserPreferencesRepository @Inject constructor(
 
     fun getAppLanguage(): AppLanguage {
         val raw = prefs.getString(KEY_APP_LANGUAGE, null)
-        return AppLanguage.entries.firstOrNull { it.name == raw } ?: AppLanguage.ZH_CN
+        return AppLanguage.entries.firstOrNull { it.name == raw } ?: resolveDefaultLanguage()
     }
 
     fun setAppLanguage(language: AppLanguage) {
@@ -142,7 +147,7 @@ class UserPreferencesRepository @Inject constructor(
 
     fun getDuotonePreset(): DuotonePreset? {
         if (!prefs.contains(KEY_DUOTONE_PRESET)) {
-            return DEFAULT_DUOTONE_PRESET
+            return null
         }
         val raw = prefs.getString(KEY_DUOTONE_PRESET, null) ?: return null
         if (raw == VALUE_DUOTONE_NONE) return null
@@ -167,15 +172,19 @@ class UserPreferencesRepository @Inject constructor(
         editor.apply()
     }
 
-    fun isDuotoneSwapped(): Boolean {
-        if (prefs.contains(KEY_DUOTONE_SWAPPED)) {
-            return prefs.getBoolean(KEY_DUOTONE_SWAPPED, false)
-        }
-        return !prefs.contains(KEY_DUOTONE_PRESET) && DEFAULT_DUOTONE_SWAPPED
-    }
+    fun isDuotoneSwapped(): Boolean =
+        prefs.getBoolean(KEY_DUOTONE_SWAPPED, false)
 
     fun setDuotoneSwapped(swapped: Boolean) {
-        prefs.edit().putBoolean(KEY_DUOTONE_SWAPPED, swapped).apply()
+        val active = getDuotonePreset()
+        val updatedSet = getDuotoneSwappedPresets().toMutableSet()
+        if (active != null) {
+            if (swapped) updatedSet += active else updatedSet -= active
+        }
+        prefs.edit()
+            .putBoolean(KEY_DUOTONE_SWAPPED, swapped)
+            .putStringSet(KEY_DUOTONE_SWAPPED_PRESETS, HashSet(updatedSet.map { it.name }))
+            .apply()
     }
 
     fun getDuotoneSwappedPresets(): Set<DuotonePreset> {
@@ -252,6 +261,42 @@ class UserPreferencesRepository @Inject constructor(
             .apply()
     }
 
+    fun isAutoCheckUpdatesEnabled(): Boolean =
+        prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, false)
+
+    fun setAutoCheckUpdatesEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, enabled).apply()
+    }
+
+    fun getLastAutoUpdateCheckMs(): Long =
+        prefs.getLong(KEY_LAST_AUTO_UPDATE_CHECK_MS, 0L).coerceAtLeast(0L)
+
+    fun setLastAutoUpdateCheckMs(ms: Long) {
+        prefs.edit().putLong(KEY_LAST_AUTO_UPDATE_CHECK_MS, ms.coerceAtLeast(0L)).apply()
+    }
+
+    fun getRecentToolIds(): List<ToolWorkspaceId> {
+        val raw = prefs.getString(KEY_RECENT_TOOL_IDS, null).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return raw.split(',')
+            .mapNotNull { token ->
+                val name = token.trim()
+                if (name.isEmpty()) null else ToolWorkspaceId.entries.firstOrNull { it.name == name }
+            }
+            .distinct()
+            .take(MAX_RECENT_TOOLS)
+    }
+
+    @Synchronized
+    fun recordRecentTool(id: ToolWorkspaceId): List<ToolWorkspaceId> {
+        val updated = (listOf(id) + getRecentToolIds().filterNot { it == id })
+            .take(MAX_RECENT_TOOLS)
+        prefs.edit()
+            .putString(KEY_RECENT_TOOL_IDS, updated.joinToString(",") { it.name })
+            .apply()
+        return updated
+    }
+
     /** Captures a consistent snapshot of all backup-managed preference keys for atomic rollback. */
     @Synchronized
     fun captureBackupSnapshot(): AppearanceBackupSnapshot {
@@ -261,6 +306,7 @@ class UserPreferencesRepository @Inject constructor(
         val hasExplicitDuotoneSwapped = prefs.contains(KEY_DUOTONE_SWAPPED)
         val hasExplicitDuotoneSwappedPresets = prefs.contains(KEY_DUOTONE_SWAPPED_PRESETS)
         val hasExplicitWidgetHideFilename = prefs.contains(KEY_WIDGET_HIDE_FILENAME)
+        val hasExplicitAutoCheckUpdates = prefs.contains(KEY_AUTO_CHECK_UPDATES)
         return AppearanceBackupSnapshot(
             appLanguage = getAppLanguage(),
             themeMode = getThemeMode(),
@@ -285,7 +331,9 @@ class UserPreferencesRepository @Inject constructor(
             hasExplicitDuotoneSwapped = hasExplicitDuotoneSwapped,
             hasExplicitDuotoneSwappedPresets = hasExplicitDuotoneSwappedPresets,
             widgetHideFilename = isWidgetHideFilename(),
-            hasExplicitWidgetHideFilename = hasExplicitWidgetHideFilename
+            hasExplicitWidgetHideFilename = hasExplicitWidgetHideFilename,
+            autoCheckUpdates = isAutoCheckUpdatesEnabled(),
+            hasExplicitAutoCheckUpdates = hasExplicitAutoCheckUpdates
         )
     }
 
@@ -354,6 +402,12 @@ class UserPreferencesRepository @Inject constructor(
             editor.remove(KEY_WIDGET_HIDE_FILENAME)
         }
 
+        if (snapshot.hasExplicitAutoCheckUpdates) {
+            editor.putBoolean(KEY_AUTO_CHECK_UPDATES, snapshot.autoCheckUpdates)
+        } else {
+            editor.remove(KEY_AUTO_CHECK_UPDATES)
+        }
+
         return editor.commit()
     }
 
@@ -378,9 +432,14 @@ class UserPreferencesRepository @Inject constructor(
         private const val KEY_CORNER_RADIUS_DP = "corner_radius_dp"
         private const val KEY_OUTPUT_SUBFOLDER = "output_subfolder"
         const val KEY_WIDGET_HIDE_FILENAME = "widget_hide_filename"
+        const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_LAST_AUTO_UPDATE_CHECK_MS = "last_auto_update_check_ms"
         private const val KEY_NOTIF_PERM_REQUESTED = "notification_permission_requested"
         private const val KEY_TOTAL_CONVERTED_COUNT = "stats_total_converted_count"
         private const val KEY_TOTAL_SAVED_BYTES = "stats_total_saved_bytes"
+        private const val KEY_RECENT_TOOL_IDS = "recent_tool_ids"
+
+        const val MAX_RECENT_TOOLS = 4
 
         const val DEFAULT_CUSTOM_ACCENT_ARGB = 0xFF0A84FFL
         val DEFAULT_DUOTONE_PRESET: DuotonePreset = DuotonePreset.EBONY_TEA_ROSE
@@ -390,6 +449,9 @@ class UserPreferencesRepository @Inject constructor(
         const val MAX_CORNER_RADIUS_DP = 28f
         const val DEFAULT_CORNER_RADIUS_DP = 28f
         const val DEFAULT_OUTPUT_SUBFOLDER = "OmniFormat"
+
+        fun resolveDefaultLanguage(locale: Locale = Locale.getDefault()): AppLanguage =
+            PerAppLocaleSync.fromLocaleTag(locale.toLanguageTag()) ?: AppLanguage.EN
 
         fun sanitizeSubfolder(raw: String): String {
             val cleaned = raw.replace(Regex("[\\u0000-\\u001F\\u007F]"), "")

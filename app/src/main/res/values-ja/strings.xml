@@ -4,6 +4,7 @@
     <string name="widget_description">クイック読込・オフライン OCR・PDF 透かしにワンタップアクセス</string>
     <string name="widget_btn_import">クイック読込</string>
     <string name="widget_btn_ocr">OCR</string>
+    <string name="widget_btn_quick_tool">クイック</string>
     <string name="widget_btn_watermark">PDF 透かし</string>
     <string name="widget_idle_status">93 形式オフライン対応・いつでも変換</string>
 </resources>

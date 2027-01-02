@@ -19,20 +19,21 @@ val IosDarkSheetCard = Color(0xFF22242C)
 val IosLightSheet = Color(0xFFF8F8FA)
 val IosLightSheetCard = Color(0xFFFFFFFF)
 
-val IosBlue = Color(0xFF007AFF)
+val IosBlue = Color(0xFF0066D6)
 val IosBlueDark = Color(0xFF339BFF)
 val IosIndigo = Color(0xFF5856D6)
-val IosIndigoDark = Color(0xFF7B79F0)
-val IosEmerald = Color(0xFF2B8A68)
+val IosIndigoDark = Color(0xFF7E7CF2)
+val IosEmerald = Color(0xFF227A5A)
 val IosEmeraldDark = Color(0xFF4CD99A)
-val IosOrange = Color(0xFFD9822B)
-val IosRed = Color(0xFFE5484D)
-val IosRedDark = Color(0xFFFF6369)
+val IosOrange = Color(0xFF944F00)
+val IosOrangeDark = Color(0xFFFFB74D)
+val IosRed = Color(0xFFC1272E)
+val IosRedDark = Color(0xFFFF6B71)
 
 val TextPrimaryLight = Color(0xFF111216)
-val TextSecondaryLight = Color(0xFF6C6D75)
+val TextSecondaryLight = Color(0xFF565861)
 val TextPrimaryDark = Color(0xFFF3F4F8)
-val TextSecondaryDark = Color(0xFF9498A5)
+val TextSecondaryDark = Color(0xFFAAB0BE)
 
 val HairlineLight = Color(0x1C3C3C43)
 val HairlineDark = Color(0x18FFFFFF)
@@ -127,7 +128,7 @@ fun domainAccentFor(category: MediaCategory, isDark: Boolean): DomainAccent = if
         )
         MediaCategory.ARCHIVE -> DomainAccent(
             container = Color(0xFFFAF0DF),
-            content = Color(0xFFA66812),
+            content = Color(0xFF8C5300),
             border = Color(0x33C7801E)
         )
         MediaCategory.FONT -> DomainAccent(

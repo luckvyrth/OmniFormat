@@ -6,15 +6,15 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
-import androidx.compose.runtime.Immutable
 import androidx.exifinterface.media.ExifInterface
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFmpegSession
 import com.arthenica.ffmpegkit.FFmpegSessionCompleteCallback
-import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.LogCallback
 import com.arthenica.ffmpegkit.ReturnCode
 import com.arthenica.ffmpegkit.StatisticsCallback
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.ImageEditOptions
 import com.omniformat.app.domain.model.MediaCategory
@@ -22,6 +22,7 @@ import com.omniformat.app.domain.model.QualityPreset
 import com.omniformat.app.domain.model.RedactionBox
 import com.omniformat.app.domain.model.RedactionStroke
 import com.omniformat.app.domain.model.RedactionStyle
+import com.tom_roush.pdfbox.cos.COSArray
 import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
@@ -62,14 +63,12 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-@Immutable
 data class PrivacyFinding(
     val key: String,
     val valuePreview: String,
     val isHighRisk: Boolean = false
 )
 
-@Immutable
 data class FilePrivacyReport(
     val fileId: String,
     val fileName: String,
@@ -90,14 +89,20 @@ object PrivacyRedactionMath {
         0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
     )
 
-    /** Ancillary metadata chunk types that can leak author, prompts, GPS, timestamps, or software history. */
+    /** Ancillary metadata chunk types that can leak author, prompts, GPS, timestamps, provenance, or software history. */
     private val STRIPPED_PNG_CHUNKS = setOf(
-        "tEXt", "iTXt", "zTXt", "eXIf", "tIME", "pCAL", "sCAL", "sPLT"
+        "tEXt", "iTXt", "zTXt", "eXIf", "tIME", "pCAL", "sCAL", "sPLT", "caBX"
     )
+
+    /** JPEG marker IDs removed during lossless metadata scrubbing (EXIF/XMP, APP2, APP11/C2PA, APP12, IPTC, COM). */
+    private val STRIPPED_JPEG_MARKERS = setOf(0xE1, 0xE2, 0xEB, 0xEC, 0xED, 0xFE)
+    private const val MAX_JPEG_HEADER_SCAN_BYTES: Long = 2L * 1024L * 1024L
 
     internal const val MAX_GIF_SCAN_BYTES: Long = 1L * 1024L * 1024L
     private const val MAX_GIF_COMMENT_BYTES = 1024
     internal const val MAX_OOXML_PROP_BYTES: Long = 2L * 1024L * 1024L
+    internal const val MAX_OOXML_COMMENT_BYTES: Long = 4L * 1024L * 1024L
+    internal const val MAX_OOXML_CONTENT_XML_BYTES: Long = 16L * 1024L * 1024L
     internal const val MAX_OOXML_ZIP_SCAN_ENTRIES = 5_000
     internal const val MAX_OOXML_COPY_BYTES: Long = 512L * 1024L * 1024L
     internal val CLEAN_OOXML_CORE_XML: ByteArray = (
@@ -111,6 +116,37 @@ object PrivacyRedactionMath {
         """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
             """<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"/>"""
         ).toByteArray(Charsets.UTF_8)
+    internal val CLEAN_OOXML_CUSTOM_XML: ByteArray = (
+        """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
+            """<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"/>"""
+        ).toByteArray(Charsets.UTF_8)
+
+    private val OOXML_THUMBNAIL_PATH_REGEX = Regex("""^docProps/thumbnail\.[^/]+$""", RegexOption.IGNORE_CASE)
+    private val OOXML_WORD_COMMENTS_REGEX = Regex("""^word/comments[^/]*\.xml$""", RegexOption.IGNORE_CASE)
+    private val OOXML_WORD_AUTHOR_CONTENT_REGEX = Regex(
+        """^word/(?:document|header[^/]*|footer[^/]*|footnotes|endnotes)\.xml$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val OOXML_XL_COMMENTS_REGEX = Regex("""^xl/comments[^/]*\.xml$""", RegexOption.IGNORE_CASE)
+    private val OOXML_XL_THREADED_COMMENTS_REGEX = Regex(
+        """^xl/threadedComments/[^/]+\.xml$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val OOXML_XL_PERSONS_REGEX = Regex("""^xl/persons/[^/]+\.xml$""", RegexOption.IGNORE_CASE)
+    private val OOXML_PPT_COMMENTS_REGEX = Regex("""^ppt/comments/[^/]+\.xml$""", RegexOption.IGNORE_CASE)
+    private val OOXML_PPT_SLIDES_REGEX = Regex("""^ppt/slides/[^/]+\.xml$""", RegexOption.IGNORE_CASE)
+    private val OOXML_PPT_NOTES_REGEX = Regex("""^ppt/notesSlides/[^/]+\.xml$""", RegexOption.IGNORE_CASE)
+    private val OOXML_RELATIONSHIP_TAG_REGEX = Regex(
+        """<(?:[A-Za-z_][\w.-]*:)?Relationship\b[^>]*?(?:/>|>\s*</(?:[A-Za-z_][\w.-]*:)?Relationship\s*>)"""
+    )
+    private val OOXML_TARGET_ATTR_REGEX = Regex("""\bTarget\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+    private val OOXML_AUTHOR_ATTR_LOCAL_NAMES = setOf("author", "initials", "name", "displayname", "userid")
+    private val OOXML_THREADED_AUTHOR_ATTR_LOCAL_NAMES = setOf("author", "initials", "displayname", "userid")
+    private val OOXML_AUTHOR_ONLY_ATTR_LOCAL_NAMES = setOf("author", "initials")
+    private const val MAX_OOXML_CUSTOM_FINDINGS = 24
+    private const val MAX_OOXML_THUMBNAIL_FINDINGS = 4
+    private const val MAX_OOXML_COMMENT_FILES_SCAN = 64
+    private const val MAX_OOXML_COMMENT_AUTHOR_FINDINGS = 24
 
     private const val NS_DC = "http://purl.org/dc/elements/1.1/"
     private const val NS_CP = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties"
@@ -524,6 +560,7 @@ object PrivacyRedactionMath {
                         )
                     }
                     "eXIf" -> findings += PrivacyFinding("PNG:EXIF", "$length B", isHighRisk = true)
+                    "caBX" -> findings += PrivacyFinding("PNG:C2PA", "caBX ($length B)", isHighRisk = true)
                     "tIME" -> findings += PrivacyFinding("PNG:Timestamp", "tIME ($length B)", isHighRisk = false)
                     else -> findings += PrivacyFinding("PNG:$chunkType", "$length B", isHighRisk = false)
                 }
@@ -531,6 +568,229 @@ object PrivacyRedactionMath {
                 if (!skipExact(input, payloadPlusCrc, skipBuf)) break
             }
             if (chunkType == "IEND") break
+        }
+        return findings
+    }
+
+    /**
+     * Streaming O(1)-RAM JPEG metadata segment scrubber removing APP1 (EXIF/MakerNote/XMP/Thumbnail),
+     * APP2 (MPF/FlashPix/ICC/vendor metadata), APP11 (JUMBF/C2PA), APP12, APP13 (IPTC/Photoshop),
+     * and COM comments while copying entropy image scan data verbatim.
+     */
+    fun stripJpegMetadataStream(input: InputStream, output: OutputStream): Boolean {
+        if (input.read() != 0xFF || input.read() != 0xD8) return false
+        output.write(0xFF)
+        output.write(0xD8)
+        val buf = ByteArray(64 * 1024)
+        var reachedSos = false
+        while (true) {
+            val prefix = input.read()
+            if (prefix < 0) break
+            if (prefix != 0xFF) return false
+            var marker = input.read()
+            while (marker == 0xFF) marker = input.read()
+            if (marker < 0) break
+
+            if (marker == 0xDA) {
+                output.write(0xFF)
+                output.write(marker)
+                copyJpegScanUntilEoi(input, output, buf)
+                reachedSos = true
+                break
+            }
+            if (marker == 0xD9) {
+                output.write(0xFF)
+                output.write(0xD9)
+                break
+            }
+            if (marker in 0xD0..0xD7 || marker == 0x01) {
+                output.write(0xFF)
+                output.write(marker)
+                continue
+            }
+            val lenHi = input.read()
+            val lenLo = input.read()
+            if (lenHi < 0 || lenLo < 0) return false
+            val segLen = (lenHi shl 8) or lenLo
+            if (segLen < 2) return false
+            val payloadLen = (segLen - 2).toLong()
+            if (marker == 0xE2) {
+                // Preserve ICC_PROFILE color management chunks (e.g., Display P3 / Adobe RGB),
+                // matching PNG iCCP behavior, while stripping MPF/FPXR/vendor APP2 segments.
+                if (payloadLen >= 12L) {
+                    val hdr = ByteArray(12)
+                    var hdrRead = 0
+                    while (hdrRead < 12) {
+                        val n = input.read(hdr, hdrRead, 12 - hdrRead)
+                        if (n <= 0) return false
+                        hdrRead += n
+                    }
+                    val isIcc = hdr.decodeToString(0, 12) == "ICC_PROFILE\u0000"
+                    val rem = payloadLen - 12L
+                    if (isIcc) {
+                        output.write(0xFF)
+                        output.write(marker)
+                        output.write(lenHi)
+                        output.write(lenLo)
+                        output.write(hdr)
+                        if (!copyExact(input, output, rem, buf)) return false
+                    } else {
+                        if (!skipExact(input, rem, buf)) return false
+                    }
+                } else {
+                    if (!skipExact(input, payloadLen, buf)) return false
+                }
+            } else if (marker in STRIPPED_JPEG_MARKERS) {
+                if (!skipExact(input, payloadLen, buf)) return false
+            } else {
+                output.write(0xFF)
+                output.write(marker)
+                output.write(lenHi)
+                output.write(lenLo)
+                if (!copyExact(input, output, payloadLen, buf)) return false
+            }
+        }
+        output.flush()
+        return reachedSos
+    }
+
+    /**
+     * Copies JPEG entropy-coded scan bytes after SOS (`0xFF 0xDA`) while skipping byte-stuffed
+     * `0xFF 0x00` sequences and `0xFF 0xD0..0xD7` restart markers, truncating immediately at the
+     * primary image's first `0xFF 0xD9` (EOI) so appended Motion Photo MP4 trailers are removed.
+     */
+    internal fun copyJpegScanUntilEoi(input: InputStream, output: OutputStream, buf: ByteArray) {
+        var pendingFf = false
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            if (n == 0) continue
+            var i = 0
+            while (i < n) {
+                val b = buf[i].toInt() and 0xFF
+                if (!pendingFf) {
+                    if (b == 0xFF) pendingFf = true
+                } else {
+                    when {
+                        b == 0xFF -> Unit // Fill bytes 0xFF 0xFF...; stay in pendingFf
+                        b == 0x00 || b in 0xD0..0xD7 -> pendingFf = false // Byte stuffing / RST0..RST7
+                        b == 0xD9 -> {
+                            output.write(buf, 0, i + 1)
+                            return
+                        }
+                        else -> pendingFf = false
+                    }
+                }
+                i++
+            }
+            output.write(buf, 0, n)
+        }
+    }
+
+    /**
+     * Losslessly strips JPEG privacy/provenance metadata segments (including APP2 and APP11/C2PA)
+     * while preserving non-normal EXIF Orientation when present.
+     */
+    fun stripJpegMetadataFile(sourceFile: File, outputFile: File): Boolean {
+        if (!sourceFile.exists() || sourceFile.length() < 4L || sourceFile.length() > 128L * 1024L * 1024L) {
+            return false
+        }
+        val sameFile = runCatching {
+            sourceFile.canonicalPath == outputFile.canonicalPath
+        }.getOrDefault(false)
+        if (sameFile) return false
+
+        val ok = runCatching {
+            val orientation = runCatching {
+                ExifInterface(sourceFile.absolutePath).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_UNDEFINED
+                )
+            }.getOrDefault(ExifInterface.ORIENTATION_UNDEFINED)
+
+            val stripped = BufferedInputStream(sourceFile.inputStream(), 64 * 1024).use { bis ->
+                BufferedOutputStream(outputFile.outputStream(), 64 * 1024).use { bos ->
+                    stripJpegMetadataStream(bis, bos)
+                }
+            }
+            if (!stripped || !outputFile.exists() || outputFile.length() <= 0L) {
+                return@runCatching false
+            }
+            if (orientation != ExifInterface.ORIENTATION_UNDEFINED && orientation != ExifInterface.ORIENTATION_NORMAL) {
+                runCatching {
+                    val cleanExif = ExifInterface(outputFile.absolutePath)
+                    cleanExif.setAttribute(ExifInterface.TAG_ORIENTATION, orientation.toString())
+                    cleanExif.saveAttributes()
+                }
+            }
+            true
+        }.getOrDefault(false)
+        if (!ok) {
+            runCatching { outputFile.delete() }
+        }
+        return ok
+    }
+
+    /**
+     * Bounded header scanner detecting JPEG APP2 (`0xE2`) and APP11/C2PA (`0xEB`) metadata segments
+     * without decoding image pixels.
+     */
+    fun inspectJpegExtraMetadataSegmentsStream(input: InputStream): List<PrivacyFinding> {
+        if (input.read() != 0xFF || input.read() != 0xD8) return emptyList()
+        val findings = ArrayList<PrivacyFinding>()
+        val skipBuf = ByteArray(16 * 1024)
+        var consumed = 2L
+        var sawApp2 = false
+        var sawApp11 = false
+
+        while (consumed < MAX_JPEG_HEADER_SCAN_BYTES && findings.size < 8) {
+            val prefix = input.read()
+            if (prefix < 0) break
+            consumed++
+            if (prefix != 0xFF) break
+            var marker = input.read()
+            consumed++
+            while (marker == 0xFF) {
+                marker = input.read()
+                consumed++
+            }
+            if (marker < 0 || marker == 0xDA || marker == 0xD9) break
+            if (marker in 0xD0..0xD7 || marker == 0x01) continue
+            val lenHi = input.read()
+            val lenLo = input.read()
+            if (lenHi < 0 || lenLo < 0) break
+            consumed += 2L
+            val segLen = (lenHi shl 8) or lenLo
+            if (segLen < 2) break
+            val payloadLen = (segLen - 2).toLong()
+            var consumedInSeg = 0L
+            if (marker == 0xE2 && !sawApp2) {
+                val isIcc = if (payloadLen >= 12L && consumed + 12L <= MAX_JPEG_HEADER_SCAN_BYTES) {
+                    val hdr = ByteArray(12)
+                    var hdrRead = 0
+                    while (hdrRead < 12) {
+                        val n = input.read(hdr, hdrRead, 12 - hdrRead)
+                        if (n <= 0) break
+                        hdrRead += n
+                    }
+                    consumed += hdrRead.toLong()
+                    consumedInSeg += hdrRead.toLong()
+                    hdrRead == 12 && hdr.decodeToString(0, 12) == "ICC_PROFILE\u0000"
+                } else {
+                    false
+                }
+                if (!isIcc) {
+                    sawApp2 = true
+                    findings += PrivacyFinding("JPG:APP2", "$payloadLen B", isHighRisk = false)
+                }
+            } else if (marker == 0xEB && !sawApp11) {
+                sawApp11 = true
+                findings += PrivacyFinding("JPG:C2PA", "APP11 ($payloadLen B)", isHighRisk = true)
+            }
+            val remPayload = (payloadLen - consumedInSeg).coerceAtLeast(0L)
+            if (consumed + remPayload > MAX_JPEG_HEADER_SCAN_BYTES) break
+            if (!skipExact(input, remPayload, skipBuf)) break
+            consumed += remPayload
         }
         return findings
     }
@@ -808,13 +1068,261 @@ object PrivacyRedactionMath {
         for (segment in slash.split('/')) {
             when (segment) {
                 "", "." -> Unit
-                ".." -> throw IllegalArgumentException("Zip-Slip traversal entry blocked")
+                ".." -> throw ConversionException(ConversionError.ArchivePathTraversal)
                 else -> normalizedSegments += segment
             }
         }
         require(normalizedSegments.isNotEmpty()) { "Empty normalized ZIP entry path" }
         val joined = normalizedSegments.joinToString("/")
         return if (isDirectory) "$joined/" else joined
+    }
+
+    internal fun isOoxmlThumbnailPath(normPath: String): Boolean =
+        OOXML_THUMBNAIL_PATH_REGEX.matches(normPath)
+
+    internal enum class OoxmlXmlScrubMode(
+        val attrLocalNames: Set<String>,
+        val clearAuthorElements: Boolean,
+        val stripXmlComments: Boolean,
+        val maxBytes: Long
+    ) {
+        COMMENT_OR_AUTHOR_REGISTRY(
+            attrLocalNames = OOXML_AUTHOR_ATTR_LOCAL_NAMES,
+            clearAuthorElements = false,
+            stripXmlComments = false,
+            maxBytes = MAX_OOXML_COMMENT_BYTES
+        ),
+        XL_COMMENTS(
+            attrLocalNames = OOXML_AUTHOR_ATTR_LOCAL_NAMES,
+            clearAuthorElements = true,
+            stripXmlComments = false,
+            maxBytes = MAX_OOXML_COMMENT_BYTES
+        ),
+        XL_THREADED_OR_PERSON(
+            attrLocalNames = OOXML_THREADED_AUTHOR_ATTR_LOCAL_NAMES,
+            clearAuthorElements = true,
+            stripXmlComments = false,
+            maxBytes = MAX_OOXML_COMMENT_BYTES
+        ),
+        PPT_COMMENTS(
+            attrLocalNames = OOXML_AUTHOR_ATTR_LOCAL_NAMES,
+            clearAuthorElements = false,
+            stripXmlComments = true,
+            maxBytes = MAX_OOXML_COMMENT_BYTES
+        ),
+        PPT_SLIDE_OR_NOTE(
+            attrLocalNames = OOXML_AUTHOR_ONLY_ATTR_LOCAL_NAMES,
+            clearAuthorElements = false,
+            stripXmlComments = true,
+            maxBytes = MAX_OOXML_CONTENT_XML_BYTES
+        ),
+        WORD_AUTHOR_CONTENT(
+            attrLocalNames = OOXML_AUTHOR_ONLY_ATTR_LOCAL_NAMES,
+            clearAuthorElements = false,
+            stripXmlComments = false,
+            maxBytes = MAX_OOXML_CONTENT_XML_BYTES
+        )
+    }
+
+    internal fun ooxmlScrubModeForPath(normPath: String): OoxmlXmlScrubMode? = when {
+        normPath.equals("word/people.xml", ignoreCase = true) ||
+            normPath.equals("ppt/commentAuthors.xml", ignoreCase = true) ||
+            OOXML_WORD_COMMENTS_REGEX.matches(normPath) -> OoxmlXmlScrubMode.COMMENT_OR_AUTHOR_REGISTRY
+        OOXML_XL_COMMENTS_REGEX.matches(normPath) -> OoxmlXmlScrubMode.XL_COMMENTS
+        OOXML_XL_THREADED_COMMENTS_REGEX.matches(normPath) ||
+            OOXML_XL_PERSONS_REGEX.matches(normPath) -> OoxmlXmlScrubMode.XL_THREADED_OR_PERSON
+        OOXML_PPT_COMMENTS_REGEX.matches(normPath) -> OoxmlXmlScrubMode.PPT_COMMENTS
+        OOXML_PPT_SLIDES_REGEX.matches(normPath) ||
+            OOXML_PPT_NOTES_REGEX.matches(normPath) -> OoxmlXmlScrubMode.PPT_SLIDE_OR_NOTE
+        OOXML_WORD_AUTHOR_CONTENT_REGEX.matches(normPath) -> OoxmlXmlScrubMode.WORD_AUTHOR_CONTENT
+        else -> null
+    }
+
+    internal fun isOoxmlCommentAuthorPath(normPath: String): Boolean =
+        ooxmlScrubModeForPath(normPath) != null
+
+    private fun decodeXmlWithCharset(xmlBytes: ByteArray): Pair<String, java.nio.charset.Charset> {
+        val charset = when {
+            xmlBytes.size >= 2 && xmlBytes[0] == 0xFF.toByte() && xmlBytes[1] == 0xFE.toByte() -> Charsets.UTF_16LE
+            xmlBytes.size >= 2 && xmlBytes[0] == 0xFE.toByte() && xmlBytes[1] == 0xFF.toByte() -> Charsets.UTF_16BE
+            else -> Charsets.UTF_8
+        }
+        return String(xmlBytes, charset) to charset
+    }
+
+    /**
+     * Removes `<Relationship .../>` nodes pointing to `docProps/thumbnail.*` from `_rels/.rels`.
+     * Returns the original [relsBytes] untouched when no thumbnail relationship is present.
+     */
+    internal fun stripOoxmlThumbnailRelationships(relsBytes: ByteArray): ByteArray {
+        val (text, charset) = decodeXmlWithCharset(relsBytes)
+        if (!text.contains("thumbnail", ignoreCase = true)) return relsBytes
+        var removedAny = false
+        val updated = OOXML_RELATIONSHIP_TAG_REGEX.replace(text) { match ->
+            val targetMatch = OOXML_TARGET_ATTR_REGEX.find(match.value) ?: return@replace match.value
+            val rawTarget = targetMatch.groupValues[1].ifEmpty { targetMatch.groupValues[2] }
+            val normTarget = rawTarget.replace('\\', '/').removePrefix("./").trimStart('/')
+            if (isOoxmlThumbnailPath(normTarget) || normTarget.equals("docProps/thumbnail", ignoreCase = true)) {
+                removedAny = true
+                ""
+            } else {
+                match.value
+            }
+        }
+        return if (removedAny) updated.toByteArray(charset) else relsBytes
+    }
+
+    /**
+     * Clears author-identifying XML attributes (`w:author`, `w:initials`, `w15:author`, `author`,
+     * `name`, `initials`) to empty strings while preserving XML declarations, prefixes,
+     * `mc:Ignorable` bindings, and comment body text verbatim. For Excel `xl/comments*.xml`,
+     * also clears `<author>...</author>` element text while keeping the indexed `<author>` node.
+     */
+    internal fun scrubOoxmlCommentAuthorsXml(
+        xmlBytes: ByteArray,
+        isXlComments: Boolean = false,
+        attrLocalNames: Set<String> = OOXML_AUTHOR_ATTR_LOCAL_NAMES,
+        stripXmlComments: Boolean = false
+    ): ByteArray {
+        SafeXmlGuards.rejectEntityDeclarations(xmlBytes)
+        val (xml, charset) = decodeXmlWithCharset(xmlBytes)
+        val out = StringBuilder(xml.length)
+        val n = xml.length
+        var i = 0
+        var changed = false
+
+        while (i < n) {
+            val lt = xml.indexOf('<', i)
+            if (lt < 0) {
+                out.append(xml, i, n)
+                break
+            }
+            out.append(xml, i, lt)
+            i = lt
+
+            when {
+                xml.startsWith("<!--", i) -> {
+                    val end = xml.indexOf("-->", i + 4)
+                    val copyEnd = if (end >= 0) end + 3 else n
+                    if (stripXmlComments) {
+                        changed = true
+                    } else {
+                        out.append(xml, i, copyEnd)
+                    }
+                    i = copyEnd
+                }
+                xml.startsWith("<![CDATA[", i) -> {
+                    val end = xml.indexOf("]]>", i + 9)
+                    val copyEnd = if (end >= 0) end + 3 else n
+                    out.append(xml, i, copyEnd)
+                    i = copyEnd
+                }
+                xml.startsWith("<?", i) -> {
+                    val end = xml.indexOf("?>", i + 2)
+                    val copyEnd = if (end >= 0) end + 2 else n
+                    out.append(xml, i, copyEnd)
+                    i = copyEnd
+                }
+                xml.startsWith("<!", i) || xml.startsWith("</", i) -> {
+                    val end = xml.indexOf('>', i + 2)
+                    val copyEnd = if (end >= 0) end + 1 else n
+                    out.append(xml, i, copyEnd)
+                    i = copyEnd
+                }
+                else -> {
+                    out.append('<')
+                    i++
+                    val tagStart = i
+                    while (i < n && !xml[i].isWhitespace() && xml[i] != '/' && xml[i] != '>') i++
+                    val tagName = xml.substring(tagStart, i)
+                    out.append(tagName)
+                    val localTagName = tagName.substringAfter(':')
+                    var selfClosing = false
+
+                    while (i < n) {
+                        val wsStart = i
+                        while (i < n && xml[i].isWhitespace()) i++
+                        out.append(xml, wsStart, i)
+                        if (i >= n) break
+                        if (xml[i] == '/') {
+                            out.append('/')
+                            i++
+                            selfClosing = true
+                            continue
+                        }
+                        if (xml[i] == '>') {
+                            out.append('>')
+                            i++
+                            break
+                        }
+                        val attrStart = i
+                        while (i < n && !xml[i].isWhitespace() && xml[i] != '=' && xml[i] != '/' && xml[i] != '>') i++
+                        if (i == attrStart) {
+                            out.append(xml[i])
+                            i++
+                            continue
+                        }
+                        val attrName = xml.substring(attrStart, i)
+                        out.append(attrName)
+                        val eqWsStart = i
+                        while (i < n && xml[i].isWhitespace()) i++
+                        out.append(xml, eqWsStart, i)
+                        if (i < n && xml[i] == '=') {
+                            out.append('=')
+                            i++
+                            val valWsStart = i
+                            while (i < n && xml[i].isWhitespace()) i++
+                            out.append(xml, valWsStart, i)
+                            if (i < n && (xml[i] == '"' || xml[i] == '\'')) {
+                                val quote = xml[i++]
+                                val valStart = i
+                                val closeIdx = xml.indexOf(quote, i)
+                                val valEnd = if (closeIdx >= 0) closeIdx else n
+                                val isXmlns = attrName == "xmlns" || attrName.startsWith("xmlns:")
+                                val localAttr = attrName.substringAfter(':').lowercase()
+                                val shouldClear = !isXmlns && localAttr in attrLocalNames
+                                out.append(quote)
+                                if (shouldClear) {
+                                    if (valEnd > valStart) changed = true
+                                } else {
+                                    out.append(xml, valStart, valEnd)
+                                }
+                                if (closeIdx >= 0) {
+                                    out.append(quote)
+                                    i = closeIdx + 1
+                                } else {
+                                    i = n
+                                }
+                            }
+                        }
+                    }
+
+                    if (isXlComments && !selfClosing && localTagName.equals("author", ignoreCase = true)) {
+                        val closeIdx = findClosingXmlTag(xml, i, tagName)
+                        if (closeIdx >= 0) {
+                            if (closeIdx > i) changed = true
+                            i = closeIdx
+                        }
+                    }
+                }
+            }
+        }
+        return if (changed) out.toString().toByteArray(charset) else xmlBytes
+    }
+
+    private fun findClosingXmlTag(xml: String, fromIndex: Int, tagName: String): Int {
+        val needle = "</$tagName"
+        var searchPos = fromIndex
+        while (searchPos < xml.length) {
+            val idx = xml.indexOf(needle, searchPos)
+            if (idx < 0) return -1
+            val after = idx + needle.length
+            if (after < xml.length && (xml[after] == '>' || xml[after].isWhitespace())) {
+                return idx
+            }
+            searchPos = after
+        }
+        return -1
     }
 
     /**
@@ -840,16 +1348,138 @@ object PrivacyRedactionMath {
     }
 
     /**
-     * Scans an OOXML ZIP container (`DOCX`, `XLSX`, `PPTX`) for `docProps/core.xml` and
-     * `docProps/app.xml` metadata with bounded reads (2 MB per XML part) and DTD/entity blocking.
-     * Each part is isolated so a malicious XML payload in one part never crashes or leaks data,
-     * while emitting a high-risk `XML:Security` finding.
+     * Parses OOXML `docProps/custom.xml` bytes safely using [SafeXmlGuards].
+     */
+    internal fun inspectOoxmlCustomXmlBytes(xmlBytes: ByteArray): List<PrivacyFinding> {
+        SafeXmlGuards.rejectEntityDeclarations(xmlBytes)
+        val builder = SafeXmlGuards.newSafeDocumentBuilder(namespaceAware = true, disallowDoctype = true)
+        val doc = builder.parse(InputSource(ByteArrayInputStream(xmlBytes)))
+        return extractOoxmlCustomFindings(doc)
+    }
+
+    /**
+     * Parses OOXML comment/author XML bytes safely using [SafeXmlGuards] and extracts distinct
+     * author/name/initials metadata values.
+     */
+    internal fun inspectOoxmlCommentAuthorsBytes(
+        xmlBytes: ByteArray,
+        isXlComments: Boolean = false,
+        attrLocalNames: Set<String> = OOXML_AUTHOR_ATTR_LOCAL_NAMES,
+        inspectXmlComments: Boolean = false
+    ): List<PrivacyFinding> {
+        SafeXmlGuards.rejectEntityDeclarations(xmlBytes)
+        val authors = LinkedHashSet<String>()
+        val initials = LinkedHashSet<String>()
+        val slideComments = LinkedHashSet<String>()
+        val maxTotal = MAX_OOXML_COMMENT_AUTHOR_FINDINGS * 2
+        val factory = javax.xml.parsers.SAXParserFactory.newInstance().apply {
+            isNamespaceAware = true
+            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            runCatching { setFeature(javax.xml.XMLConstants.FEATURE_SECURE_PROCESSING, true) }
+        }
+        val parser = factory.newSAXParser()
+        val handler = object : org.xml.sax.ext.DefaultHandler2() {
+            private var inAuthorText = false
+            private val authorTextBuf = StringBuilder()
+
+            override fun startElement(
+                uri: String?,
+                localName: String?,
+                qName: String?,
+                attributes: org.xml.sax.Attributes?
+            ) {
+                if (authors.size + initials.size + slideComments.size >= maxTotal) return
+                if (attributes != null) {
+                    for (i in 0 until attributes.length) {
+                        val aqName = attributes.getQName(i).orEmpty()
+                        if (aqName == "xmlns" || aqName.startsWith("xmlns:")) continue
+                        val localAttr = (attributes.getLocalName(i).orEmpty().ifBlank { aqName.substringAfter(':') }).lowercase()
+                        if (localAttr !in attrLocalNames) continue
+                        val clean = attributes.getValue(i).orEmpty().trim().replace(Regex("[\\r\\n\\t]+"), " ")
+                        if (clean.isBlank()) continue
+                        if (localAttr == "initials") {
+                            initials.add(clean.take(56))
+                        } else {
+                            authors.add(clean.take(56))
+                        }
+                    }
+                }
+                if (isXlComments) {
+                    val tag = localName.orEmpty().ifBlank { qName.orEmpty().substringAfter(':') }
+                    if (tag.equals("author", ignoreCase = true)) {
+                        inAuthorText = true
+                        authorTextBuf.setLength(0)
+                    }
+                }
+            }
+
+            override fun characters(ch: CharArray?, start: Int, length: Int) {
+                if (inAuthorText && ch != null && authorTextBuf.length < 256) {
+                    authorTextBuf.append(ch, start, minOf(length, 256 - authorTextBuf.length))
+                }
+            }
+
+            override fun endElement(uri: String?, localName: String?, qName: String?) {
+                if (inAuthorText) {
+                    val clean = authorTextBuf.toString().trim().replace(Regex("[\\r\\n\\t]+"), " ")
+                    if (clean.isNotBlank() && authors.size + initials.size + slideComments.size < maxTotal) {
+                        authors.add(clean.take(56))
+                    }
+                    inAuthorText = false
+                    authorTextBuf.setLength(0)
+                }
+            }
+
+            override fun comment(ch: CharArray?, start: Int, length: Int) {
+                if (!inspectXmlComments || ch == null) return
+                if (authors.size + initials.size + slideComments.size >= maxTotal) return
+                val clean = String(ch, start, length).trim().replace(Regex("[\\r\\n\\t]+"), " ")
+                if (clean.isNotBlank()) {
+                    slideComments.add(clean.take(56))
+                }
+            }
+        }
+        val reader = parser.xmlReader
+        if (inspectXmlComments) {
+            runCatching { reader.setProperty("http://xml.org/sax/properties/lexical-handler", handler) }
+        }
+        reader.contentHandler = handler
+        reader.errorHandler = handler
+        reader.parse(InputSource(ByteArrayInputStream(xmlBytes)))
+
+        val findings = ArrayList<PrivacyFinding>()
+        for (a in authors) {
+            if (findings.size >= MAX_OOXML_COMMENT_AUTHOR_FINDINGS) break
+            findings += PrivacyFinding(key = "CommentAuthor", valuePreview = a, isHighRisk = true)
+        }
+        for (init in initials) {
+            if (findings.size >= MAX_OOXML_COMMENT_AUTHOR_FINDINGS) break
+            findings += PrivacyFinding(key = "CommentInitials", valuePreview = init, isHighRisk = true)
+        }
+        for (comment in slideComments) {
+            if (findings.size >= MAX_OOXML_COMMENT_AUTHOR_FINDINGS) break
+            findings += PrivacyFinding(key = "SlideComment", valuePreview = comment, isHighRisk = true)
+        }
+        return findings
+    }
+
+    /**
+     * Scans an OOXML ZIP container (`DOCX`, `XLSX`, `PPTX`) for `docProps/core.xml`,
+     * `docProps/app.xml`, `docProps/custom.xml`, `docProps/thumbnail.*`, and comment/author XML
+     * parts with bounded reads and DTD/entity blocking. Each part is isolated so a malicious XML
+     * payload in one part never crashes or leaks data, while emitting a high-risk `XML:Security` finding.
      */
     internal fun inspectOoxmlMetadata(sourceFile: File): List<PrivacyFinding> {
         val findings = ArrayList<PrivacyFinding>()
         ZipFile(sourceFile).use { zip ->
-            var coreEntry: java.util.zip.ZipEntry? = null
-            var appEntry: java.util.zip.ZipEntry? = null
+            var coreEntry: ZipEntry? = null
+            var appEntry: ZipEntry? = null
+            var customEntry: ZipEntry? = null
+            val thumbnailEntries = ArrayList<Pair<String, ZipEntry>>()
+            val priorityCommentAuthorEntries = ArrayList<Pair<String, ZipEntry>>()
+            val contentAuthorEntries = ArrayList<Pair<String, ZipEntry>>()
             var scanned = 0
             val entries = zip.entries()
             while (entries.hasMoreElements() && scanned < MAX_OOXML_ZIP_SCAN_ENTRIES) {
@@ -860,59 +1490,122 @@ object PrivacyRedactionMath {
                 when {
                     coreEntry == null && norm.equals("docProps/core.xml", ignoreCase = true) -> coreEntry = entry
                     appEntry == null && norm.equals("docProps/app.xml", ignoreCase = true) -> appEntry = entry
+                    customEntry == null && norm.equals("docProps/custom.xml", ignoreCase = true) -> customEntry = entry
+                    isOoxmlThumbnailPath(norm) && thumbnailEntries.size < MAX_OOXML_THUMBNAIL_FINDINGS ->
+                        thumbnailEntries += norm to entry
+                    isOoxmlCommentAuthorPath(norm) -> {
+                        val mode = ooxmlScrubModeForPath(norm)
+                        if (mode != null && mode.maxBytes <= MAX_OOXML_COMMENT_BYTES) {
+                            if (priorityCommentAuthorEntries.size < MAX_OOXML_COMMENT_FILES_SCAN) {
+                                priorityCommentAuthorEntries += norm to entry
+                            }
+                        } else if (contentAuthorEntries.size < MAX_OOXML_COMMENT_FILES_SCAN) {
+                            contentAuthorEntries += norm to entry
+                        }
+                    }
                 }
-                if (coreEntry != null && appEntry != null) break
+            }
+            val commentAuthorEntries = (priorityCommentAuthorEntries + contentAuthorEntries)
+                .take(MAX_OOXML_COMMENT_FILES_SCAN)
+
+            fun securityFindingFor(error: ConversionError, targetLabel: String): PrivacyFinding {
+                val preview = when (error) {
+                    is ConversionError.FileSizeLimitExceeded -> "Blocked oversized XML ($targetLabel)"
+                    ConversionError.UnsafeContentBlocked -> "Blocked unsafe XML entity/DOCTYPE ($targetLabel)"
+                    else -> "Blocked unsafe XML ($targetLabel)"
+                }
+                return PrivacyFinding(
+                    key = "XML:Security",
+                    valuePreview = preview,
+                    isHighRisk = true
+                )
+            }
+
+            fun inspectXmlPart(
+                entry: ZipEntry,
+                maxBytes: Long,
+                label: String,
+                parser: (ByteArray) -> List<PrivacyFinding>
+            ) {
+                try {
+                    val bytes = zip.getInputStream(entry).use { stream ->
+                        BoundedStreamReader.readBoundedBytes(stream, maxBytes, label)
+                    }
+                    findings += parser(bytes)
+                } catch (e: ConversionException) {
+                    findings += securityFindingFor(e.error, label)
+                } catch (sax: org.xml.sax.SAXParseException) {
+                    val preview = if (sax.message?.contains("DOCTYPE", ignoreCase = true) == true) {
+                        "Blocked unsafe XML entity/DOCTYPE ($label)"
+                    } else {
+                        "Blocked malformed $label"
+                    }
+                    findings += PrivacyFinding(
+                        key = "XML:Security",
+                        valuePreview = preview,
+                        isHighRisk = true
+                    )
+                } catch (_: Throwable) {
+                    findings += PrivacyFinding(
+                        key = "XML:Security",
+                        valuePreview = "Blocked malformed $label",
+                        isHighRisk = true
+                    )
+                }
             }
 
             if (coreEntry != null) {
-                try {
-                    val bytes = zip.getInputStream(coreEntry).use { stream ->
-                        BoundedStreamReader.readBoundedBytes(stream, MAX_OOXML_PROP_BYTES, "docProps/core.xml")
-                    }
-                    findings += inspectOoxmlCoreXmlBytes(bytes)
-                } catch (_: IllegalArgumentException) {
-                    findings += PrivacyFinding(
-                        key = "XML:Security",
-                        valuePreview = "Blocked unsafe XML entity/DOCTYPE (core.xml)",
-                        isHighRisk = true
-                    )
-                } catch (sax: org.xml.sax.SAXParseException) {
-                    val preview = if (sax.message?.contains("DOCTYPE", ignoreCase = true) == true) {
-                        "Blocked unsafe XML entity/DOCTYPE (core.xml)"
-                    } else {
-                        "Blocked malformed core.xml"
-                    }
-                    findings += PrivacyFinding(
-                        key = "XML:Security",
-                        valuePreview = preview,
-                        isHighRisk = true
-                    )
-                } catch (_: Throwable) {
-                    findings += PrivacyFinding(
-                        key = "XML:Security",
-                        valuePreview = "Blocked malformed core.xml",
-                        isHighRisk = true
-                    )
-                }
+                inspectXmlPart(coreEntry, MAX_OOXML_PROP_BYTES, "core.xml") { inspectOoxmlCoreXmlBytes(it) }
             }
-
             if (appEntry != null) {
+                inspectXmlPart(appEntry, MAX_OOXML_PROP_BYTES, "app.xml") { inspectOoxmlAppXmlBytes(it) }
+            }
+            if (customEntry != null) {
+                inspectXmlPart(customEntry, MAX_OOXML_PROP_BYTES, "custom.xml") { inspectOoxmlCustomXmlBytes(it) }
+            }
+            for ((norm, _) in thumbnailEntries) {
+                findings += PrivacyFinding(
+                    key = "Thumbnail",
+                    valuePreview = norm.substringAfterLast('/').take(56),
+                    isHighRisk = true
+                )
+            }
+            val seenAuthors = LinkedHashSet<String>()
+            val seenInitials = LinkedHashSet<String>()
+            val seenSlideComments = LinkedHashSet<String>()
+            var commentFindingsAdded = 0
+            for ((norm, entry) in commentAuthorEntries) {
+                if (commentFindingsAdded >= MAX_OOXML_COMMENT_AUTHOR_FINDINGS) break
+                val partLabel = norm.substringAfterLast('/')
+                val mode = ooxmlScrubModeForPath(norm) ?: continue
                 try {
-                    val bytes = zip.getInputStream(appEntry).use { stream ->
-                        BoundedStreamReader.readBoundedBytes(stream, MAX_OOXML_PROP_BYTES, "docProps/app.xml")
+                    val bytes = zip.getInputStream(entry).use { stream ->
+                        BoundedStreamReader.readBoundedBytes(stream, mode.maxBytes, norm)
                     }
-                    findings += inspectOoxmlAppXmlBytes(bytes)
-                } catch (_: IllegalArgumentException) {
-                    findings += PrivacyFinding(
-                        key = "XML:Security",
-                        valuePreview = "Blocked unsafe XML entity/DOCTYPE (app.xml)",
-                        isHighRisk = true
-                    )
+                    for (f in inspectOoxmlCommentAuthorsBytes(
+                        xmlBytes = bytes,
+                        isXlComments = mode.clearAuthorElements,
+                        attrLocalNames = mode.attrLocalNames,
+                        inspectXmlComments = mode.stripXmlComments
+                    )) {
+                        if (commentFindingsAdded >= MAX_OOXML_COMMENT_AUTHOR_FINDINGS) break
+                        val added = when (f.key) {
+                            "CommentInitials" -> seenInitials.add(f.valuePreview)
+                            "SlideComment" -> seenSlideComments.add(f.valuePreview)
+                            else -> seenAuthors.add(f.valuePreview)
+                        }
+                        if (added) {
+                            findings += f
+                            commentFindingsAdded++
+                        }
+                    }
+                } catch (e: ConversionException) {
+                    findings += securityFindingFor(e.error, partLabel)
                 } catch (sax: org.xml.sax.SAXParseException) {
                     val preview = if (sax.message?.contains("DOCTYPE", ignoreCase = true) == true) {
-                        "Blocked unsafe XML entity/DOCTYPE (app.xml)"
+                        "Blocked unsafe XML entity/DOCTYPE ($partLabel)"
                     } else {
-                        "Blocked malformed app.xml"
+                        "Blocked malformed $partLabel"
                     }
                     findings += PrivacyFinding(
                         key = "XML:Security",
@@ -922,7 +1615,7 @@ object PrivacyRedactionMath {
                 } catch (_: Throwable) {
                     findings += PrivacyFinding(
                         key = "XML:Security",
-                        valuePreview = "Blocked malformed app.xml",
+                        valuePreview = "Blocked malformed $partLabel",
                         isHighRisk = true
                     )
                 }
@@ -987,6 +1680,94 @@ object PrivacyRedactionMath {
         }
         val highRiskKeys = setOf("Company", "Manager")
         return values.map { (k, v) -> PrivacyFinding(key = k, valuePreview = v, isHighRisk = k in highRiskKeys) }
+    }
+
+    private fun extractOoxmlCustomFindings(doc: Document): List<PrivacyFinding> {
+        val root = doc.documentElement ?: return emptyList()
+        val findings = ArrayList<PrivacyFinding>()
+        val children = root.childNodes
+        for (i in 0 until children.length) {
+            if (findings.size >= MAX_OOXML_CUSTOM_FINDINGS) break
+            val node = children.item(i)
+            if (node.nodeType != Node.ELEMENT_NODE) continue
+            val el = node as Element
+            val local = el.localName ?: el.nodeName.substringAfter(':')
+            if (local != "property") continue
+            val propName = el.getAttribute("name").trim()
+            if (propName.isBlank()) continue
+            val rawVal = el.textContent?.trim()?.replace(Regex("[\\r\\n\\t]+"), " ").orEmpty()
+            if (rawVal.isBlank()) continue
+            findings += PrivacyFinding(
+                key = "Custom:${propName.take(36)}",
+                valuePreview = rawVal.take(56),
+                isHighRisk = true
+            )
+        }
+        return findings
+    }
+
+    private fun extractOoxmlCommentAuthorFindings(
+        doc: Document,
+        isXlComments: Boolean,
+        attrLocalNames: Set<String> = OOXML_AUTHOR_ATTR_LOCAL_NAMES,
+        inspectXmlComments: Boolean = false
+    ): List<PrivacyFinding> {
+        val root = doc.documentElement ?: return emptyList()
+        val authors = LinkedHashSet<String>()
+        val initials = LinkedHashSet<String>()
+        val slideComments = LinkedHashSet<String>()
+        fun walk(node: Node) {
+            if (authors.size + initials.size + slideComments.size >= MAX_OOXML_COMMENT_AUTHOR_FINDINGS * 2) return
+            if (inspectXmlComments && node.nodeType == Node.COMMENT_NODE) {
+                val clean = node.nodeValue?.trim()?.replace(Regex("[\\r\\n\\t]+"), " ").orEmpty()
+                if (clean.isNotBlank()) slideComments.add(clean.take(56))
+                return
+            }
+            if (node.nodeType == Node.ELEMENT_NODE) {
+                val el = node as Element
+                val attrs = el.attributes
+                for (j in 0 until attrs.length) {
+                    val attr = attrs.item(j)
+                    val qName = attr.nodeName
+                    if (qName == "xmlns" || qName.startsWith("xmlns:")) continue
+                    val localAttr = (attr.localName ?: qName.substringAfter(':')).lowercase()
+                    if (localAttr !in attrLocalNames) continue
+                    val clean = attr.nodeValue?.trim()?.replace(Regex("[\\r\\n\\t]+"), " ").orEmpty()
+                    if (clean.isBlank()) continue
+                    if (localAttr == "initials") {
+                        initials.add(clean.take(56))
+                    } else {
+                        authors.add(clean.take(56))
+                    }
+                }
+                if (isXlComments) {
+                    val localTag = el.localName ?: el.nodeName.substringAfter(':')
+                    if (localTag.equals("author", ignoreCase = true)) {
+                        val clean = el.textContent?.trim()?.replace(Regex("[\\r\\n\\t]+"), " ").orEmpty()
+                        if (clean.isNotBlank()) authors.add(clean.take(56))
+                    }
+                }
+            }
+            val children = node.childNodes
+            for (i in 0 until children.length) {
+                walk(children.item(i))
+            }
+        }
+        walk(doc)
+        val findings = ArrayList<PrivacyFinding>()
+        for (a in authors) {
+            if (findings.size >= MAX_OOXML_COMMENT_AUTHOR_FINDINGS) break
+            findings += PrivacyFinding(key = "CommentAuthor", valuePreview = a, isHighRisk = true)
+        }
+        for (init in initials) {
+            if (findings.size >= MAX_OOXML_COMMENT_AUTHOR_FINDINGS) break
+            findings += PrivacyFinding(key = "CommentInitials", valuePreview = init, isHighRisk = true)
+        }
+        for (comment in slideComments) {
+            if (findings.size >= MAX_OOXML_COMMENT_AUTHOR_FINDINGS) break
+            findings += PrivacyFinding(key = "SlideComment", valuePreview = comment, isHighRisk = true)
+        }
+        return findings
     }
 
     private fun readExact(input: InputStream, dst: ByteArray): Boolean {
@@ -1093,6 +1874,11 @@ class PrivacySecurityEngine @Inject constructor(
                     if (exif.hasAttribute(ExifInterface.TAG_XMP)) {
                         findings += PrivacyFinding("XMP", "Embedded XMP", isHighRisk = true)
                     }
+                    if (sourceFormat == FileFormat.JPG) {
+                        BufferedInputStream(sourceFile.inputStream(), 32 * 1024).use { bis ->
+                            findings += PrivacyRedactionMath.inspectJpegExtraMetadataSegmentsStream(bis)
+                        }
+                    }
                 }
 
                 sourceFormat == FileFormat.DOCX ||
@@ -1123,8 +1909,7 @@ class PrivacySecurityEngine @Inject constructor(
                 }
 
                 sourceFormat.category == MediaCategory.VIDEO || sourceFormat.category == MediaCategory.AUDIO -> {
-                    val session = FFprobeKit.getMediaInformation(sourceFile.absolutePath)
-                    val info = session.mediaInformation
+                    val info = FfmpegExecutionSupport.probeMediaInformationAsync(sourceFile.absolutePath)
                     val seenKeys = HashSet<String>()
                     fun harvestTags(json: org.json.JSONObject?) {
                         if (json == null) return
@@ -1164,8 +1949,12 @@ class PrivacySecurityEngine @Inject constructor(
         outputFile: File,
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
-        require(sourceFile.exists()) { "源文件已失效，请重新导入" }
-        require(boxes.isNotEmpty() || strokes.isNotEmpty()) { "请先在预览图上框选或涂抹需要遮盖的隐私区域" }
+        if (!sourceFile.exists()) {
+            throw ConversionException(ConversionError.SourceMissing)
+        }
+        if (boxes.isEmpty() && strokes.isEmpty()) {
+            throw ConversionException(ConversionError.InvalidParameters("no redaction region"))
+        }
         onProgress(0.08f)
 
         if (sourceFormat == FileFormat.PDF) {
@@ -1186,7 +1975,7 @@ class PrivacySecurityEngine @Inject constructor(
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.Default) {
         val raw = documentSuiteEngine.decodePreviewBitmap(sourceFile, sourceFormat, maxSidePx = 3600)
-            ?: throw IllegalStateException("无法解码该图片，请检查文件完整性")
+            ?: throw ConversionException(ConversionError.CodecFailure("image decode failed"))
         val mutable = if (raw.isMutable && raw.config == Bitmap.Config.ARGB_8888) {
             raw
         } else {
@@ -1213,7 +2002,9 @@ class PrivacySecurityEngine @Inject constructor(
             when (targetFormat) {
                 FileFormat.PNG -> {
                     outputFile.outputStream().buffered().use { os ->
-                        check(mutable.compress(Bitmap.CompressFormat.PNG, 100, os)) { "导出脱敏 PNG 失败" }
+                        if (!mutable.compress(Bitmap.CompressFormat.PNG, 100, os)) {
+                            throw ConversionException(ConversionError.CodecFailure("redacted PNG encode failed"))
+                        }
                     }
                 }
                 FileFormat.JPG -> {
@@ -1226,7 +2017,9 @@ class PrivacySecurityEngine @Inject constructor(
                             QualityPreset.LOSSLESS -> 98
                         }
                         outputFile.outputStream().buffered().use { os ->
-                            check(flattened.compress(Bitmap.CompressFormat.JPEG, q, os)) { "导出脱敏 JPG 失败" }
+                            if (!flattened.compress(Bitmap.CompressFormat.JPEG, q, os)) {
+                                throw ConversionException(ConversionError.CodecFailure("redacted JPG encode failed"))
+                            }
                         }
                     } finally {
                         if (flattened !== mutable) flattened.recycle()
@@ -1255,7 +2048,9 @@ class PrivacySecurityEngine @Inject constructor(
                         if (flattened !== mutable) flattened.recycle()
                     }
                 }
-                else -> throw UnsupportedOperationException("隐私脱敏暂不支持导出为 ${targetFormat.label}")
+                else -> throw ConversionException(
+                    ConversionError.UnsupportedConversion(targetLabel = targetFormat.label)
+                )
             }
             onProgress(0.95f)
         } finally {
@@ -1288,7 +2083,7 @@ class PrivacySecurityEngine @Inject constructor(
         if (targetFormat == FileFormat.PNG || targetFormat == FileFormat.JPG) {
             val targetPageIdx = touchedPages.firstOrNull() ?: 0
             val rendered = renderPdfPageForRedaction(sourceFile, targetPageIdx, maxSide = 2400)
-                ?: throw IllegalStateException("无法渲染 PDF 第 ${targetPageIdx + 1} 页")
+                ?: throw ConversionException(ConversionError.CodecFailure("PDF page ${targetPageIdx + 1} render failed"))
             try {
                 val w = rendered.width
                 val h = rendered.height
@@ -1305,7 +2100,9 @@ class PrivacySecurityEngine @Inject constructor(
                 val fmt = if (targetFormat == FileFormat.PNG) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
                 val q = if (targetFormat == FileFormat.PNG) 100 else 92
                 outputFile.outputStream().buffered().use { os ->
-                    check(rendered.compress(fmt, q, os)) { "导出脱敏图片失败" }
+                    if (!rendered.compress(fmt, q, os)) {
+                        throw ConversionException(ConversionError.CodecFailure("redacted image encode failed"))
+                    }
                 }
             } finally {
                 rendered.recycle()
@@ -1317,9 +2114,13 @@ class PrivacySecurityEngine @Inject constructor(
         // PDF -> PDF: Keep unredacted pages 100% lossless vector; flatten redacted pages permanently so
         // no hidden selectable text, annotations, or vector objects remain underneath!
         PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly()).use { srcDoc ->
-            require(!srcDoc.isEncrypted) { "暂不支持对已加密 PDF 直接涂抹脱敏，请先使用「PDF 加密与解密」解锁" }
+            if (srcDoc.isEncrypted) {
+                throw ConversionException(ConversionError.PasswordRequired)
+            }
             val totalPages = srcDoc.numberOfPages
-            require(totalPages > 0) { "PDF 文件不包含有效页面" }
+            if (totalPages <= 0) {
+                throw ConversionException(ConversionError.EmptyDocument)
+            }
 
             PDDocument().use { outDoc ->
                 ParcelFileDescriptor.open(sourceFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
@@ -1417,12 +2218,14 @@ class PrivacySecurityEngine @Inject constructor(
         outputFile: File,
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
-        require(sourceFile.exists()) { "源文件已失效，请重新导入" }
+        if (!sourceFile.exists()) {
+            throw ConversionException(ConversionError.SourceMissing)
+        }
         onProgress(0.12f)
 
         when {
             sourceFormat == FileFormat.JPG && targetFormat == FileFormat.JPG -> {
-                val ok = imagePrivacyEngine.stripExifLossless(sourceFile, outputFile, FileFormat.JPG)
+                val ok = PrivacyRedactionMath.stripJpegMetadataFile(sourceFile, outputFile)
                 if (!ok) {
                     imageConverter.convertSingleImage(
                         sourceFile = sourceFile,
@@ -1510,15 +2313,19 @@ class PrivacySecurityEngine @Inject constructor(
                 )
             }
 
-            else -> throw UnsupportedOperationException("暂不支持清除 ${sourceFormat.label} 的元数据")
+            else -> throw ConversionException(
+                ConversionError.UnsupportedConversion(sourceLabel = sourceFormat.label)
+            )
         }
     }
 
     /**
      * Lossless bomb-safe OOXML (`DOCX`/`XLSX`/`PPTX`) metadata scrubber.
      * Copies every ZIP entry verbatim while enforcing Zip-Slip path validation, max 5,000 entries,
-     * and max 512 MB total copied bytes; replaces `docProps/core.xml` and `docProps/app.xml` with
-     * minimal empty property documents so all other parts remain byte-for-byte intact.
+     * and max 512 MB total copied bytes; replaces `docProps/core.xml`, `docProps/app.xml`, and
+     * `docProps/custom.xml` with minimal empty property documents, drops `docProps/thumbnail.*`
+     * entries and their `_rels/.rels` relationships, and clears author attributes inside comment
+     * and collaborator XML parts (`<= 4 MB` bounded reads) while preserving document content.
      */
     suspend fun stripOoxmlMetadataLossless(
         sourceFile: File,
@@ -1557,15 +2364,69 @@ class PrivacySecurityEngine @Inject constructor(
                             "Duplicate normalized ZIP entry blocked: $normPath"
                         }
 
+                        if (!entry.isDirectory && PrivacyRedactionMath.isOoxmlThumbnailPath(normPath)) {
+                            onProgress((0.15f + 0.77f * (entryCount.toFloat() / totalHint.toFloat())).coerceIn(0.15f, 0.92f))
+                            continue
+                        }
+
                         val outEntry = ZipEntry(normPath).apply { time = 0L }
                         zos.putNextEntry(outEntry)
                         if (!entry.isDirectory) {
-                            val replacement = when {
+                            val replacement: ByteArray? = when {
                                 normPath.equals("docProps/core.xml", ignoreCase = true) ->
                                     PrivacyRedactionMath.CLEAN_OOXML_CORE_XML
                                 normPath.equals("docProps/app.xml", ignoreCase = true) ->
                                     PrivacyRedactionMath.CLEAN_OOXML_APP_XML
-                                else -> null
+                                normPath.equals("docProps/custom.xml", ignoreCase = true) ->
+                                    PrivacyRedactionMath.CLEAN_OOXML_CUSTOM_XML
+                                normPath.equals("_rels/.rels", ignoreCase = true) -> {
+                                    val rawRels = zip.getInputStream(entry).use { ins ->
+                                        BoundedStreamReader.readBoundedBytes(
+                                            ins,
+                                            PrivacyRedactionMath.MAX_OOXML_COMMENT_BYTES,
+                                            normPath
+                                        )
+                                    }
+                                    PrivacyRedactionMath.stripOoxmlThumbnailRelationships(rawRels)
+                                }
+                                else -> {
+                                    val scrubMode = PrivacyRedactionMath.ooxmlScrubModeForPath(normPath)
+                                    if (scrubMode != null) {
+                                        val isLargeContentPart =
+                                            scrubMode.maxBytes >= PrivacyRedactionMath.MAX_OOXML_CONTENT_XML_BYTES
+                                        if (isLargeContentPart && entry.size > scrubMode.maxBytes) {
+                                            null
+                                        } else {
+                                            val rawXml = try {
+                                                zip.getInputStream(entry).use { ins ->
+                                                    BoundedStreamReader.readBoundedBytes(
+                                                        ins,
+                                                        scrubMode.maxBytes,
+                                                        normPath
+                                                    )
+                                                }
+                                            } catch (e: ConversionException) {
+                                                if (isLargeContentPart &&
+                                                    e.error is ConversionError.FileSizeLimitExceeded
+                                                ) {
+                                                    null
+                                                } else {
+                                                    throw e
+                                                }
+                                            }
+                                            rawXml?.let {
+                                                PrivacyRedactionMath.scrubOoxmlCommentAuthorsXml(
+                                                    xmlBytes = it,
+                                                    isXlComments = scrubMode.clearAuthorElements,
+                                                    attrLocalNames = scrubMode.attrLocalNames,
+                                                    stripXmlComments = scrubMode.stripXmlComments
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    }
+                                }
                             }
                             if (replacement != null) {
                                 totalCopiedBytes += replacement.size.toLong()
@@ -1611,7 +2472,9 @@ class PrivacySecurityEngine @Inject constructor(
     ) = withContext(Dispatchers.IO) {
         onProgress(0.25f)
         PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
-            require(!doc.isEncrypted) { "该 PDF 已加密，请先解锁后再清除元数据" }
+            if (doc.isEncrypted) {
+                throw ConversionException(ConversionError.PasswordRequired)
+            }
             currentCoroutineContext().ensureActive()
             clearPdfMetadataCompletely(doc)
             onProgress(0.75f)
@@ -1660,7 +2523,7 @@ class PrivacySecurityEngine @Inject constructor(
             val primaryRc = executeFfmpegArgsCancellable(primaryArgs)
             if (ReturnCode.isCancel(primaryRc)) {
                 outputFile.delete()
-                throw CancellationException("清除元数据已取消")
+                throw CancellationException("FFmpeg metadata scrub cancelled")
             }
             if (!ReturnCode.isSuccess(primaryRc) || !outputFile.exists() || outputFile.length() <= 0L) {
                 outputFile.delete()
@@ -1679,11 +2542,11 @@ class PrivacySecurityEngine @Inject constructor(
                 val retryRc = executeFfmpegArgsCancellable(fallbackArgs)
                 if (ReturnCode.isCancel(retryRc)) {
                     outputFile.delete()
-                    throw CancellationException("清除元数据已取消")
+                    throw CancellationException("FFmpeg metadata scrub cancelled")
                 }
                 if (!ReturnCode.isSuccess(retryRc) || !outputFile.exists() || outputFile.length() <= 0L) {
                     outputFile.delete()
-                    throw IllegalStateException("FFmpeg 无损清除媒体元数据失败，请检查文件封装格式是否完整")
+                    throw ConversionException(ConversionError.CodecFailure("lossless metadata strip failed"))
                 }
             }
             onProgress(0.95f)
@@ -1697,9 +2560,7 @@ class PrivacySecurityEngine @Inject constructor(
         suspendCancellableCoroutine { cont ->
             val session: FFmpegSession = FFmpegKit.executeWithArgumentsAsync(
                 args.toTypedArray(),
-                FFmpegSessionCompleteCallback { finished ->
-                    if (cont.isActive) cont.resume(finished.returnCode)
-                },
+                FfmpegExecutionSupport.completeCallback(cont) { it.returnCode },
                 LogCallback { },
                 StatisticsCallback { }
             )
@@ -1715,8 +2576,29 @@ class PrivacySecurityEngine @Inject constructor(
             val catalog = doc.documentCatalog
             catalog.metadata = null
             catalog.documentOutline = null
+            catalog.cosObject.removeItem(COSName.getPDFName("PieceInfo"))
             if (catalog.cosObject.getDictionaryObject(COSName.NAMES) is COSDictionary) {
                 catalog.names?.embeddedFiles = null
+            }
+            val pieceInfoName = COSName.getPDFName("PieceInfo")
+            val popupName = COSName.getPDFName("Popup")
+            val widgetName = COSName.getPDFName("Widget")
+            for (page in doc.pages) {
+                page.metadata = null
+                page.cosObject.removeItem(pieceInfoName)
+                val annotsArray = page.cosObject.getDictionaryObject(COSName.ANNOTS) as? COSArray
+                if (annotsArray != null) {
+                    for (i in 0 until annotsArray.size()) {
+                        val annotDict = annotsArray.getObject(i) as? COSDictionary ?: continue
+                        if (annotDict.getCOSName(COSName.SUBTYPE) != widgetName) {
+                            annotDict.removeItem(COSName.T)
+                        }
+                        annotDict.removeItem(COSName.SUBJ)
+                        annotDict.removeItem(COSName.M)
+                        val popupDict = annotDict.getDictionaryObject(popupName) as? COSDictionary
+                        popupDict?.removeItem(COSName.T)
+                    }
+                }
             }
         }
     }

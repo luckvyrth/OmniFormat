@@ -13,10 +13,15 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.omniformat.app.data.preferences.UserPreferencesRepository
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.MediaCategory
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
@@ -186,7 +191,10 @@ class MediaStoreOutputWriter @Inject constructor(
             val publishValues = ContentValues().apply {
                 put(MediaStore.Downloads.IS_PENDING, 0)
             }
-            resolver.update(itemUri, publishValues, null, null)
+            val published = resolver.update(itemUri, publishValues, null, null)
+            if (published <= 0) {
+                throw ConversionException(ConversionError.OutputGenerationFailed("mediastore_publish"))
+            }
 
             val actualName = queryDisplayName(itemUri) ?: finalName
             val shortRel = relativePath.removePrefix("${Environment.DIRECTORY_DOWNLOADS}/")
@@ -362,6 +370,9 @@ class MediaStoreOutputWriter @Inject constructor(
     ): Intent? = withContext(Dispatchers.IO) {
         val shareable = tasks.filter { !it.isExtractArchive && !it.outputUriString.isNullOrBlank() }
         if (shareable.isEmpty()) return@withContext null
+        if (shareable.size > MAX_BATCH_ZIP_FILES) {
+            throw ConversionException(ConversionError.FileSizeLimitExceeded("$MAX_BATCH_ZIP_FILES files"))
+        }
 
         val exportDir = File(context.cacheDir, "export_temp").apply { mkdirs() }
         pruneExpiredBatchZips(exportDir)
@@ -378,12 +389,14 @@ class MediaStoreOutputWriter @Inject constructor(
         }
         val usedLowerNames = mutableSetOf<String>()
         var packedCount = 0
+        var totalBytes = 0L
 
         try {
             java.util.zip.ZipOutputStream(java.io.BufferedOutputStream(zipFile.outputStream(), 64 * 1024)).use { zos ->
                 zos.setLevel(java.util.zip.Deflater.DEFAULT_COMPRESSION)
                 val buf = ByteArray(64 * 1024)
                 for (task in shareable) {
+                    currentCoroutineContext().ensureActive()
                     val uri = runCatching { Uri.parse(task.outputUriString!!) }.getOrNull() ?: continue
                     val rawName = task.outputDisplayPath
                         .trimEnd('/')
@@ -391,18 +404,42 @@ class MediaStoreOutputWriter @Inject constructor(
                         .takeIf { it.isNotBlank() && it != "..." }
                         ?: "${sanitizeFileName(task.outputBaseName.ifBlank { task.sourceName.substringBeforeLast('.') })}.${task.targetFormat.extension}"
                     val entryName = resolveUniqueZipEntryName(rawName, usedLowerNames)
-                    val copied = runCatching {
-                        context.contentResolver.openInputStream(uri)?.use { input ->
+                    val inputStream = try {
+                        context.contentResolver.openInputStream(uri)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    } ?: continue
+                    var entryOpened = false
+                    val copied = try {
+                        inputStream.use { input ->
                             zos.putNextEntry(java.util.zip.ZipEntry(entryName))
+                            entryOpened = true
                             while (true) {
+                                currentCoroutineContext().ensureActive()
                                 val n = input.read(buf)
                                 if (n <= 0) break
+                                totalBytes += n.toLong()
+                                if (totalBytes > MAX_BATCH_ZIP_BYTES) {
+                                    throw ConversionException(ConversionError.FileSizeLimitExceeded("512 MB"))
+                                }
                                 zos.write(buf, 0, n)
                             }
                             zos.closeEntry()
+                            entryOpened = false
                             true
-                        } ?: false
-                    }.getOrDefault(false)
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (conv: ConversionException) {
+                        throw conv
+                    } catch (_: Throwable) {
+                        if (entryOpened) {
+                            runCatching { zos.closeEntry() }
+                        }
+                        false
+                    }
                     if (copied) {
                         packedCount++
                     }
@@ -550,7 +587,8 @@ class MediaStoreOutputWriter @Inject constructor(
         targetFormat: FileFormat
     ): OutputFileResult = withContext(Dispatchers.IO) {
         val uri = Uri.parse(uriString)
-        val currentName = queryDisplayName(uri) ?: displayPath.substringAfterLast('/')
+        val rawCurrentName = queryDisplayName(uri) ?: displayPath.substringAfterLast('/')
+        val currentName = sanitizeLegacyFileName(rawCurrentName)
         val lowerCurrent = currentName.lowercase()
         val ext = when {
             lowerCurrent.endsWith(".tar.gz") -> "tar.gz"
@@ -560,20 +598,26 @@ class MediaStoreOutputWriter @Inject constructor(
             else -> targetFormat.extension
         }
         val cleanBase = sanitizeFileName(stripExtensionIfPresent(newBaseName, ext))
-        require(cleanBase.isNotBlank()) { "新文件名不能为空" }
+        if (cleanBase.isBlank()) {
+            throw ConversionException(ConversionError.InvalidParameters("blank_name"))
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val subfolder = displayPath
-                .removePrefix("Download/")
-                .substringBeforeLast('/', missingDelimiterValue = activeSubfolder())
-                .ifBlank { activeSubfolder() }
+            val subfolder = sanitizeLegacySubfolder(
+                displayPath
+                    .removePrefix("Download/")
+                    .substringBeforeLast('/', missingDelimiterValue = activeSubfolder()),
+                fallback = activeSubfolder()
+            )
             val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$subfolder"
             val finalName = resolveUniqueMediaStoreName(cleanBase, ext, relativePath)
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, finalName)
             }
             val updated = context.contentResolver.update(uri, values, null, null)
-            check(updated > 0) { "系统未允许重命名该文件，请确认文件未被删除或移动" }
+            if (updated <= 0) {
+                throw ConversionException(ConversionError.SourceMissing)
+            }
             val actualName = queryDisplayName(uri) ?: finalName
             OutputFileResult(
                 contentUriString = uriString,
@@ -583,18 +627,34 @@ class MediaStoreOutputWriter @Inject constructor(
         } else {
             @Suppress("DEPRECATION")
             val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val subfolder = displayPath
-                .removePrefix("Download/")
-                .substringBeforeLast('/', missingDelimiterValue = activeSubfolder())
-                .ifBlank { activeSubfolder() }
+            val subfolder = sanitizeLegacySubfolder(
+                displayPath
+                    .removePrefix("Download/")
+                    .substringBeforeLast('/', missingDelimiterValue = activeSubfolder()),
+                fallback = activeSubfolder()
+            )
+            val downloadsCanon = downloadsDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
             val dir = File(downloadsDir, subfolder)
+            val dirCanon = dir.canonicalPath.trimEnd(File.separatorChar) + File.separator
+            if (!dirCanon.startsWith(downloadsCanon)) {
+                throw ConversionException(ConversionError.ArchivePathTraversal)
+            }
             val oldFile = File(dir, currentName)
+            if (!oldFile.canonicalPath.startsWith(dirCanon)) {
+                throw ConversionException(ConversionError.ArchivePathTraversal)
+            }
             require(oldFile.exists()) { "原输出文件已不存在" }
             val extSuffix = if (ext.isBlank()) "" else ".$ext"
             var candidate = File(dir, "$cleanBase$extSuffix")
+            if (!candidate.canonicalPath.startsWith(dirCanon)) {
+                throw ConversionException(ConversionError.ArchivePathTraversal)
+            }
             var index = 2
             while (candidate.exists() && candidate.absolutePath != oldFile.absolutePath) {
                 candidate = File(dir, "$cleanBase ($index)$extSuffix")
+                if (!candidate.canonicalPath.startsWith(dirCanon)) {
+                    throw ConversionException(ConversionError.ArchivePathTraversal)
+                }
                 index++
             }
             check(oldFile.renameTo(candidate)) { "重命名文件失败" }
@@ -620,6 +680,30 @@ class MediaStoreOutputWriter @Inject constructor(
 
     companion object {
         internal const val BATCH_ZIP_TTL_MS = 30L * 60L * 1000L
+        internal const val MAX_BATCH_ZIP_FILES = 500
+        internal const val MAX_BATCH_ZIP_BYTES = 512L * 1024L * 1024L
+
+        internal fun sanitizeLegacyFileName(raw: String): String {
+            val cleaned = raw
+                .replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_")
+                .replace("..", "_")
+                .trim { it <= ' ' || it == '.' }
+                .take(255)
+            if (cleaned.isBlank() || cleaned == "." || cleaned == "..") {
+                throw ConversionException(ConversionError.InvalidParameters("unsafe_name"))
+            }
+            return cleaned
+        }
+
+        internal fun sanitizeLegacySubfolder(raw: String, fallback: String): String {
+            val segments = raw
+                .replace('\\', '/')
+                .split('/')
+                .filter { it.isNotBlank() && it != "." && it != ".." }
+                .map { sanitizeFileName(it.replace("..", "_")) }
+                .filter { it.isNotBlank() && it != "." && it != ".." }
+            return if (segments.isNotEmpty()) segments.joinToString("/") else fallback
+        }
 
         internal fun pruneExpiredBatchZips(
             exportDir: File,

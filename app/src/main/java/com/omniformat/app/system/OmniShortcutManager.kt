@@ -7,6 +7,7 @@ import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.omniformat.app.MainActivity
 import com.omniformat.app.R
+import com.omniformat.app.domain.model.AppDistribution
 import com.omniformat.app.domain.model.ConversionRecipe
 import com.omniformat.app.domain.model.ToolWorkspaceId
 import com.omniformat.app.ui.theme.OmniStrings
@@ -53,14 +54,35 @@ object OmniShortcutManager {
     ) {
         runCatching {
             val icon = IconCompat.createWithResource(context, R.mipmap.ic_launcher)
-            val featuredRecipe = recipes.firstOrNull { !it.isBuiltIn }
-                ?: recipes.firstOrNull { it.builtInKey == ConversionRecipe.KEY_WECHAT_IMAGE }
-                ?: ConversionRecipe.BUILT_IN_PRESETS.first()
+            val availableRecipes = recipes.filter {
+                AppDistribution.hasOfflineOcr || it.toolId != ToolWorkspaceId.WORKFLOW_OCR
+            }
+            val featuredRecipe = availableRecipes.firstOrNull { !it.isBuiltIn }
+                ?: availableRecipes.firstOrNull { it.builtInKey == ConversionRecipe.KEY_WECHAT_IMAGE }
+                ?: ConversionRecipe.BUILT_IN_PRESETS.first {
+                    AppDistribution.hasOfflineOcr || it.toolId != ToolWorkspaceId.WORKFLOW_OCR
+                }
             val featuredLabel = if (featuredRecipe.isBuiltIn) {
                 strings.track2.builtInRecipeName(featuredRecipe.builtInKey.orEmpty())
             } else {
                 featuredRecipe.name
             }.ifBlank { strings.importButton }
+
+            val secondShortcutId = if (AppDistribution.hasOfflineOcr) {
+                "omni_sc_ocr"
+            } else {
+                "omni_sc_pdf_merge"
+            }
+            val secondShortcutTitle = if (AppDistribution.hasOfflineOcr) {
+                strings.ocr.toolWsOcrTitle
+            } else {
+                strings.toolsWfPdfMergeTitle
+            }
+            val secondShortcutWorkspace = if (AppDistribution.hasOfflineOcr) {
+                ToolWorkspaceId.WORKFLOW_OCR
+            } else {
+                ToolWorkspaceId.WORKFLOW_PDF_MERGE
+            }
 
             val shortcuts = listOf(
                 ShortcutInfoCompat.Builder(context, "omni_sc_quick_import")
@@ -70,11 +92,11 @@ object OmniShortcutManager {
                     .setIntent(buildQuickImportIntent(context))
                     .setRank(0)
                     .build(),
-                ShortcutInfoCompat.Builder(context, "omni_sc_ocr")
-                    .setShortLabel(strings.ocr.toolWsOcrTitle.take(16))
-                    .setLongLabel(strings.ocr.toolWsOcrTitle)
+                ShortcutInfoCompat.Builder(context, secondShortcutId)
+                    .setShortLabel(secondShortcutTitle.take(16))
+                    .setLongLabel(secondShortcutTitle)
                     .setIcon(icon)
-                    .setIntent(buildWorkspaceIntent(context, ToolWorkspaceId.WORKFLOW_OCR))
+                    .setIntent(buildWorkspaceIntent(context, secondShortcutWorkspace))
                     .setRank(1)
                     .build(),
                 ShortcutInfoCompat.Builder(context, "omni_sc_watermark")

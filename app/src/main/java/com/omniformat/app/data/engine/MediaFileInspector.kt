@@ -4,11 +4,12 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.compose.runtime.Immutable
 import androidx.exifinterface.media.ExifInterface
-import com.arthenica.ffmpegkit.FFprobeKit
+import com.omniformat.app.data.io.FormatSniffer
 import com.omniformat.app.data.io.UriCacheRepository
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.MediaCategory
-import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
@@ -28,7 +29,10 @@ import org.xml.sax.InputSource
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.util.Locale
+import kotlin.coroutines.CoroutineContext
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -60,9 +64,6 @@ data class FileInspectionReport(
 class MediaFileInspector @Inject constructor(
     @param:ApplicationContext private val context: Context
 ) {
-    private val pdfBoxLock = Any()
-    @Volatile
-    private var pdfBoxReady = false
 
     suspend fun inspect(
         file: File,
@@ -85,7 +86,7 @@ class MediaFileInspector @Inject constructor(
             when {
                 format.category == MediaCategory.IMAGE -> inspectImage(file, fields)
                 format == FileFormat.PDF -> {
-                    ensurePdfBoxInitialized()
+                    PdfBoxInitializer.ensureReady(context)
                     inspectPdf(file, fields)
                 }
                 format.category == MediaCategory.VIDEO || format.category == MediaCategory.AUDIO -> {
@@ -112,21 +113,6 @@ class MediaFileInspector @Inject constructor(
             fileSizeBytes = sizeBytes,
             fields = fields
         )
-    }
-
-    private fun ensurePdfBoxInitialized() {
-        if (pdfBoxReady) return
-        synchronized(pdfBoxLock) {
-            if (pdfBoxReady) return
-            val initialized = runCatching {
-                val appCtx = context.applicationContext ?: return@runCatching false
-                PDFBoxResourceLoader.init(appCtx)
-                true
-            }.getOrDefault(false)
-            if (initialized) {
-                pdfBoxReady = true
-            }
-        }
     }
 
     private fun inspectImage(file: File, out: MutableList<FileInspectionField>) {
@@ -234,9 +220,9 @@ class MediaFileInspector @Inject constructor(
         }
     }
 
-    private fun inspectMedia(file: File, out: MutableList<FileInspectionField>) {
+    private suspend fun inspectMedia(file: File, out: MutableList<FileInspectionField>) {
         val info = safeFieldValue {
-            FFprobeKit.getMediaInformation(file.absolutePath)?.mediaInformation
+            FfmpegExecutionSupport.probeMediaInformationAsync(file.absolutePath)
         } ?: return
 
         safeField {
@@ -376,9 +362,9 @@ class MediaFileInspector @Inject constructor(
                             readSafeOoxmlXmlCount(zip, entry, "sheet")
                         } catch (cancel: CancellationException) {
                             throw cancel
-                        } catch (_: IllegalArgumentException) {
+                        } catch (e: ConversionException) {
                             xmlBlocked = true
-                            out += FileInspectionField("security_warning", "Blocked unsafe workbook.xml")
+                            out += FileInspectionField("security_warning", securityWarningFor(e.error, "workbook.xml"))
                             null
                         } catch (sax: SAXParseException) {
                             if (sax.message?.contains("DOCTYPE", ignoreCase = true) == true) {
@@ -402,9 +388,9 @@ class MediaFileInspector @Inject constructor(
                             readSafeOoxmlXmlCount(zip, entry, "sldId")
                         } catch (cancel: CancellationException) {
                             throw cancel
-                        } catch (_: IllegalArgumentException) {
+                        } catch (e: ConversionException) {
                             xmlBlocked = true
-                            out += FileInspectionField("security_warning", "Blocked unsafe presentation.xml")
+                            out += FileInspectionField("security_warning", securityWarningFor(e.error, "presentation.xml"))
                             null
                         } catch (sax: SAXParseException) {
                             if (sax.message?.contains("DOCTYPE", ignoreCase = true) == true) {
@@ -453,8 +439,8 @@ class MediaFileInspector @Inject constructor(
                             }
                         } catch (cancel: CancellationException) {
                             throw cancel
-                        } catch (_: IllegalArgumentException) {
-                            out += FileInspectionField("security_warning", "Blocked unsafe app.xml")
+                        } catch (e: ConversionException) {
+                            out += FileInspectionField("security_warning", securityWarningFor(e.error, "app.xml"))
                         } catch (sax: SAXParseException) {
                             if (sax.message?.contains("DOCTYPE", ignoreCase = true) == true) {
                                 out += FileInspectionField("security_warning", "Blocked unsafe app.xml")
@@ -503,8 +489,8 @@ class MediaFileInspector @Inject constructor(
                     }
                 } catch (cancel: CancellationException) {
                     throw cancel
-                } catch (_: IllegalArgumentException) {
-                    out += FileInspectionField("security_warning", "Blocked unsafe core.xml")
+                } catch (e: ConversionException) {
+                    out += FileInspectionField("security_warning", securityWarningFor(e.error, "core.xml"))
                 } catch (sax: SAXParseException) {
                     if (sax.message?.contains("DOCTYPE", ignoreCase = true) == true) {
                         out += FileInspectionField("security_warning", "Blocked unsafe core.xml")
@@ -520,6 +506,12 @@ class MediaFileInspector @Inject constructor(
                 if (truncated) "${MAX_ARCHIVE_SCAN_ENTRIES}+" else entryCount.toString()
             )
         }
+    }
+
+    private fun securityWarningFor(error: ConversionError, partName: String): String = when (error) {
+        is ConversionError.FileSizeLimitExceeded -> "Blocked oversized $partName"
+        ConversionError.UnsafeContentBlocked -> "Blocked unsafe $partName"
+        else -> "Blocked unsafe $partName"
     }
 
     private fun readSafeOoxmlXmlCount(zip: ZipFile, entry: ZipEntry, targetLocalName: String): Int {
@@ -610,48 +602,12 @@ class MediaFileInspector @Inject constructor(
             }
 
             FileFormat.RAR -> {
-                var scannedHeaders = 0
-                var entryCount = 0
-                var encryptedCount = 0
-                var totalUncompressed = 0L
-                var truncated = false
-                try {
-                    com.github.junrar.Archive(file).use { rar ->
-                        if (rar.isEncrypted) {
-                            out += FileInspectionField("encrypted", "Yes")
-                            return
-                        }
-                        for (fh in rar.fileHeaders) {
-                            currentCoroutineContext().ensureActive()
-                            if (scannedHeaders >= MAX_ARCHIVE_SCAN_HEADERS) {
-                                truncated = true
-                                break
-                            }
-                            scannedHeaders++
-                            if (fh.isDirectory || fh.fileName.isNullOrBlank()) continue
-                            if (entryCount >= MAX_ARCHIVE_SCAN_ENTRIES) {
-                                truncated = true
-                                break
-                            }
-                            entryCount++
-                            if (fh.isEncrypted) {
-                                encryptedCount++
-                            } else {
-                                totalUncompressed = saturatingAdd(totalUncompressed, fh.fullUnpackSize.coerceAtLeast(0L))
-                            }
-                        }
-                    }
-                    out += FileInspectionField(
-                        "entry_count",
-                        if (truncated) "${entryCount}+" else entryCount.toString()
-                    )
-                    out += FileInspectionField("uncompressed_size", UriCacheRepository.formatBytes(totalUncompressed))
-                    if (encryptedCount > 0) {
-                        out += FileInspectionField("encrypted_entries", encryptedCount.toString())
-                    }
-                } catch (_: com.github.junrar.exception.UnsupportedRarV5Exception) {
-                    out += FileInspectionField("file_size", UriCacheRepository.formatBytes(file.length()))
-                }
+                RarArchiveBridge.inspectRar(
+                    file = file,
+                    maxScanHeaders = MAX_ARCHIVE_SCAN_HEADERS,
+                    maxScanEntries = MAX_ARCHIVE_SCAN_ENTRIES,
+                    out = out
+                )
             }
 
             FileFormat.TAR, FileFormat.TGZ, FileFormat.TBZ2, FileFormat.TXZ -> {
@@ -659,32 +615,42 @@ class MediaFileInspector @Inject constructor(
                 var entryCount = 0
                 var totalUncompressed = 0L
                 var truncated = false
+                val ctx = currentCoroutineContext()
                 BufferedInputStream(file.inputStream(), 32 * 1024).use { raw ->
                     val decompressed = when (format) {
                         FileFormat.TGZ -> GZIPInputStream(raw)
                         FileFormat.TBZ2 -> BZip2CompressorInputStream(raw)
-                        FileFormat.TXZ -> XZCompressorInputStream(raw)
+                        FileFormat.TXZ -> XZCompressorInputStream(raw, false, FormatSniffer.MAX_XZ_MEMORY_LIMIT_KB)
                         else -> raw
                     }
-                    TarArchiveInputStream(decompressed).use { tis ->
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val entry = tis.nextEntry ?: break
-                            if (scannedHeaders >= MAX_ARCHIVE_SCAN_HEADERS) {
-                                truncated = true
-                                break
-                            }
-                            scannedHeaders++
-                            if (entry.isDirectory || entry.name.isNullOrBlank()) continue
-                            if (entryCount >= MAX_ARCHIVE_SCAN_ENTRIES) {
-                                truncated = true
-                                break
-                            }
-                            entryCount++
-                            if (entry.size > 0L) {
-                                totalUncompressed = saturatingAdd(totalUncompressed, entry.size)
+                    val bounded = wrapBoundedInspectStream(
+                        delegate = decompressed,
+                        maxBytes = MAX_ARCHIVE_INSPECT_DECOMPRESSED_BYTES,
+                        coroutineContext = ctx
+                    )
+                    try {
+                        TarArchiveInputStream(bounded).use { tis ->
+                            while (true) {
+                                ctx.ensureActive()
+                                val entry = tis.nextEntry ?: break
+                                if (scannedHeaders >= MAX_ARCHIVE_SCAN_HEADERS) {
+                                    truncated = true
+                                    break
+                                }
+                                scannedHeaders++
+                                if (entry.isDirectory || entry.name.isNullOrBlank()) continue
+                                if (entryCount >= MAX_ARCHIVE_SCAN_ENTRIES) {
+                                    truncated = true
+                                    break
+                                }
+                                entryCount++
+                                if (entry.size > 0L) {
+                                    totalUncompressed = saturatingAdd(totalUncompressed, entry.size)
+                                }
                             }
                         }
+                    } catch (_: InspectDecompressionLimitException) {
+                        truncated = true
                     }
                 }
                 out += FileInspectionField(
@@ -854,5 +820,68 @@ class MediaFileInspector @Inject constructor(
 
         private fun saturatingAdd(a: Long, b: Long): Long =
             if (Long.MAX_VALUE - a < b) Long.MAX_VALUE else a + b
+
+        internal const val MAX_ARCHIVE_INSPECT_DECOMPRESSED_BYTES: Long = 128L * 1024L * 1024L
+
+        internal class InspectDecompressionLimitException(limitBytes: Long) :
+            IOException("Decompression inspection exceeded ${limitBytes} bytes")
+
+        internal fun wrapBoundedInspectStream(
+            delegate: InputStream,
+            maxBytes: Long = MAX_ARCHIVE_INSPECT_DECOMPRESSED_BYTES,
+            coroutineContext: CoroutineContext? = null
+        ): InputStream = BoundedInspectInputStream(delegate, maxBytes.coerceAtLeast(0L), coroutineContext)
+
+        private class BoundedInspectInputStream(
+            private val delegate: InputStream,
+            private val maxBytes: Long,
+            private val coroutineContext: CoroutineContext?
+        ) : InputStream() {
+            private var bytesRead = 0L
+
+            override fun read(): Int {
+                coroutineContext?.ensureActive()
+                val b = delegate.read()
+                if (b >= 0) advance(1L)
+                return b
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                coroutineContext?.ensureActive()
+                val remaining = maxBytes - bytesRead
+                if (remaining < 0L) throw InspectDecompressionLimitException(maxBytes)
+                val toRead = minOf(len.toLong(), remaining + 1L).toInt().coerceAtLeast(0)
+                if (len > 0 && toRead == 0) throw InspectDecompressionLimitException(maxBytes)
+                val r = delegate.read(b, off, toRead)
+                if (r > 0) advance(r.toLong())
+                return r
+            }
+
+            override fun skip(n: Long): Long {
+                if (n <= 0L) return 0L
+                coroutineContext?.ensureActive()
+                val remaining = maxBytes - bytesRead
+                if (remaining < 0L) throw InspectDecompressionLimitException(maxBytes)
+                val toSkip = minOf(n, remaining + 1L)
+                val skipped = delegate.skip(toSkip)
+                if (skipped > 0L) advance(skipped)
+                return skipped
+            }
+
+            private fun advance(delta: Long) {
+                if (Long.MAX_VALUE - bytesRead < delta) {
+                    bytesRead = Long.MAX_VALUE
+                    throw InspectDecompressionLimitException(maxBytes)
+                }
+                bytesRead += delta
+                if (bytesRead > maxBytes) {
+                    throw InspectDecompressionLimitException(maxBytes)
+                }
+            }
+
+            override fun close() {
+                delegate.close()
+            }
+        }
     }
 }

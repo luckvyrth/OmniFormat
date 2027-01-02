@@ -68,6 +68,8 @@ internal class Ole2CompoundFile private constructor(
         private const val MAX_CHAIN_SECTORS = 262_144
         private const val MAX_PEEK_FAT_SECTORS = 128
         private const val MAX_PEEK_DIR_SECTORS = 64
+        internal const val MAX_DIFAT_SECTORS = 256
+        internal const val MAX_FAT_SECTORS = 16_384
 
         /**
          * Lightweight partial reader for format sniffing: reads only the 512-byte header,
@@ -104,8 +106,9 @@ internal class Ole2CompoundFile private constructor(
                 }
                 var difatSect = firstDifatSector
                 var remainingDifat = numDifatSectors
+                val seenDifat = HashSet<Int>()
                 val entriesPerDifat = (sectorSize / 4) - 1
-                while (difatSect >= 0 && remainingDifat > 0 && fatSectIds.size < MAX_PEEK_FAT_SECTORS) {
+                while (difatSect >= 0 && remainingDifat > 0 && seenDifat.add(difatSect) && fatSectIds.size < MAX_PEEK_FAT_SECTORS) {
                     val sectBytes = readSector(difatSect) ?: break
                     val sb = ByteBuffer.wrap(sectBytes).order(ByteOrder.LITTLE_ENDIAN)
                     for (i in 0 until entriesPerDifat) {
@@ -192,7 +195,7 @@ internal class Ole2CompoundFile private constructor(
             )
         }.getOrNull()
 
-        private fun collectFatSectorIds(
+        internal fun collectFatSectorIds(
             fileBytes: ByteArray,
             buf: ByteBuffer,
             sectorSize: Int,
@@ -205,15 +208,16 @@ internal class Ole2CompoundFile private constructor(
                 if (sect >= 0) ids += sect
             }
             var difatSect = firstDifatSector
-            var remaining = numDifatSectors
+            var remaining = numDifatSectors.coerceIn(0, MAX_DIFAT_SECTORS)
+            val seenDifat = HashSet<Int>()
             val entriesPerDifat = (sectorSize / 4) - 1
-            while (difatSect >= 0 && remaining > 0) {
+            while (difatSect >= 0 && remaining > 0 && seenDifat.add(difatSect) && ids.size < MAX_FAT_SECTORS) {
                 val offsetLong = (difatSect.toLong() + 1L) * sectorSize.toLong()
                 if (offsetLong < 0L || offsetLong + sectorSize > fileBytes.size.toLong()) break
                 val offset = offsetLong.toInt()
                 for (i in 0 until entriesPerDifat) {
                     val sect = buf.getInt(offset + i * 4)
-                    if (sect >= 0) ids += sect
+                    if (sect >= 0 && ids.size < MAX_FAT_SECTORS) ids += sect
                 }
                 difatSect = buf.getInt(offset + entriesPerDifat * 4)
                 remaining--

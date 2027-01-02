@@ -3,11 +3,11 @@ package com.omniformat.app.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -19,20 +19,25 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,9 +50,13 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -74,11 +83,22 @@ enum class OmniWindowLayout {
     EXPANDED
 }
 
+data class OmniWindowMetrics(
+    val layout: OmniWindowLayout,
+    val isCompactHeight: Boolean
+)
+
 fun resolveOmniWindowLayout(widthDp: Float): OmniWindowLayout = when {
     widthDp >= 840f -> OmniWindowLayout.EXPANDED
     widthDp >= 600f -> OmniWindowLayout.MEDIUM
     else -> OmniWindowLayout.COMPACT
 }
+
+fun resolveOmniWindowMetrics(widthDp: Float, heightDp: Float): OmniWindowMetrics =
+    OmniWindowMetrics(
+        layout = resolveOmniWindowLayout(widthDp),
+        isCompactHeight = heightDp < 480f
+    )
 
 fun resolveAdaptiveCategoryColumns(layout: OmniWindowLayout): Int = when (layout) {
     OmniWindowLayout.COMPACT -> 2
@@ -95,6 +115,7 @@ fun FloatingGlassNavRail(
     selectedTab: OmniTab,
     onSelectTab: (OmniTab) -> Unit,
     backdropLayer: GraphicsLayer? = null,
+    compactHeight: Boolean = LocalConfiguration.current.screenHeightDp < 480,
     modifier: Modifier = Modifier
 ) {
     val tabs = OmniTab.entries
@@ -108,6 +129,9 @@ fun FloatingGlassNavRail(
     val onPrimary = MaterialTheme.colorScheme.onPrimary
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val reducedMotion = rememberReducedMotion()
+    val segMinHeight = if (compactHeight) 52.dp else 68.dp
+    val railMinHeight = if (compactHeight) 168.dp else 210.dp
 
     val hasRealBlur = backdropLayer != null &&
         glassLevel != LiquidGlassLevel.NONE &&
@@ -117,10 +141,14 @@ fun FloatingGlassNavRail(
 
     val animatedIndex by animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
-        animationSpec = spring(
-            dampingRatio = if (glassLevel == LiquidGlassLevel.ULTRA) 0.62f else 0.74f,
-            stiffness = Spring.StiffnessMediumLow
-        ),
+        animationSpec = if (reducedMotion) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = if (glassLevel == LiquidGlassLevel.ULTRA) 0.62f else 0.74f,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        },
         label = "nav_rail_index"
     )
 
@@ -149,7 +177,7 @@ fun FloatingGlassNavRail(
         Box(
             modifier = Modifier
                 .width(72.dp)
-                .height(234.dp)
+                .heightIn(min = railMinHeight)
                 .shadow(
                     elevation = if (isDark) 12.dp else 10.dp,
                     shape = CircleShape,
@@ -196,13 +224,14 @@ fun FloatingGlassNavRail(
             }
             BoxWithConstraints(
                 modifier = Modifier
-                    .matchParentSize()
+                    .fillMaxWidth()
+                    .heightIn(min = railMinHeight)
                     .background(shellBg)
                     .border(0.67.dp, shellBorderBrush, CircleShape)
                     .padding(5.dp)
             ) {
-                val segHeight = maxHeight / count
-                val segHeightPx = with(density) { segHeight.toPx() }
+                var segHeightPx by remember(compactHeight) { mutableFloatStateOf(with(density) { segMinHeight.toPx() }) }
+                val segHeightDp = with(density) { segHeightPx.toDp() }.coerceAtLeast(segMinHeight)
                 val dropletBg = when {
                     omniColors.isDuotoneTheme -> primary
                     isDark -> Color.White.copy(alpha = 0.10f)
@@ -219,7 +248,7 @@ fun FloatingGlassNavRail(
                     modifier = Modifier
                         .offset { IntOffset(0, (segHeightPx * animatedIndex).roundToInt()) }
                         .fillMaxWidth()
-                        .height(segHeight)
+                        .height(segHeightDp)
                         .clip(CircleShape)
                         .background(dropletBg)
                         .border(
@@ -231,7 +260,9 @@ fun FloatingGlassNavRail(
 
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
+                        .onSizeChanged { if (it.height > 0) segHeightPx = it.height.toFloat() / count }
+                        .selectableGroup()
                         .pointerInput(tabs, segHeightPx) {
                             detectVerticalDragGestures { change, _ ->
                                 if (segHeightPx > 1f) {
@@ -257,7 +288,7 @@ fun FloatingGlassNavRail(
                         )
                         val contentTint by animateColorAsState(
                             targetValue = if (isSelected) activeTint else inactiveTint,
-                            animationSpec = tween(180),
+                            animationSpec = if (reducedMotion) snap() else tween(180),
                             label = "rail_tint"
                         )
                         val label = when (tab) {
@@ -272,10 +303,16 @@ fun FloatingGlassNavRail(
                         }
                         Column(
                             modifier = Modifier
-                                .weight(1f)
                                 .fillMaxWidth()
+                                .heightIn(min = segMinHeight)
+                                .testTag("nav_tab_${tab.name}")
                                 .clip(CircleShape)
-                                .clickable(interactionSource = interaction, indication = null) {
+                                .selectable(
+                                    selected = isSelected,
+                                    interactionSource = interaction,
+                                    indication = null,
+                                    role = Role.Tab
+                                ) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelectTab(tab)
                                 },
@@ -284,7 +321,7 @@ fun FloatingGlassNavRail(
                         ) {
                             Icon(
                                 imageVector = iconVec,
-                                contentDescription = label,
+                                contentDescription = null,
                                 tint = contentTint,
                                 modifier = Modifier.size(21.dp)
                             )
@@ -346,14 +383,15 @@ fun TabletWorkspaceEmptyPane(
                     iconSize = 34.dp
                 )
                 Text(
-                    text = strings.toolsQuickWorkflowsTitle,
+                    text = strings.v140.tabletEmptySelectToolTitle,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.omniHeading()
                 )
                 Text(
-                    text = strings.uiCraft.heroTrustBadge,
+                    text = strings.v140.tabletEmptySelectToolSubtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center

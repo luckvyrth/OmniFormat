@@ -475,7 +475,8 @@ object FormatSniffer {
 
     private fun isXzTar(file: File): Boolean = runCatching {
         if (!file.exists() || file.length() < 32L) return false
-        XZCompressorInputStream(file.inputStream().buffered()).use(::hasInnerUstarHeader)
+        XZCompressorInputStream(file.inputStream().buffered(), false, MAX_XZ_MEMORY_LIMIT_KB)
+            .use(::hasInnerUstarHeader)
     }.getOrDefault(false)
 
     private fun hasInnerUstarHeader(stream: InputStream): Boolean {
@@ -615,6 +616,7 @@ object FormatSniffer {
         }
     }
 
+    internal const val MAX_XZ_MEMORY_LIMIT_KB = 65_536
     private const val MAX_OLE2_SNIFF_BYTES = 32L * 1024L * 1024L
 
     private val OLE2_MAGIC = byteArrayOf(

@@ -20,10 +20,13 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,14 +54,19 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.omniformat.app.data.engine.VideoToolbox
+import com.omniformat.app.domain.model.PdfOutlineBookmark
 import com.omniformat.app.domain.model.PdfPagePlanItem
 import com.omniformat.app.domain.model.PdfWatermarkOptions
 import com.omniformat.app.ui.theme.LocalOmniColors
@@ -119,12 +127,17 @@ fun PdfPageOrganizerPanel(
     onMovePage: (Int, Int) -> Unit,
     onDeletePage: (Int) -> Unit,
     onRestoreAll: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pdfPaths: List<String> = emptyList(),
+    outlineBookmarks: List<PdfOutlineBookmark> = emptyList(),
+    onInsertBlankPage: (() -> Unit)? = null,
+    onAddBookmark: ((PdfOutlineBookmark) -> Unit)? = null,
+    onRemoveBookmark: ((Int) -> Unit)? = null
 ) {
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
     val haptic = LocalHapticFeedback.current
-    val accent = if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+    val accent = omniColors.accentInk
     val tileShape = remember(omniColors.cardCornerRadiusDp) {
         squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.62f, minDp = 10f, maxDp = 18f))
     }
@@ -145,7 +158,9 @@ fun PdfPageOrganizerPanel(
                 color = accent
             )
             val isModified = pagePlan.size != totalOriginalPages ||
-                pagePlan.withIndex().any { (i, item) -> item.originalPageIndex != i || item.rotationDegrees != 0 }
+                pagePlan.withIndex().any { (i, item) ->
+                    item.isBlank || item.sourceDocIndex != 0 || item.originalPageIndex != i || item.rotationDegrees != 0
+                }
             if (isModified) {
                 val restoreInteraction = remember { MutableInteractionSource() }
                 val restoreShape = remember(omniColors.cardCornerRadiusDp) {
@@ -153,10 +168,11 @@ fun PdfPageOrganizerPanel(
                 }
                 Row(
                     modifier = Modifier
+                        .omniMinTouchTarget()
                         .liquidPressScale(restoreInteraction, 0.94f, 0.94f)
                         .clip(restoreShape)
                         .background(MaterialTheme.colorScheme.primaryContainer)
-                        .clickable(interactionSource = restoreInteraction, indication = null) {
+                        .clickable(interactionSource = restoreInteraction, indication = null, role = Role.Button) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onRestoreAll()
                         }
@@ -192,11 +208,14 @@ fun PdfPageOrganizerPanel(
                 ) {
                     rowItems.forEachIndexed { colIdx, item ->
                         val flatIdx = rowIdx * 2 + colIdx
-                        key(item.originalPageIndex) {
+                        val resolvedPath = pdfPaths.getOrNull(item.sourceDocIndex) ?: pdfPath
+                        val docCount = pdfPaths.size.coerceAtLeast(1)
+                        key("${item.isBlank}:${item.sourceDocIndex}:${item.originalPageIndex}:$flatIdx") {
                             PdfPageThumbCard(
-                                pdfPath = pdfPath,
+                                pdfPath = resolvedPath,
                                 item = item,
                                 displayOrderOneBased = flatIdx + 1,
+                                showDocTag = docCount > 1,
                                 canMovePrev = flatIdx > 0,
                                 canMoveNext = flatIdx < pagePlan.lastIndex,
                                 canDelete = pagePlan.size > 1,
@@ -227,6 +246,18 @@ fun PdfPageOrganizerPanel(
                 }
             }
         }
+
+        if (onInsertBlankPage != null) {
+            PdfAdvancedEditToolbar(onInsertBlankPage = onInsertBlankPage)
+        }
+        if (onAddBookmark != null && onRemoveBookmark != null) {
+            PdfOutlineBookmarksPanel(
+                bookmarks = outlineBookmarks,
+                totalPages = pagePlan.size,
+                onAddBookmark = onAddBookmark,
+                onRemoveBookmark = onRemoveBookmark
+            )
+        }
     }
 }
 
@@ -235,6 +266,7 @@ private fun PdfPageThumbCard(
     pdfPath: String,
     item: PdfPagePlanItem,
     displayOrderOneBased: Int,
+    showDocTag: Boolean,
     canMovePrev: Boolean,
     canMoveNext: Boolean,
     canDelete: Boolean,
@@ -247,11 +279,15 @@ private fun PdfPageThumbCard(
 ) {
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
-    val accent = if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
-    val cached = remember(pdfPath, item.originalPageIndex) {
-        PdfPageThumbCache.get("$pdfPath#${item.originalPageIndex}")
+    val accent = omniColors.accentInk
+    val cached = remember(item.isBlank, pdfPath, item.originalPageIndex) {
+        if (item.isBlank) null else PdfPageThumbCache.get("$pdfPath#${item.originalPageIndex}")
     }
-    val thumb by produceState<ImageBitmap?>(initialValue = cached, key1 = pdfPath, key2 = item.originalPageIndex) {
+    val thumb by produceState<ImageBitmap?>(initialValue = cached, key1 = item.isBlank, key2 = pdfPath, key3 = item.originalPageIndex) {
+        if (item.isBlank) {
+            value = null
+            return@produceState
+        }
         if (value != null) return@produceState
         value = renderPdfPageThumbCached(pdfPath, item.originalPageIndex)
     }
@@ -281,11 +317,24 @@ private fun PdfPageThumbCard(
                 .border(0.5.dp, omniColors.hairlineDivider, thumbFrameShape),
             contentAlignment = Alignment.Center
         ) {
-            if (thumb != null) {
+            if (item.isBlank) {
+                Text(
+                    text = strings.v140.pdfBlankPageLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else if (thumb != null) {
                 val isQuarterTurn = (item.rotationDegrees % 180) != 0
                 Image(
                     bitmap = thumb!!,
-                    contentDescription = "P${item.originalPageIndex + 1}",
+                    contentDescription = if (showDocTag) {
+                        strings.v140.pdfDocPageTag(item.sourceDocIndex + 1, item.originalPageIndex + 1)
+                    } else {
+                        "P${item.originalPageIndex + 1}"
+                    },
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
@@ -317,17 +366,23 @@ private fun PdfPageThumbCard(
                     .border(0.5.dp, omniColors.hairlineDivider, CircleShape)
                     .padding(horizontal = 7.dp, vertical = 2.dp)
             ) {
+                val baseLabel = when {
+                    item.isBlank -> "#$displayOrderOneBased · ${strings.v140.pdfBlankPageLabel}"
+                    showDocTag -> "#$displayOrderOneBased · D${item.sourceDocIndex + 1}·P${item.originalPageIndex + 1}"
+                    else -> "#$displayOrderOneBased · P${item.originalPageIndex + 1}"
+                }
                 val badgeLabel = if (item.rotationDegrees != 0) {
-                    "#$displayOrderOneBased · P${item.originalPageIndex + 1} · ${item.rotationDegrees}°"
+                    "$baseLabel · ${item.rotationDegrees}°"
                 } else {
-                    "#$displayOrderOneBased · P${item.originalPageIndex + 1}"
+                    baseLabel
                 }
                 Text(
                     text = badgeLabel,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     fontWeight = FontWeight.SemiBold,
                     color = accent,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -343,28 +398,32 @@ private fun PdfPageThumbCard(
                 contentDescription = strings.track1.pdfOrganizeMovePrevDesc,
                 enabled = canMovePrev,
                 tint = MaterialTheme.colorScheme.onSurface,
-                onClick = onMovePrev
+                onClick = onMovePrev,
+                modifier = Modifier.weight(1f)
             )
             PageMiniActionIcon(
                 icon = OmniUiIcons.RotateRight,
                 contentDescription = strings.track1.pdfOrganizeRotateDesc,
                 enabled = true,
                 tint = accent,
-                onClick = onRotate
+                onClick = onRotate,
+                modifier = Modifier.weight(1f)
             )
             PageMiniActionIcon(
                 icon = OmniBrandIcons.ActionArrowForward,
                 contentDescription = strings.track1.pdfOrganizeMoveNextDesc,
                 enabled = canMoveNext,
                 tint = MaterialTheme.colorScheme.onSurface,
-                onClick = onMoveNext
+                onClick = onMoveNext,
+                modifier = Modifier.weight(1f)
             )
             PageMiniActionIcon(
                 icon = OmniBrandIcons.ActionClose,
                 contentDescription = strings.track1.pdfOrganizeDeleteDesc,
                 enabled = canDelete,
-                tint = MaterialTheme.colorScheme.error,
-                onClick = onDelete
+                tint = LocalOmniColors.current.dangerInk,
+                onClick = onDelete,
+                modifier = Modifier.weight(1f)
             )
         }
     }
@@ -376,32 +435,40 @@ private fun PageMiniActionIcon(
     contentDescription: String,
     enabled: Boolean,
     tint: Color,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val omniColors = LocalOmniColors.current
     val interaction = remember { MutableInteractionSource() }
     Box(
-        modifier = Modifier
-            .size(30.dp)
-            .clip(CircleShape)
-            .background(
-                if (enabled) omniColors.cardBackground.copy(alpha = 0.85f)
-                else Color.Transparent
-            )
+        modifier = modifier
+            .heightIn(min = 48.dp)
             .clickable(
                 enabled = enabled,
                 interactionSource = interaction,
                 indication = null,
+                role = Role.Button,
                 onClick = onClick
             ),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (enabled) tint else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f),
-            modifier = Modifier.size(16.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(
+                    if (enabled) omniColors.cardBackground.copy(alpha = 0.85f)
+                    else Color.Transparent
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (enabled) tint else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f),
+                modifier = Modifier.size(16.dp)
+            )
+        }
     }
 }
 
@@ -441,11 +508,17 @@ fun PdfProtectOptionsPanel(
             },
             onSelect = onSelectUnlockMode
         )
+        val focusManager = LocalFocusManager.current
         OutlinedTextField(
             value = password,
             onValueChange = onChangePassword,
             singleLine = true,
             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
             label = { Text(strings.track1.pdfProtectPasswordLabel) },
             placeholder = {
                 Text(
@@ -454,10 +527,11 @@ fun PdfProtectOptionsPanel(
                 )
             },
             trailingIcon = {
+                val appLanguage = remember(strings) { resolveInspectionAppLanguage(strings) }
                 IconButton(onClick = { showPassword = !showPassword }) {
                     Icon(
                         imageVector = if (showPassword) OmniUiIcons.VisibilityOff else OmniUiIcons.Visibility,
-                        contentDescription = null,
+                        contentDescription = resolvePasswordToggleDesc(appLanguage, showPassword),
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -492,10 +566,13 @@ fun PdfWatermarkOptionsPanel(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        val focusManager = LocalFocusManager.current
         OutlinedTextField(
             value = options.text,
             onValueChange = { next -> onUpdate { it.copy(text = next.take(48)) } },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
             label = { Text(strings.track1.pdfWatermarkTextLabel) },
             placeholder = { Text(strings.track1.pdfWatermarkDefaultText) },
             shape = fieldShape,
@@ -642,7 +719,7 @@ fun PdfWatermarkOptionsPanel(
                         selected = isSelected,
                         onClick = { onUpdate { it.copy(colorArgb = argb) } },
                         compact = true,
-                        minHeight = 44.dp,
+                        minHeight = 48.dp,
                         titleFontSizeSp = 12.5f,
                         horizontalPaddingOverride = 6.dp,
                         modifier = Modifier.weight(1f)
@@ -791,7 +868,7 @@ fun MediaTrimOptionsPanel(
 ) {
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
-    val accent = if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+    val accent = omniColors.accentInk
     val fieldShape = remember(omniColors.cardCornerRadiusDp) {
         squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.62f, minDp = 8f, maxDp = 18f))
     }
@@ -864,6 +941,7 @@ fun MediaTrimOptionsPanel(
             )
         }
 
+        val focusManager = LocalFocusManager.current
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -879,6 +957,8 @@ fun MediaTrimOptionsPanel(
                     }
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 label = { Text(strings.track1.mediaTrimStartLabel) },
                 placeholder = { Text("00:00.0") },
                 shape = fieldShape,
@@ -895,6 +975,8 @@ fun MediaTrimOptionsPanel(
                     }
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 label = { Text(strings.track1.mediaTrimEndLabel) },
                 placeholder = { Text("00:10.0") },
                 shape = fieldShape,
@@ -1459,7 +1541,7 @@ fun PdfPageNumberOptionsPanel(
 ) {
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
-    val accent = if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+    val accent = omniColors.accentInk
     val tileShape = remember(omniColors.cardCornerRadiusDp) {
         squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.56f, minDp = 8f, maxDp = 16f))
     }
@@ -1566,7 +1648,7 @@ fun PdfPageNumberOptionsPanel(
                     selected = format == opt,
                     onClick = { onSelectFormat(opt) },
                     compact = true,
-                    minHeight = 44.dp,
+                    minHeight = 48.dp,
                     titleFontSizeSp = 12.5f,
                     horizontalPaddingOverride = 4.dp,
                     modifier = Modifier.weight(1f)
@@ -1596,7 +1678,7 @@ fun PdfPageNumberOptionsPanel(
                     selected = position == opt,
                     onClick = { onSelectPosition(opt) },
                     compact = true,
-                    minHeight = 44.dp,
+                    minHeight = 48.dp,
                     titleFontSizeSp = if (label.length >= 6) 11.5f else 12.5f,
                     horizontalPaddingOverride = 4.dp,
                     modifier = Modifier.weight(1f)
@@ -1713,7 +1795,7 @@ fun ImageGridOptionsPanel(
 ) {
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
-    val accent = if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+    val accent = omniColors.accentInk
     val containerShape = remember(omniColors.cardCornerRadiusDp) {
         squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.56f, minDp = 8f, maxDp = 16f))
     }

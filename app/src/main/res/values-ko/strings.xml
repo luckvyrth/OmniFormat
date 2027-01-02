@@ -4,6 +4,7 @@
     <string name="widget_description">빠른 가져오기, 오프라인 OCR 및 PDF 워터마크 바로가기</string>
     <string name="widget_btn_import">빠른 가져오기</string>
     <string name="widget_btn_ocr">오프라인 OCR</string>
+    <string name="widget_btn_quick_tool">빠른 도구</string>
     <string name="widget_btn_watermark">PDF 워터마크</string>
     <string name="widget_idle_status">오프라인 93개 형식 · 원탭 변환</string>
 </resources>

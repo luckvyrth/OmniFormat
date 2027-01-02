@@ -1,5 +1,7 @@
 package com.omniformat.app.data.engine
 
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.QualityPreset
 import kotlinx.coroutines.Dispatchers
@@ -40,9 +42,11 @@ class FontConverter @Inject constructor() {
         outputFile: File,
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
-        require(sourceFile.exists() && sourceFile.length() > 12L) { "字体文件不存在或内容为空" }
-        require(sourceFile.length() <= MAX_FONT_BYTES) {
-            "字体文件超过安全大小上限（${MAX_FONT_BYTES / (1024 * 1024)} MB）"
+        if (!sourceFile.exists() || sourceFile.length() <= 12L) {
+            throw ConversionException(ConversionError.SourceMissing)
+        }
+        if (sourceFile.length() > MAX_FONT_BYTES) {
+            throw ConversionException(ConversionError.FileSizeLimitExceeded("${MAX_FONT_BYTES / (1024 * 1024)} MB"))
         }
         onProgress(0.10f)
         coroutineContext.ensureActive()
@@ -55,7 +59,7 @@ class FontConverter @Inject constructor() {
                 FileFormat.TTC -> extractFromTtc(rawBytes, preferCff = targetFormat == FileFormat.OTF)
                 FileFormat.WOFF -> decodeWoff1(rawBytes)
                 FileFormat.WOFF2 -> decodeWoff2(rawBytes, preferCff = targetFormat == FileFormat.OTF)
-                else -> throw IllegalArgumentException("字体引擎不支持输入格式: ${sourceFormat.label}")
+                else -> throw ConversionException(ConversionError.UnsupportedConversion(sourceLabel = sourceFormat.label))
             }
         }
         coroutineContext.ensureActive()
@@ -68,7 +72,7 @@ class FontConverter @Inject constructor() {
                 coroutineContext.ensureActive()
                 onProgress(0.65f + 0.29f * frac)
             }
-            else -> throw IllegalArgumentException("字体引擎不支持导出格式: ${targetFormat.label}")
+            else -> throw ConversionException(ConversionError.UnsupportedConversion(targetLabel = targetFormat.label))
         }
         coroutineContext.ensureActive()
 
@@ -79,14 +83,20 @@ class FontConverter @Inject constructor() {
     // ---------------------------------------------------------------- SFNT (TTF / OTF)
 
     internal fun parseSfnt(bytes: ByteArray, headerOffset: Int = 0): SfntFont {
-        require(headerOffset >= 0 && headerOffset + 12 <= bytes.size) { "SFNT 字体文件头不完整" }
+        if (headerOffset < 0 || headerOffset + 12 > bytes.size) {
+            throw ConversionException(ConversionError.InvalidFontFile("truncated SFNT header"))
+        }
         val flavor = readU32(bytes, headerOffset)
-        require(flavor == SFNT_TRUETYPE || flavor == SFNT_OTTO || flavor == SFNT_APPLE_TRUE || flavor == SFNT_TYP1) {
-            "无法识别的 SFNT 字体格式签名: 0x${flavor.toUInt().toString(16)}"
+        if (flavor != SFNT_TRUETYPE && flavor != SFNT_OTTO && flavor != SFNT_APPLE_TRUE && flavor != SFNT_TYP1) {
+            throw ConversionException(ConversionError.InvalidFontFile("signature 0x${flavor.toUInt().toString(16)}"))
         }
         val numTables = readU16(bytes, headerOffset + 4)
-        require(numTables in 1..MAX_TABLES) { "字体表数量异常: $numTables" }
-        require(headerOffset + 12 + numTables * 16 <= bytes.size) { "字体表目录被截断" }
+        if (numTables !in 1..MAX_TABLES) {
+            throw ConversionException(ConversionError.InvalidFontFile("numTables=$numTables"))
+        }
+        if (headerOffset + 12 + numTables * 16 > bytes.size) {
+            throw ConversionException(ConversionError.InvalidFontFile("truncated table directory"))
+        }
 
         val tables = LinkedHashMap<String, ByteArray>(numTables)
         for (i in 0 until numTables) {
@@ -94,8 +104,8 @@ class FontConverter @Inject constructor() {
             val tag = readTag(bytes, recOff)
             val offset = readU32(bytes, recOff + 8)
             val length = readU32(bytes, recOff + 12)
-            require(offset >= 0 && length >= 0 && offset.toLong() + length.toLong() <= bytes.size.toLong()) {
-                "字体表 $tag 数据越界"
+            if (offset < 0 || length < 0 || offset.toLong() + length.toLong() > bytes.size.toLong()) {
+                throw ConversionException(ConversionError.InvalidFontFile("table $tag out of bounds"))
             }
             tables[tag] = bytes.copyOfRange(offset, offset + length)
         }
@@ -105,7 +115,9 @@ class FontConverter @Inject constructor() {
     internal fun encodeSfnt(font: SfntFont): ByteArray {
         val sortedEntries = font.tables.entries.sortedBy { tagToUnsignedInt(it.key) }
         val numTables = sortedEntries.size
-        require(numTables in 1..MAX_TABLES) { "字体不含任何有效数据表" }
+        if (numTables !in 1..MAX_TABLES) {
+            throw ConversionException(ConversionError.InvalidFontFile("empty table directory"))
+        }
 
         // Clone `head` so we can safely zero and write checkSumAdjustment without mutating caller buffers
         val tablePairs = sortedEntries.map { (tag, data) ->
@@ -163,10 +175,16 @@ class FontConverter @Inject constructor() {
     // ---------------------------------------------------------------- TTC / OTC Collection
 
     internal fun extractFromTtc(bytes: ByteArray, preferCff: Boolean): SfntFont {
-        require(bytes.size >= 16 && readTag(bytes, 0) == "ttcf") { "无效的 TTC 字体合集头" }
+        if (bytes.size < 16 || readTag(bytes, 0) != "ttcf") {
+            throw ConversionException(ConversionError.InvalidFontFile("invalid TTC header"))
+        }
         val numFonts = readU32(bytes, 8)
-        require(numFonts in 1..256) { "TTC 包含的字体面数异常: $numFonts" }
-        require(12 + numFonts * 4 <= bytes.size) { "TTC 偏移目录不完整" }
+        if (numFonts !in 1..256) {
+            throw ConversionException(ConversionError.InvalidFontFile("TTC numFonts=$numFonts"))
+        }
+        if (12 + numFonts * 4 > bytes.size) {
+            throw ConversionException(ConversionError.InvalidFontFile("truncated TTC offset table"))
+        }
 
         val offsets = IntArray(numFonts) { idx -> readU32(bytes, 12 + idx * 4) }
         val chosenOffset = offsets.firstOrNull { off ->
@@ -187,7 +205,9 @@ class FontConverter @Inject constructor() {
     private fun canonicalizeTables(font: SfntFont): List<Pair<String, ByteArray>> {
         val sorted = font.tables.entries.sortedBy { tagToUnsignedInt(it.key) }
         val numTables = sorted.size
-        require(numTables in 1..MAX_TABLES) { "字体不含任何有效数据表" }
+        if (numTables !in 1..MAX_TABLES) {
+            throw ConversionException(ConversionError.InvalidFontFile("empty table directory"))
+        }
 
         var headCopy: ByteArray? = null
         val tablePairs = sorted.map { (tag, data) ->
@@ -294,11 +314,17 @@ class FontConverter @Inject constructor() {
     }
 
     internal fun decodeWoff1(bytes: ByteArray): SfntFont {
-        require(bytes.size >= 44 && readTag(bytes, 0) == "wOFF") { "无效的 WOFF 1.0 字体头" }
+        if (bytes.size < 44 || readTag(bytes, 0) != "wOFF") {
+            throw ConversionException(ConversionError.InvalidFontFile("invalid WOFF header"))
+        }
         val flavor = readU32(bytes, 4)
         val numTables = readU16(bytes, 12)
-        require(numTables in 1..MAX_TABLES) { "WOFF 表数量异常: $numTables" }
-        require(44 + numTables * 20 <= bytes.size) { "WOFF 表目录不完整" }
+        if (numTables !in 1..MAX_TABLES) {
+            throw ConversionException(ConversionError.InvalidFontFile("WOFF numTables=$numTables"))
+        }
+        if (44 + numTables * 20 > bytes.size) {
+            throw ConversionException(ConversionError.InvalidFontFile("truncated WOFF directory"))
+        }
 
         val tables = LinkedHashMap<String, ByteArray>(numTables)
         var totalInflated = 0L
@@ -308,10 +334,16 @@ class FontConverter @Inject constructor() {
             val offset = readU32(bytes, recOff + 4)
             val compLength = readU32(bytes, recOff + 8)
             val origLength = readU32(bytes, recOff + 12)
-            require(offset >= 0 && compLength >= 0 && origLength >= 0) { "WOFF 表 $tag 长度异常" }
-            require(offset.toLong() + compLength.toLong() <= bytes.size.toLong()) { "WOFF 表 $tag 越界" }
+            if (offset < 0 || compLength < 0 || origLength < 0) {
+                throw ConversionException(ConversionError.InvalidFontFile("WOFF table $tag length"))
+            }
+            if (offset.toLong() + compLength.toLong() > bytes.size.toLong()) {
+                throw ConversionException(ConversionError.InvalidFontFile("WOFF table $tag bounds"))
+            }
             totalInflated += origLength.toLong()
-            require(totalInflated <= MAX_FONT_BYTES) { "WOFF 解压后体积超出安全上限" }
+            if (totalInflated > MAX_FONT_BYTES) {
+                throw ConversionException(ConversionError.FileSizeLimitExceeded("${MAX_FONT_BYTES / (1024 * 1024)} MB"))
+            }
 
             val raw = if (compLength < origLength) {
                 zlibDecompress(bytes, offset, compLength, origLength)
@@ -399,7 +431,9 @@ class FontConverter @Inject constructor() {
     }
 
     private fun writeUIntBase128(out: ByteArrayOutputStream, value: Int) {
-        require(value >= 0) { "WOFF2 UIntBase128 不可为负数: $value" }
+        if (value < 0) {
+            throw ConversionException(ConversionError.InvalidFontFile("negative UIntBase128"))
+        }
         if (value == 0) {
             out.write(0)
             return
@@ -425,12 +459,18 @@ class FontConverter @Inject constructor() {
     )
 
     internal fun decodeWoff2(bytes: ByteArray, preferCff: Boolean = false): SfntFont {
-        require(bytes.size >= 48 && readTag(bytes, 0) == "wOF2") { "无效的 WOFF2 字体头" }
+        if (bytes.size < 48 || readTag(bytes, 0) != "wOF2") {
+            throw ConversionException(ConversionError.InvalidFontFile("invalid WOFF2 header"))
+        }
         var flavor = readU32(bytes, 4)
         val numTables = readU16(bytes, 12)
         val totalCompressedSize = readU32(bytes, 20)
-        require(numTables in 1..MAX_TABLES) { "WOFF2 表数量异常: $numTables" }
-        require(totalCompressedSize > 0) { "WOFF2 压缩流长度为 0" }
+        if (numTables !in 1..MAX_TABLES) {
+            throw ConversionException(ConversionError.InvalidFontFile("WOFF2 numTables=$numTables"))
+        }
+        if (totalCompressedSize <= 0) {
+            throw ConversionException(ConversionError.InvalidFontFile("WOFF2 empty stream"))
+        }
 
         val reader = ByteReader(bytes, 48)
         val entries = ArrayList<Woff2TableEntry>(numTables)
@@ -447,20 +487,20 @@ class FontConverter @Inject constructor() {
             val isGlyfOrLoca = tag == "glyf" || tag == "loca"
             val isTransformed = when {
                 isGlyfOrLoca -> {
-                    require(transformVersion == 0 || transformVersion == 3) {
-                        "WOFF2 表 $tag 含不支持的变换版本: $transformVersion"
+                    if (transformVersion != 0 && transformVersion != 3) {
+                        throw ConversionException(ConversionError.InvalidFontFile("WOFF2 $tag transform=$transformVersion"))
                     }
                     transformVersion == 0
                 }
                 tag == "hmtx" -> {
-                    require(transformVersion == 0 || transformVersion == 1) {
-                        "WOFF2 表 hmtx 含不支持的变换版本: $transformVersion"
+                    if (transformVersion != 0 && transformVersion != 1) {
+                        throw ConversionException(ConversionError.InvalidFontFile("WOFF2 hmtx transform=$transformVersion"))
                     }
                     transformVersion == 1
                 }
                 else -> {
-                    require(transformVersion == 0) {
-                        "WOFF2 表 $tag 含不支持的变换版本: $transformVersion"
+                    if (transformVersion != 0) {
+                        throw ConversionException(ConversionError.InvalidFontFile("WOFF2 $tag transform=$transformVersion"))
                     }
                     false
                 }
@@ -484,7 +524,9 @@ class FontConverter @Inject constructor() {
         if (flavor == SFNT_TTCF) {
             reader.readU32() // collection version
             val numFonts = reader.read255UInt16()
-            require(numFonts in 1..256) { "WOFF2 字体合集面数异常: $numFonts" }
+            if (numFonts !in 1..256) {
+                throw ConversionException(ConversionError.InvalidFontFile("WOFF2 collection numFonts=$numFonts"))
+            }
             val faces = ArrayList<Pair<Int, List<Int>>>(numFonts)
             for (f in 0 until numFonts) {
                 val fNumTables = reader.read255UInt16()
@@ -500,15 +542,17 @@ class FontConverter @Inject constructor() {
         }
 
         val compStart = reader.pos
-        require(compStart + totalCompressedSize.toLong() <= bytes.size.toLong()) { "WOFF2 压缩数据区不完整" }
+        if (compStart + totalCompressedSize.toLong() > bytes.size.toLong()) {
+            throw ConversionException(ConversionError.InvalidFontFile("truncated WOFF2 stream"))
+        }
         val decompressed = brotliDecompress(bytes, compStart, totalCompressedSize)
 
         val tableDataList = ArrayList<ByteArray>(numTables)
         var streamPos = 0
         for (e in entries) {
             val len = if (e.isTransformed) e.transformLength else e.origLength
-            require(len >= 0 && streamPos.toLong() + len.toLong() <= decompressed.size.toLong()) {
-                "WOFF2 解压表 ${e.tag} 越界"
+            if (len < 0 || streamPos.toLong() + len.toLong() > decompressed.size.toLong()) {
+                throw ConversionException(ConversionError.InvalidFontFile("WOFF2 ${e.tag} bounds"))
             }
             tableDataList += decompressed.copyOfRange(streamPos, streamPos + len)
             streamPos += len
@@ -546,14 +590,14 @@ class FontConverter @Inject constructor() {
         }
 
         if (transformedHmtxBytes != null) {
-            val hhea = tables["hhea"] ?: throw IllegalStateException("WOFF2 缺少 hhea 表，无法还原 hmtx")
-            val maxp = tables["maxp"] ?: throw IllegalStateException("WOFF2 缺少 maxp 表，无法还原 hmtx")
-            require(hhea.size >= 36) { "WOFF2 hhea 表不完整" }
-            require(maxp.size >= 6) { "WOFF2 maxp 表不完整" }
+            val hhea = tables["hhea"] ?: throw ConversionException(ConversionError.MissingRequiredContent("hhea"))
+            val maxp = tables["maxp"] ?: throw ConversionException(ConversionError.MissingRequiredContent("maxp"))
+            if (hhea.size < 36) throw ConversionException(ConversionError.InvalidFontFile("truncated WOFF2 hhea"))
+            if (maxp.size < 6) throw ConversionException(ConversionError.InvalidFontFile("truncated WOFF2 maxp"))
             val numHMetrics = readU16(hhea, 34)
             val numGlyphs = readU16(maxp, 4)
-            require(numGlyphs > 0 && numHMetrics in 1..numGlyphs) {
-                "WOFF2 hmtx 指标数越界: numHMetrics=$numHMetrics, numGlyphs=$numGlyphs"
+            if (numGlyphs <= 0 || numHMetrics !in 1..numGlyphs) {
+                throw ConversionException(ConversionError.InvalidFontFile("WOFF2 hmtx metrics $numHMetrics/$numGlyphs"))
             }
             val xMins = glyphXMins ?: ShortArray(numGlyphs)
             tables["hmtx"] = reconstructHmtx(transformedHmtxBytes, numGlyphs, numHMetrics, xMins)
@@ -562,15 +606,15 @@ class FontConverter @Inject constructor() {
         return SfntFont(flavor = flavor, tables = tables)
     }
 
-    private data class ReconstructedGlyf(
+    internal data class ReconstructedGlyf(
         val glyf: ByteArray,
         val loca: ByteArray,
         val indexFormat: Int,
         val xMins: ShortArray
     )
 
-    private fun reconstructGlyfAndLoca(data: ByteArray): ReconstructedGlyf {
-        require(data.size >= 36) { "WOFF2 glyf 变换头不完整" }
+    internal fun reconstructGlyfAndLoca(data: ByteArray, maxGlyfBytes: Long = MAX_GLYF_OUTPUT_BYTES): ReconstructedGlyf {
+        if (data.size < 36) throw ConversionException(ConversionError.InvalidFontFile("truncated WOFF2 glyf header"))
         val hdr = ByteReader(data, 0)
         hdr.readU16() // version (0)
         val optionFlags = hdr.readU16()
@@ -586,7 +630,9 @@ class FontConverter @Inject constructor() {
 
         var pos = 36
         fun slice(len: Int): ByteReader {
-            require(len >= 0 && pos.toLong() + len.toLong() <= data.size.toLong()) { "WOFF2 glyf 子流越界" }
+            if (len < 0 || pos.toLong() + len.toLong() > data.size.toLong()) {
+                throw ConversionException(ConversionError.InvalidFontFile("WOFF2 glyf substream bounds"))
+            }
             val r = ByteReader(data, pos, pos + len)
             pos += len
             return r
@@ -607,14 +653,24 @@ class FontConverter @Inject constructor() {
         } else null
 
         val bboxBitmapLen = ((numGlyphs + 31) / 32) * 4
-        require(bboxBitmapLen <= bboxSize) { "WOFF2 bboxBitmap 长度异常" }
+        if (bboxBitmapLen > bboxSize) throw ConversionException(ConversionError.InvalidFontFile("WOFF2 bboxBitmap"))
         val bboxBitmap = bboxStream.readBytes(bboxBitmapLen)
         fun hasExplicitBbox(g: Int): Boolean =
             ((bboxBitmap[g ushr 3].toInt() and 0xFF) ushr (7 - (g and 7))) and 1 == 1
 
-        val glyfOut = ByteArrayOutputStream(data.size * 2)
+        val safeMaxGlyfBytes = maxGlyfBytes.coerceAtLeast(1L)
+        val maxInitial = minOf(safeMaxGlyfBytes, MAX_GLYF_INITIAL_CAPACITY)
+        val minInitial = minOf(256L, maxInitial)
+        val initialCapacity = (data.size.toLong() * 2L).coerceIn(minInitial, maxInitial).toInt()
+        val glyfOut = ByteArrayOutputStream(initialCapacity)
         val locaOffsets = IntArray(numGlyphs + 1)
         val xMins = ShortArray(numGlyphs)
+
+        fun ensureGlyfCapacity(additionalBytes: Long = 0L) {
+            if (additionalBytes < 0L || glyfOut.size().toLong() + additionalBytes > safeMaxGlyfBytes) {
+                throw ConversionException(ConversionError.FileSizeLimitExceeded("64 MB"))
+            }
+        }
 
         for (g in 0 until numGlyphs) {
             locaOffsets[g] = glyfOut.size()
@@ -631,7 +687,11 @@ class FontConverter @Inject constructor() {
                     var totalPoints = 0
                     for (c in 0 until nContours) {
                         val count = nPointsStream.read255UInt16()
-                        totalPoints += count
+                        val nextTotal = totalPoints.toLong() + count.toLong()
+                        if (nextTotal > safeMaxGlyfBytes || nextTotal > data.size.toLong()) {
+                            throw ConversionException(ConversionError.FileSizeLimitExceeded("64 MB"))
+                        }
+                        totalPoints = nextTotal.toInt()
                         endPts[c] = totalPoints - 1
                     }
                     val xs = IntArray(totalPoints)
@@ -676,11 +736,15 @@ class FontConverter @Inject constructor() {
 
                     val overlapFirst = overlapBitmapBytes != null &&
                         (((overlapBitmapBytes[g ushr 3].toInt() and 0xFF) ushr (7 - (g and 7))) and 1 == 1)
+                    ensureGlyfCapacity(12L + nContours.toLong() * 2L + instrLen.toLong() + totalPoints.toLong() * 5L)
                     writeSimpleGlyph(glyfOut, nContours, xMin, yMin, xMax, yMax, endPts, instructions, xs, ys, onCurve, overlapFirst)
                     padStreamTo4(glyfOut)
+                    ensureGlyfCapacity()
                 }
                 nContours == -1 -> {
-                    require(explicitBbox) { "WOFF2 复合字形 #$g 缺少显式包围盒" }
+                    if (!explicitBbox) {
+                        throw ConversionException(ConversionError.InvalidFontFile("WOFF2 composite glyph #$g bbox"))
+                    }
                     val xMin = bboxStream.readS16()
                     val yMin = bboxStream.readS16()
                     val xMax = bboxStream.readS16()
@@ -705,8 +769,10 @@ class FontConverter @Inject constructor() {
                             else -> 0
                         }
                         if (scaleBytes > 0) compBuf.write(compositeStream.readBytes(scaleBytes))
+                        ensureGlyfCapacity(10L + compBuf.size().toLong())
                         if ((compFlags and 0x0020) == 0) break // MORE_COMPONENTS
                     }
+                    ensureGlyfCapacity(10L + compBuf.size().toLong())
                     writeS16(glyfOut, -1)
                     writeS16(glyfOut, xMin)
                     writeS16(glyfOut, yMin)
@@ -715,12 +781,14 @@ class FontConverter @Inject constructor() {
                     glyfOut.write(compBuf.toByteArray())
                     if (haveInstructions) {
                         val instrLen = glyphStream.read255UInt16()
+                        ensureGlyfCapacity(2L + instrLen.toLong())
                         writeU16(glyfOut, instrLen)
                         if (instrLen > 0) glyfOut.write(instructionStream.readBytes(instrLen))
                     }
                     padStreamTo4(glyfOut)
+                    ensureGlyfCapacity()
                 }
-                else -> throw IllegalArgumentException("WOFF2 字形 #$g 轮廓数异常: $nContours")
+                else -> throw ConversionException(ConversionError.InvalidFontFile("WOFF2 glyph #$g contours=$nContours"))
             }
         }
         locaOffsets[numGlyphs] = glyfOut.size()
@@ -930,7 +998,9 @@ class FontConverter @Inject constructor() {
                 if (n <= 0) break
                 pos += n
             }
-            require(pos == expectedLen) { "WOFF zlib 解压长度不匹配（预期 $expectedLen，实际 $pos）" }
+            if (pos != expectedLen) {
+                throw ConversionException(ConversionError.InvalidFontFile("WOFF zlib size mismatch"))
+            }
             return out
         } finally {
             inflater.end()
@@ -946,7 +1016,9 @@ class FontConverter @Inject constructor() {
                 val n = br.read(buf)
                 if (n < 0) break
                 total += n
-                require(total <= MAX_FONT_BYTES) { "WOFF2 Brotli 解压体积超出安全上限" }
+                if (total > MAX_FONT_BYTES) {
+                    throw ConversionException(ConversionError.FileSizeLimitExceeded("${MAX_FONT_BYTES / (1024 * 1024)} MB"))
+                }
                 out.write(buf, 0, n)
             }
         }
@@ -964,12 +1036,12 @@ class FontConverter @Inject constructor() {
             private set
 
         fun readU8(): Int {
-            require(pos < end) { "字体数据意外结束" }
+            if (pos >= end) throw ConversionException(ConversionError.InvalidFontFile("unexpected EOF"))
             return data[pos++].toInt() and 0xFF
         }
 
         fun readU16(): Int {
-            require(pos + 2 <= end) { "字体数据意外结束" }
+            if (pos + 2 > end) throw ConversionException(ConversionError.InvalidFontFile("unexpected EOF"))
             val v = ((data[pos].toInt() and 0xFF) shl 8) or (data[pos + 1].toInt() and 0xFF)
             pos += 2
             return v
@@ -978,7 +1050,7 @@ class FontConverter @Inject constructor() {
         fun readS16(): Int = readU16().toShort().toInt()
 
         fun readU32(): Int {
-            require(pos + 4 <= end) { "字体数据意外结束" }
+            if (pos + 4 > end) throw ConversionException(ConversionError.InvalidFontFile("unexpected EOF"))
             val v = ((data[pos].toInt() and 0xFF) shl 24) or
                 ((data[pos + 1].toInt() and 0xFF) shl 16) or
                 ((data[pos + 2].toInt() and 0xFF) shl 8) or
@@ -988,21 +1060,21 @@ class FontConverter @Inject constructor() {
         }
 
         fun readTag(): String {
-            require(pos + 4 <= end) { "字体标签意外结束" }
+            if (pos + 4 > end) throw ConversionException(ConversionError.InvalidFontFile("unexpected EOF"))
             val s = String(data, pos, 4, Charsets.ISO_8859_1)
             pos += 4
             return s
         }
 
         fun readBytes(len: Int): ByteArray {
-            require(len >= 0 && pos + len <= end) { "字体流读取越界: $len" }
+            if (len < 0 || pos + len > end) throw ConversionException(ConversionError.InvalidFontFile("stream bounds"))
             val out = data.copyOfRange(pos, pos + len)
             pos += len
             return out
         }
 
         fun skip(len: Int) {
-            require(len >= 0 && pos + len <= end) { "字体流跳过越界: $len" }
+            if (len < 0 || pos + len > end) throw ConversionException(ConversionError.InvalidFontFile("stream bounds"))
             pos += len
         }
 
@@ -1010,12 +1082,12 @@ class FontConverter @Inject constructor() {
             var accum = 0L
             for (i in 0 until 5) {
                 val b = readU8()
-                if (i == 0 && b == 0x80) throw IllegalArgumentException("WOFF2 UIntBase128 含非法前导零")
-                if ((accum and 0xFE000000L) != 0L) throw IllegalArgumentException("WOFF2 UIntBase128 溢出")
+                if (i == 0 && b == 0x80) throw ConversionException(ConversionError.InvalidFontFile("UIntBase128 leading zero"))
+                if ((accum and 0xFE000000L) != 0L) throw ConversionException(ConversionError.InvalidFontFile("UIntBase128 overflow"))
                 accum = (accum shl 7) or (b and 0x7F).toLong()
                 if ((b and 0x80) == 0) return accum.toInt()
             }
-            throw IllegalArgumentException("WOFF2 UIntBase128 超过 5 字节")
+            throw ConversionException(ConversionError.InvalidFontFile("UIntBase128 > 5 bytes"))
         }
 
         fun read255UInt16(): Int {
@@ -1107,6 +1179,8 @@ class FontConverter @Inject constructor() {
 
     companion object {
         private const val MAX_FONT_BYTES = 64L * 1024L * 1024L
+        internal const val MAX_GLYF_OUTPUT_BYTES = 64L * 1024L * 1024L
+        private const val MAX_GLYF_INITIAL_CAPACITY = 4L * 1024L * 1024L
         private const val MAX_TABLES = 256
         internal const val SFNT_TRUETYPE = 0x00010000
         internal const val SFNT_OTTO = 0x4F54544F // 'OTTO'

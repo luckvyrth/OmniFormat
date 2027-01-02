@@ -14,7 +14,10 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -35,14 +38,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.omniformat.app.domain.model.AppLanguage
 import com.omniformat.app.ui.theme.LocalOmniColors
 import com.omniformat.app.ui.theme.LocalOmniStrings
+
+internal fun resolvePasswordToggleDesc(language: AppLanguage, visible: Boolean): String =
+    when (language) {
+        AppLanguage.ZH_CN -> if (visible) "隐藏密码" else "显示密码"
+        AppLanguage.ZH_TW -> if (visible) "隱藏密碼" else "顯示密碼"
+        AppLanguage.JA -> if (visible) "パスワードを非表示" else "パスワードを表示"
+        AppLanguage.KO -> if (visible) "비밀번호 숨기기" else "비밀번호 표시"
+        AppLanguage.EN -> if (visible) "Hide password" else "Show password"
+    }
 
 /**
  * Clean bottom sheet for exporting an offline device-migration backup package (optional AES-256).
@@ -57,6 +72,8 @@ fun OfflineBackupExportSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
+    val appLanguage = remember(strings) { resolveInspectionAppLanguage(strings) }
+    val focusManager = LocalFocusManager.current
     val haptic = LocalHapticFeedback.current
     val fieldShape = remember(omniColors.cardCornerRadiusDp) {
         squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.62f, minDp = 8f, maxDp = 18f))
@@ -88,6 +105,7 @@ fun OfflineBackupExportSheet(
                 .sheetBoundaryBorder(omniColors)
                 .imePadding()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 26.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -116,7 +134,13 @@ fun OfflineBackupExportSheet(
                 } else {
                     PasswordVisualTransformation()
                 },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { focusManager.clearFocus() }
+                ),
                 trailingIcon = {
                     IconButton(onClick = { passwordVisible = !passwordVisible }) {
                         Icon(
@@ -125,7 +149,7 @@ fun OfflineBackupExportSheet(
                             } else {
                                 OmniUiIcons.Visibility
                             },
-                            contentDescription = strings.v120.backupPasswordLabel,
+                            contentDescription = resolvePasswordToggleDesc(appLanguage, passwordVisible),
                             tint = if (passwordVisible) {
                                 if (omniColors.isDuotoneTheme) {
                                     MaterialTheme.colorScheme.onPrimaryContainer
@@ -218,6 +242,8 @@ fun OfflineBackupPasswordDialog(
 ) {
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
+    val appLanguage = remember(strings) { resolveInspectionAppLanguage(strings) }
+    val focusManager = LocalFocusManager.current
     val dialogShape = remember(omniColors.cardCornerRadiusDp) {
         squircleShape(omniColors.cardCornerRadiusDp)
     }
@@ -254,7 +280,13 @@ fun OfflineBackupPasswordDialog(
                     } else {
                         PasswordVisualTransformation()
                     },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { focusManager.clearFocus() }
+                    ),
                     trailingIcon = {
                         IconButton(onClick = { passwordVisible = !passwordVisible }) {
                             Icon(
@@ -263,7 +295,7 @@ fun OfflineBackupPasswordDialog(
                                 } else {
                                     OmniUiIcons.Visibility
                                 },
-                                contentDescription = strings.v120.backupPasswordLabel,
+                                contentDescription = resolvePasswordToggleDesc(appLanguage, passwordVisible),
                                 tint = if (passwordVisible) {
                                     if (omniColors.isDuotoneTheme) {
                                         MaterialTheme.colorScheme.onPrimaryContainer

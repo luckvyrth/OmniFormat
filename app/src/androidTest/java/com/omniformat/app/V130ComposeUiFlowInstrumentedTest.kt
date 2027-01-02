@@ -11,6 +11,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -24,6 +25,8 @@ import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.omniformat.app.data.preferences.UserPreferencesRepository
+import com.omniformat.app.domain.model.AppDistribution
+import com.omniformat.app.domain.model.OmniTab
 import com.omniformat.app.ui.theme.OmniStrings
 import com.omniformat.app.ui.theme.stringsForLanguage
 import org.junit.Rule
@@ -47,11 +50,11 @@ class V130ComposeUiFlowInstrumentedTest {
         return stringsForLanguage(language)
     }
 
-    private fun navTabMatcher(label: String): SemanticsMatcher =
-        hasContentDescription(label) and hasText(label) and hasClickAction()
+    private fun navTabMatcher(tab: OmniTab): SemanticsMatcher =
+        hasTestTag("nav_tab_${tab.name}") and hasClickAction()
 
     private fun toolsTopTabMatcher(label: String): SemanticsMatcher =
-        hasText(label) and hasClickAction() and hasContentDescription(label).not()
+        hasText(label) and hasClickAction() and hasTestTag("nav_tab_TOOLS").not()
 
     private fun backButtonMatcher(strings: OmniStrings): SemanticsMatcher =
         hasContentDescription(strings.navBackDesc) and hasClickAction()
@@ -142,7 +145,7 @@ class V130ComposeUiFlowInstrumentedTest {
         composeRule.onNode(hasText(strings.importButton)).assertIsDisplayed()
 
         // Navigate to Tools tab via bottom nav bar / nav rail
-        composeRule.onNode(navTabMatcher(strings.tabTools)).performClick()
+        composeRule.onNode(navTabMatcher(OmniTab.TOOLS)).performClick()
         waitForGone(hasText(strings.importButton))
 
         // Verify all 3 top selector tab labels render
@@ -164,7 +167,7 @@ class V130ComposeUiFlowInstrumentedTest {
         val extractCard = hasText(strings.toolsWfExtractTitle) and hasClickAction()
         scrollLazyListTo(extractCard)
         waitForExists(extractCard)
-        composeRule.onNode(extractCard).assertIsDisplayed().performClick()
+        composeRule.onAllNodes(extractCard).onFirst().assertIsDisplayed().performClick()
 
         // Confirm Level-2 workspace opened
         val workspaceDesc = hasText(strings.toolsWfExtractSub)
@@ -186,7 +189,7 @@ class V130ComposeUiFlowInstrumentedTest {
         val strings = activeStrings()
 
         waitForExists(hasText(strings.importButton))
-        composeRule.onNode(navTabMatcher(strings.tabTools)).performClick()
+        composeRule.onNode(navTabMatcher(OmniTab.TOOLS)).performClick()
         waitForGone(hasText(strings.importButton))
 
         // Switch to Flows tab
@@ -234,7 +237,7 @@ class V130ComposeUiFlowInstrumentedTest {
         val strings = activeStrings()
 
         waitForExists(hasText(strings.importButton))
-        composeRule.onNode(navTabMatcher(strings.tabSettings)).performClick()
+        composeRule.onNode(navTabMatcher(OmniTab.SETTINGS)).performClick()
         waitForGone(hasText(strings.importButton))
         waitForExists(hasText(strings.uiCraft.settingsGroupDisplay))
 
@@ -266,17 +269,78 @@ class V130ComposeUiFlowInstrumentedTest {
         waitForExists(aboutRow)
         composeRule.onNode(aboutRow).assertIsDisplayed().performClick()
 
-        // Verify AboutScreen shows version 1.3.0 and Check for updates action
-        val checkUpdateTitle = hasText(strings.mediaExtras.aboutCheckUpdateTitle)
-        waitForExists(checkUpdateTitle)
-        composeRule.onNode(hasText("1.3.0", substring = true)).assertIsDisplayed()
-        composeRule.onNode(checkUpdateTitle).assertIsDisplayed()
+        // Verify AboutScreen shows active versionName and flavor-appropriate action row
+        val appContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val expectedVersion = appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName ?: "1.3.0"
+        val aboutActionTitle = hasText(
+            if (AppDistribution.hasInAppUpdater) {
+                strings.mediaExtras.aboutCheckUpdateTitle
+            } else {
+                strings.v140.aboutLicensesTitle
+            }
+        )
+        waitForExists(aboutActionTitle)
+        composeRule.onNode(hasText(expectedVersion, substring = true)).assertIsDisplayed()
+        composeRule.onNode(aboutActionTitle).assertIsDisplayed()
 
         // Navigate back cleanly to Settings
         navigateBack(strings)
-        waitForGone(checkUpdateTitle)
+        waitForGone(aboutActionTitle)
         waitForExists(aboutRow)
         composeRule.onNode(aboutRow).assertIsDisplayed()
+    }
+
+    @Test
+    fun settingsTab_openAppearanceLevel2AndToolsFormatMatrixJump() {
+        val strings = activeStrings()
+
+        waitForExists(hasText(strings.importButton))
+
+        // 1. Settings -> Appearance Level-2 page
+        composeRule.onNode(navTabMatcher(OmniTab.SETTINGS)).performClick()
+        waitForGone(hasText(strings.importButton))
+
+        val appearanceRow = hasText(strings.v140.settingsAppearanceTitle) and hasClickAction()
+        scrollLazyListTo(appearanceRow)
+        waitForExists(appearanceRow)
+        composeRule.onNode(appearanceRow).assertIsDisplayed().performClick()
+
+        val liquidGlassTitle = hasText(strings.settingsLiquidGlassTitle)
+        waitForExists(liquidGlassTitle)
+        composeRule.onNode(liquidGlassTitle).assertIsDisplayed()
+
+        navigateBack(strings)
+        waitForGone(liquidGlassTitle)
+        waitForExists(appearanceRow)
+
+        // 2. Tools -> Balanced 4th group (Utility) + Format Matrix jump to Category Hub
+        composeRule.onNode(navTabMatcher(OmniTab.TOOLS)).performClick()
+        val workflowsTab = toolsTopTabMatcher(strings.v120.toolsTopTabWorkflows)
+        waitForExists(workflowsTab)
+        composeRule.onNode(workflowsTab).performClick()
+
+        val utilityGroupTab = hasText(strings.v140.toolsGroupTabUtility) and hasClickAction()
+        waitForExists(utilityGroupTab)
+        composeRule.onNode(utilityGroupTab).performClick()
+        val scanCard = hasText(strings.routeB.toolWsScanTitle) and hasClickAction()
+        waitForExists(scanCard)
+        composeRule.onAllNodes(scanCard).onFirst().assertIsDisplayed()
+
+        val formatsTab = toolsTopTabMatcher(strings.v120.toolsTopTabFormats)
+        composeRule.onNode(formatsTab).performClick()
+        val matrixRow = hasText(strings.toolsMatrixTitle) and hasClickAction()
+        scrollLazyListTo(matrixRow)
+        waitForExists(matrixRow)
+        composeRule.onNode(matrixRow).assertIsDisplayed().performClick()
+
+        val matrixOutputHeader = hasText(strings.toolsMatrixOutputsLabel)
+        waitForExists(matrixOutputHeader)
+        val openCategoryBtn = hasText(
+            strings.v140.formatMatrixOpenCategoryAction(strings.categoryAudio)
+        ) and hasClickAction()
+        composeRule.onNode(openCategoryBtn).assertIsDisplayed().performClick()
+        waitForGone(matrixOutputHeader)
+        waitForExists(hasText(strings.toolWsPickFiles))
     }
 
     private companion object {

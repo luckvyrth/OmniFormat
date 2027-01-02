@@ -43,7 +43,7 @@ enum class AccentPreset(
     val darkPrimaryArgb: Long,
     val swatchArgb: Long
 ) {
-    IOS_BLUE("科技蓝", 0xFF007AFF, 0xFF0A84FF, 0xFF0A84FF),
+    IOS_BLUE("科技蓝", 0xFF0066D6, 0xFF0A84FF, 0xFF0A84FF),
     SOFT_INDIGO("柔和紫", 0xFF6B63D6, 0xFF8B84FF, 0xFF6B63D6),
     EMERALD("翡翠绿", 0xFF2E8B63, 0xFF34C759, 0xFF3B9A6E),
     TERRACOTTA("暖砖红", 0xFFC75B39, 0xFFFF7A52, 0xFFD4653B),

@@ -84,12 +84,15 @@ class V130IconsAndBuildHygieneTest {
     }
 
     @Test
-    fun manifest_removesDatatransportComponentsAndKeepsInternetStripGuard() {
-        val manifest = resolveProjectFile("src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
-
-        assertTrue(
-            "INTERNET permission removal guard must remain",
-            Regex("""<uses-permission[^>]*android\.permission\.INTERNET[^>]*tools:node="remove"""").containsMatchIn(manifest)
+    fun manifest_removesDatatransportComponentsAndSplitsFlavorPermissions() {
+        val mainManifest = resolveProjectFile("src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
+        assertFalse(
+            "src/main/AndroidManifest.xml must not declare INTERNET permission",
+            Regex("""<uses-permission\b[^>]*android\.permission\.INTERNET[^>]*>""").containsMatchIn(mainManifest)
+        )
+        assertFalse(
+            "src/main/AndroidManifest.xml must not declare REQUEST_INSTALL_PACKAGES permission",
+            Regex("""<uses-permission\b[^>]*android\.permission\.REQUEST_INSTALL_PACKAGES[^>]*>""").containsMatchIn(mainManifest)
         )
 
         val expectedRemovals = listOf(
@@ -101,15 +104,37 @@ class V130IconsAndBuildHygieneTest {
             val regex = Regex("""<$tag[^>]*android:name="${Regex.escape(componentName)}"[^>]*tools:node="remove"[^>]*/>""")
             assertTrue(
                 "AndroidManifest.xml must remove <$tag android:name=\"$componentName\" tools:node=\"remove\" />",
-                regex.containsMatchIn(manifest)
+                regex.containsMatchIn(mainManifest)
             )
         }
 
         // WorkManager requires ACCESS_NETWORK_STATE; ensure we do not strip it.
         assertFalse(
             "ACCESS_NETWORK_STATE must not be stripped from AndroidManifest.xml",
-            Regex("""<uses-permission[^>]*ACCESS_NETWORK_STATE[^>]*tools:node="remove"""").containsMatchIn(manifest)
+            Regex("""<uses-permission[^>]*ACCESS_NETWORK_STATE[^>]*tools:node="remove"""").containsMatchIn(mainManifest)
         )
+
+        val fullManifest = resolveProjectFile("src/full/AndroidManifest.xml").readText(Charsets.UTF_8)
+        for (perm in listOf("android.permission.INTERNET", "android.permission.REQUEST_INSTALL_PACKAGES")) {
+            val matches = Regex("""<uses-permission\b[^>]*${Regex.escape(perm)}[^>]*>""")
+                .findAll(fullManifest)
+                .map { it.value }
+                .toList()
+            assertEquals("src/full/AndroidManifest.xml must declare exactly one $perm", 1, matches.size)
+            assertFalse(
+                "src/full/AndroidManifest.xml must not strip $perm",
+                matches.single().contains("""tools:node="remove"""")
+            )
+        }
+
+        val fossManifest = resolveProjectFile("src/foss/AndroidManifest.xml").readText(Charsets.UTF_8)
+        for (perm in listOf("android.permission.INTERNET", "android.permission.REQUEST_INSTALL_PACKAGES")) {
+            val regex = Regex("""<uses-permission\b[^>]*${Regex.escape(perm)}[^>]*tools:node="remove"[^>]*>""")
+            assertTrue(
+                "src/foss/AndroidManifest.xml must explicitly remove $perm with tools:node=\"remove\"",
+                regex.containsMatchIn(fossManifest)
+            )
+        }
     }
 
     @Test
@@ -125,7 +150,7 @@ class V130IconsAndBuildHygieneTest {
         assertEquals("Expected all 50 OmniUiIcons vectors", 50, getters.size)
 
         val seenNames = mutableSetOf<String>()
-        val expectedAutoMirror = setOf("getOpenInNew", "getRotateLeft", "getRotateRight", "getShortcut", "getUndo")
+        val expectedAutoMirror = setOf("getOpenInNew", "getShortcut", "getUndo")
 
         for (getter in getters) {
             val vector = getter.invoke(OmniUiIcons) as ImageVector

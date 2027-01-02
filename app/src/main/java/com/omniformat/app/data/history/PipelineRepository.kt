@@ -2,6 +2,7 @@ package com.omniformat.app.data.history
 
 import android.content.Context
 import android.util.Log
+import androidx.core.util.AtomicFile
 import com.omniformat.app.domain.model.ConversionPipeline
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CompletableDeferred
@@ -16,8 +17,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONException
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -73,8 +76,8 @@ class PipelineRepository @Inject constructor(
                     it.id == pipeline.id || it.name.equals(pipeline.name.trim(), ignoreCase = true)
                 }
                 val updatedCustom = (listOf(pipeline) + deduped).take(MAX_CUSTOM_PIPELINES)
-                _pipelines.value = ConversionPipeline.BUILT_IN_PIPELINES + updatedCustom
                 writeToDisk(updatedCustom)
+                _pipelines.value = ConversionPipeline.BUILT_IN_PIPELINES + updatedCustom
                 pipeline
             }
         }
@@ -88,8 +91,8 @@ class PipelineRepository @Inject constructor(
                     .filter { !it.isBuiltIn && it.id !in BUILT_IN_IDS }
                     .distinctBy { it.id }
                     .take(MAX_CUSTOM_PIPELINES)
-                _pipelines.value = ConversionPipeline.BUILT_IN_PIPELINES + sanitized
                 writeToDisk(sanitized)
+                _pipelines.value = ConversionPipeline.BUILT_IN_PIPELINES + sanitized
             }
         }
     }
@@ -100,50 +103,76 @@ class PipelineRepository @Inject constructor(
         withContext(Dispatchers.IO) {
             lock.withLock {
                 val remaining = _pipelines.value.filter { !it.isBuiltIn && it.id != id }
-                _pipelines.value = ConversionPipeline.BUILT_IN_PIPELINES + remaining
                 writeToDisk(remaining)
+                _pipelines.value = ConversionPipeline.BUILT_IN_PIPELINES + remaining
             }
         }
     }
 
     private fun readFromDisk(): List<ConversionPipeline> {
-        if (!file.exists()) return emptyList()
-        return runCatching {
-            val arr = JSONArray(file.readText(Charsets.UTF_8))
+        val bakFile = File(file.parentFile, "${file.name}.bak")
+        if (!file.exists() && !bakFile.exists()) return emptyList()
+        return try {
+            val rawText = AtomicFile(file).readFully().toString(Charsets.UTF_8)
+            val arr = JSONArray(rawText)
             buildList {
                 for (i in 0 until arr.length()) {
-                    val item = runCatching {
-                        ConversionPipeline.fromJson(arr.getJSONObject(i))
-                    }.getOrNull()
-                    if (item != null && !item.isBuiltIn && item.id !in BUILT_IN_IDS) {
-                        add(item)
+                    try {
+                        val item = ConversionPipeline.fromJson(arr.getJSONObject(i))
+                        if (item != null && !item.isBuiltIn && item.id !in BUILT_IN_IDS) {
+                            add(item)
+                        }
+                    } catch (_: JSONException) {
+                    } catch (_: IllegalArgumentException) {
                     }
                 }
             }
-        }.getOrDefault(emptyList())
+        } catch (err: JSONException) {
+            backupCorruptFile(bakFile, err)
+            emptyList()
+        } catch (err: IllegalArgumentException) {
+            backupCorruptFile(bakFile, err)
+            emptyList()
+        } catch (err: IOException) {
+            Log.w("PipelineRepository", "Failed to read custom pipelines (${err.javaClass.simpleName})")
+            emptyList()
+        }
+    }
+
+    private fun backupCorruptFile(bakFile: File, err: Exception) {
+        val backup = File(file.parentFile, "${file.name}.corrupt")
+        val target = when {
+            file.exists() -> file
+            bakFile.exists() -> bakFile
+            else -> null
+        }
+        val moved = if (target != null) {
+            if (backup.exists()) backup.delete()
+            target.renameTo(backup)
+        } else {
+            false
+        }
+        Log.w("PipelineRepository", "Custom pipelines file corrupt (${err.javaClass.simpleName}); backupMoved=$moved")
     }
 
     private fun writeToDisk(list: List<ConversionPipeline>) {
-        runCatching {
+        val atomicFile = AtomicFile(file)
+        var fos: FileOutputStream? = null
+        try {
             val arr = JSONArray()
             list.forEach { arr.put(ConversionPipeline.toJson(it)) }
             val bytes = arr.toString().toByteArray(Charsets.UTF_8)
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            FileOutputStream(tmp).use { fos ->
-                fos.write(bytes)
-                fos.flush()
-                runCatching { fos.fd.sync() }
-            }
-            if (!tmp.renameTo(file)) {
-                FileOutputStream(file).use { fos ->
-                    fos.write(bytes)
-                    fos.flush()
-                    runCatching { fos.fd.sync() }
-                }
-                tmp.delete()
-            }
-        }.onFailure { err ->
-            Log.w("PipelineRepository", "Failed to persist custom pipelines", err)
+            val stream = atomicFile.startWrite()
+            fos = stream
+            stream.write(bytes)
+            stream.flush()
+            atomicFile.finishWrite(stream)
+            fos = null
+        } catch (t: Throwable) {
+            fos?.let { runCatching { atomicFile.failWrite(it) } }
+            if (t is Error) throw t
+            Log.w("PipelineRepository", "Failed to persist custom pipelines (${t.javaClass.simpleName})")
+            throw IOException("Failed to persist custom pipelines", t)
         }
     }
 

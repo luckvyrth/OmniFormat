@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -26,7 +27,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.omniformat.app.data.engine.ImageTargetSizeEngine
@@ -134,7 +137,7 @@ fun ImageQualityOrTargetKbSection(
                         selected = targetSizeKb == kb,
                         onClick = { onChangeTargetSizeKb(kb) },
                         compact = true,
-                        minHeight = 44.dp,
+                        minHeight = 48.dp,
                         titleFontSizeSp = 12f,
                         horizontalPaddingOverride = 4.dp,
                         modifier = Modifier.weight(1f)
@@ -154,6 +157,7 @@ fun ImageQualityOrTargetKbSection(
                 parsedCustom == null ||
                 parsedCustom < ImageTargetSizeEngine.MIN_TARGET_KB ||
                 parsedCustom > ImageTargetSizeEngine.MAX_TARGET_KB
+            val focusManager = LocalFocusManager.current
             OutlinedTextField(
                 value = customDraft,
                 onValueChange = { raw ->
@@ -172,7 +176,11 @@ fun ImageQualityOrTargetKbSection(
                 supportingText = if (isOutOfRange) {
                     { Text("${ImageTargetSizeEngine.MIN_TARGET_KB} – ${ImageTargetSizeEngine.MAX_TARGET_KB} KB") }
                 } else null,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 shape = fieldShape,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -294,7 +302,7 @@ fun VideoTransformOptionsPanel(
                     selected = rotation == opt,
                     onClick = { onSelectRotation(opt) },
                     compact = true,
-                    minHeight = 44.dp,
+                    minHeight = 48.dp,
                     titleFontSizeSp = if (label.length >= 6) 11f else 12f,
                     horizontalPaddingOverride = 4.dp,
                     modifier = Modifier.weight(1f)
@@ -334,7 +342,7 @@ fun VideoTransformOptionsPanel(
                     selected = cropAspect == aspect,
                     onClick = { onSelectCropAspect(aspect) },
                     compact = true,
-                    minHeight = 44.dp,
+                    minHeight = 48.dp,
                     titleFontSizeSp = if (label.length >= 4) 11.5f else 12.5f,
                     horizontalPaddingOverride = 4.dp,
                     modifier = Modifier.weight(1f)

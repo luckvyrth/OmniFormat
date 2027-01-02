@@ -17,3 +17,5 @@ captures/
 keystore.properties
 *.apk
 *.aab
+__pycache__/
+*.py[cod]

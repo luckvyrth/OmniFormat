@@ -2,6 +2,7 @@ package com.omniformat.app.data.history
 
 import android.content.Context
 import android.util.Log
+import androidx.core.util.AtomicFile
 import com.omniformat.app.domain.model.ConversionRecipe
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.ImageCropAspect
@@ -25,9 +26,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -88,9 +91,9 @@ class RecipeRepository @Inject constructor(
             val next = (listOf(clean) + _customRecipes.value.filterNot {
                 it.id == clean.id || it.name.equals(clean.name, ignoreCase = true)
             }).take(MAX_CUSTOM_RECIPES)
+            writeToDisk(next)
             _customRecipes.value = next
             _allRecipes.value = next + ConversionRecipe.BUILT_IN_PRESETS
-            writeToDisk(next)
         }
     }
 
@@ -99,9 +102,9 @@ class RecipeRepository @Inject constructor(
         writeLock.withLock {
             val next = _customRecipes.value.filterNot { it.id == id }
             if (next.size == _customRecipes.value.size) return@withContext
+            writeToDisk(next)
             _customRecipes.value = next
             _allRecipes.value = next + ConversionRecipe.BUILT_IN_PRESETS
-            writeToDisk(next)
         }
     }
 
@@ -117,47 +120,75 @@ class RecipeRepository @Inject constructor(
             .distinctBy { it.id }
             .take(MAX_CUSTOM_RECIPES)
         writeLock.withLock {
+            writeToDisk(sanitized)
             _customRecipes.value = sanitized
             _allRecipes.value = sanitized + ConversionRecipe.BUILT_IN_PRESETS
-            writeToDisk(sanitized)
         }
     }
 
     private fun readFromDisk(): List<ConversionRecipe> {
-        if (!file.exists()) return emptyList()
-        return runCatching {
-            val arr = JSONArray(file.readText(Charsets.UTF_8))
+        val bakFile = File(file.parentFile, "${file.name}.bak")
+        if (!file.exists() && !bakFile.exists()) return emptyList()
+        return try {
+            val rawText = AtomicFile(file).readFully().toString(Charsets.UTF_8)
+            val arr = JSONArray(rawText)
             buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
-                    runCatching { fromJson(arr.getJSONObject(i)) }.getOrNull()
-                        ?.takeIf { it.id !in BUILT_IN_IDS }
-                        ?.let { add(it) }
+                    try {
+                        fromJson(arr.getJSONObject(i))
+                            ?.takeIf { it.id !in BUILT_IN_IDS }
+                            ?.let { add(it) }
+                    } catch (_: JSONException) {
+                    } catch (_: IllegalArgumentException) {
+                    }
                 }
             }.distinctBy { it.id }.take(MAX_CUSTOM_RECIPES)
-        }.getOrDefault(emptyList())
+        } catch (err: JSONException) {
+            backupCorruptFile(bakFile, err)
+            emptyList()
+        } catch (err: IllegalArgumentException) {
+            backupCorruptFile(bakFile, err)
+            emptyList()
+        } catch (err: IOException) {
+            Log.w("RecipeRepository", "Failed to read custom recipes (${err.javaClass.simpleName})")
+            emptyList()
+        }
+    }
+
+    private fun backupCorruptFile(bakFile: File, err: Exception) {
+        val backup = File(file.parentFile, "${file.name}.corrupt")
+        val target = when {
+            file.exists() -> file
+            bakFile.exists() -> bakFile
+            else -> null
+        }
+        val moved = if (target != null) {
+            if (backup.exists()) backup.delete()
+            target.renameTo(backup)
+        } else {
+            false
+        }
+        Log.w("RecipeRepository", "Custom recipes file corrupt (${err.javaClass.simpleName}); backupMoved=$moved")
     }
 
     private fun writeToDisk(list: List<ConversionRecipe>) {
-        runCatching {
+        val atomicFile = AtomicFile(file)
+        var fos: FileOutputStream? = null
+        try {
             val arr = JSONArray()
             list.forEach { arr.put(toJson(it)) }
             val bytes = arr.toString().toByteArray(Charsets.UTF_8)
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            FileOutputStream(tmp).use { fos ->
-                fos.write(bytes)
-                fos.flush()
-                runCatching { fos.fd.sync() }
-            }
-            if (!tmp.renameTo(file)) {
-                FileOutputStream(file).use { fos ->
-                    fos.write(bytes)
-                    fos.flush()
-                    runCatching { fos.fd.sync() }
-                }
-                tmp.delete()
-            }
-        }.onFailure { err ->
-            Log.w("RecipeRepository", "Failed to save custom recipes", err)
+            val stream = atomicFile.startWrite()
+            fos = stream
+            stream.write(bytes)
+            stream.flush()
+            atomicFile.finishWrite(stream)
+            fos = null
+        } catch (t: Throwable) {
+            fos?.let { runCatching { atomicFile.failWrite(it) } }
+            if (t is Error) throw t
+            Log.w("RecipeRepository", "Failed to save custom recipes (${t.javaClass.simpleName})")
+            throw IOException("Failed to save custom recipes", t)
         }
     }
 

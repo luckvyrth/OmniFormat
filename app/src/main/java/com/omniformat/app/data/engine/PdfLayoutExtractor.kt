@@ -7,6 +7,8 @@ import android.graphics.Path
 import android.graphics.PointF
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.QualityPreset
 import com.tom_roush.pdfbox.contentstream.PDFGraphicsStreamEngine
 import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingColor
@@ -25,6 +27,7 @@ import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.ByteArrayOutputStream
@@ -163,7 +166,7 @@ internal object PdfLayoutExtractor {
 
         PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
             if (doc.isEncrypted) {
-                throw IllegalStateException("该 PDF 已加密，暂不支持直接提取内容")
+                throw ConversionException(ConversionError.PasswordRequired)
             }
             val pageCount = doc.numberOfPages.coerceAtLeast(1)
             for (pageNum in 1..pageCount) {
@@ -181,7 +184,17 @@ internal object PdfLayoutExtractor {
                     startPage = pageNum
                     endPage = pageNum
                 }
-                runCatching { stripper.getText(doc) }
+                try {
+                    stripper.getText(doc)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (err: Error) {
+                    throw err
+                } catch (ce: ConversionException) {
+                    if (ce.error == ConversionError.PasswordRequired) throw ce
+                } catch (_: Exception) {
+                    // Best-effort text extraction for partially malformed pages
+                }
                 val lines = buildVisualLines(stripper.glyphs)
 
                 // Pass 2: Extract drawn raster images AND vector path primitives
@@ -194,7 +207,17 @@ internal object PdfLayoutExtractor {
                     maxImgSide = maxImgSide,
                     jpegQuality = jpegQuality
                 )
-                runCatching { gfxExtractor.processPage(page) }
+                try {
+                    gfxExtractor.processPage(page)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (err: Error) {
+                    throw err
+                } catch (ce: ConversionException) {
+                    if (ce.error == ConversionError.PasswordRequired) throw ce
+                } catch (_: Exception) {
+                    // Best-effort graphics extraction for partially malformed pages
+                }
 
                 val pageTextLen = lines.sumOf { it.text.length }
                 // Filter out full-page background/watermark images when real foreground text exists
@@ -381,6 +404,8 @@ internal object PdfLayoutExtractor {
                 }
             } catch (cancel: kotlinx.coroutines.CancellationException) {
                 throw cancel
+            } catch (err: Error) {
+                throw err
             } catch (_: Throwable) {
                 // Keep any partially extracted non-rendered pages if PdfRenderer fails on a malformed file
             }
@@ -762,7 +787,31 @@ internal object PdfLayoutExtractor {
             val key = "${xLeft.roundToInt()}_${yTop.roundToInt()}_${drawW.roundToInt()}_${drawH.roundToInt()}_${pdImage.width}x${pdImage.height}"
             if (!seenPlacements.add(key)) return
 
-            val bmp = runCatching { pdImage.image }.getOrNull() ?: return
+            val bmp = try {
+                val safeMaxSide = maxImgSide.coerceAtLeast(1)
+                val maxPixels = 16_000_000L
+                val subsampling = SafeBitmapDecoder.computeBoundedSampleSize(
+                    srcWidth = pdImage.width,
+                    srcHeight = pdImage.height,
+                    maxSidePx = safeMaxSide,
+                    maxPixels = maxPixels
+                )
+                val estW = (pdImage.width.toLong() + subsampling - 1L) / subsampling
+                val estH = (pdImage.height.toLong() + subsampling - 1L) / subsampling
+                if (estW <= 0L || estH <= 0L || estW > safeMaxSide || estH > safeMaxSide ||
+                    estW * estH > maxPixels
+                ) {
+                    null
+                } else {
+                    pdImage.getImage(null, subsampling)
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Error) {
+                throw err
+            } catch (_: Exception) {
+                null
+            } ?: return
             try {
                 val longest = max(bmp.width, bmp.height)
                 val scaled = if (longest > maxImgSide && longest > 0) {

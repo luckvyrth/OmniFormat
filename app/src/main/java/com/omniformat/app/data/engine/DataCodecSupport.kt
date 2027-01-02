@@ -1,5 +1,7 @@
 package com.omniformat.app.data.engine
 
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 import java.io.ByteArrayInputStream
@@ -48,14 +50,20 @@ internal object DataCodecSupport {
             skipWs()
             val value = parseValue()
             skipWs()
-            require(pos == src.length) { "JSON 末尾存在多余字符（位置 $pos）" }
+            if (pos != src.length) {
+                throw ConversionException(ConversionError.InvalidDataSyntax("JSON trailing chars at $pos"))
+            }
             return value
         }
 
         private fun parseValue(depth: Int = 0): Any? {
-            require(depth <= MAX_JSON_DEPTH) { "JSON 嵌套层数超过安全上限 ($MAX_JSON_DEPTH)" }
+            if (depth > MAX_JSON_DEPTH) {
+                throw ConversionException(ConversionError.FileSizeLimitExceeded("depth $MAX_JSON_DEPTH"))
+            }
             skipWs()
-            require(pos < src.length) { "JSON 意外结束" }
+            if (pos >= src.length) {
+                throw ConversionException(ConversionError.InvalidDataSyntax("JSON unexpected EOF"))
+            }
             return when (val ch = src[pos]) {
                 '{' -> parseObject(depth + 1)
                 '[' -> parseArray(depth + 1)
@@ -64,7 +72,7 @@ internal object DataCodecSupport {
                 'f' -> expectLiteral("false", false)
                 'n' -> expectLiteral("null", null)
                 '-', in '0'..'9' -> parseNumber()
-                else -> error("JSON 非法字符 '$ch'（位置 $pos）")
+                else -> throw ConversionException(ConversionError.InvalidDataSyntax("JSON unexpected '$ch' at $pos"))
             }
         }
 
@@ -78,21 +86,27 @@ internal object DataCodecSupport {
             }
             while (true) {
                 skipWs()
-                require(pos < src.length && src[pos] == '"') { "JSON 对象键名必须是字符串（位置 $pos）" }
+                if (pos >= src.length || src[pos] != '"') {
+                    throw ConversionException(ConversionError.InvalidDataSyntax("JSON object key at $pos"))
+                }
                 val key = parseString()
                 skipWs()
-                require(pos < src.length && src[pos] == ':') { "JSON 缺少 ':'（位置 $pos）" }
+                if (pos >= src.length || src[pos] != ':') {
+                    throw ConversionException(ConversionError.InvalidDataSyntax("JSON missing ':' at $pos"))
+                }
                 pos++
                 map[key] = parseValue(depth)
                 skipWs()
-                require(pos < src.length) { "JSON 对象未闭合" }
+                if (pos >= src.length) {
+                    throw ConversionException(ConversionError.InvalidDataSyntax("JSON unclosed object"))
+                }
                 when (src[pos]) {
                     ',' -> pos++
                     '}' -> {
                         pos++
                         return map
                     }
-                    else -> error("JSON 对象缺少 ',' 或 '}'（位置 $pos）")
+                    else -> throw ConversionException(ConversionError.InvalidDataSyntax("JSON object delimiter at $pos"))
                 }
             }
         }
@@ -108,14 +122,16 @@ internal object DataCodecSupport {
             while (true) {
                 list += parseValue(depth)
                 skipWs()
-                require(pos < src.length) { "JSON 数组未闭合" }
+                if (pos >= src.length) {
+                    throw ConversionException(ConversionError.InvalidDataSyntax("JSON unclosed array"))
+                }
                 when (src[pos]) {
                     ',' -> pos++
                     ']' -> {
                         pos++
                         return list
                     }
-                    else -> error("JSON 数组缺少 ',' 或 ']'（位置 $pos）")
+                    else -> throw ConversionException(ConversionError.InvalidDataSyntax("JSON array delimiter at $pos"))
                 }
             }
         }
@@ -128,7 +144,9 @@ internal object DataCodecSupport {
                 when (ch) {
                     '"' -> return sb.toString()
                     '\\' -> {
-                        require(pos < src.length) { "JSON 字符串转义未结束" }
+                        if (pos >= src.length) {
+                            throw ConversionException(ConversionError.InvalidDataSyntax("JSON unterminated escape"))
+                        }
                         when (val esc = src[pos++]) {
                             '"' -> sb.append('"')
                             '\\' -> sb.append('\\')
@@ -139,7 +157,9 @@ internal object DataCodecSupport {
                             'r' -> sb.append('\r')
                             't' -> sb.append('\t')
                             'u' -> {
-                                require(pos + 4 <= src.length) { "JSON \\u 转义不完整" }
+                                if (pos + 4 > src.length) {
+                                    throw ConversionException(ConversionError.InvalidDataSyntax("JSON incomplete \\u escape"))
+                                }
                                 val code = src.substring(pos, pos + 4).toInt(16)
                                 sb.append(code.toChar())
                                 pos += 4
@@ -150,7 +170,7 @@ internal object DataCodecSupport {
                     else -> sb.append(ch)
                 }
             }
-            error("JSON 字符串未闭合")
+            throw ConversionException(ConversionError.InvalidDataSyntax("JSON unclosed string"))
         }
 
         private fun parseNumber(): Number {
@@ -158,14 +178,17 @@ internal object DataCodecSupport {
             while (pos < src.length && src[pos] in "0123456789+-.eE") pos++
             val token = src.substring(start, pos)
             return if (token.contains('.') || token.contains('e') || token.contains('E')) {
-                token.toDoubleOrNull() ?: error("非法数字: $token")
+                token.toDoubleOrNull() ?: throw ConversionException(ConversionError.InvalidDataSyntax("number $token"))
             } else {
-                token.toLongOrNull() ?: token.toDoubleOrNull() ?: error("非法数字: $token")
+                token.toLongOrNull() ?: token.toDoubleOrNull()
+                    ?: throw ConversionException(ConversionError.InvalidDataSyntax("number $token"))
             }
         }
 
         private fun expectLiteral(word: String, result: Any?): Any? {
-            require(src.startsWith(word, pos)) { "JSON 非法字面量（位置 $pos）" }
+            if (!src.startsWith(word, pos)) {
+                throw ConversionException(ConversionError.InvalidDataSyntax("JSON literal at $pos"))
+            }
             pos += word.length
             return result
         }
@@ -992,7 +1015,7 @@ internal object DataCodecSupport {
     }
 
     fun rowsToMarkdownTable(rows: List<Map<String, Any?>>, title: String): String {
-        if (rows.isEmpty()) return "# $title\n\n_空数据_\n"
+        if (rows.isEmpty()) return "# $title\n\n_(No data)_\n"
         val headers = linkedSetOf<String>().apply { rows.forEach { addAll(it.keys) } }.toList()
         return buildString {
             append("# ").append(title).append("\n\n")

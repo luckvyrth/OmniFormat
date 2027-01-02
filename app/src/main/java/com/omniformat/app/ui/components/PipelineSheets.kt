@@ -23,13 +23,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -37,25 +39,35 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.omniformat.app.domain.model.A4LayoutMode
+import com.omniformat.app.domain.model.AppDistribution
 import com.omniformat.app.domain.model.ConversionPipeline
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.ImageGridMode
@@ -102,7 +114,7 @@ fun PipelineSummaryCard(
         PipelineInputDomain.AUDIO -> MediaCategory.AUDIO
     }
     val accentInk = if (omniColors.isDuotoneTheme) {
-        MaterialTheme.colorScheme.onPrimaryContainer
+        omniColors.accentInk
     } else {
         domainAccentFor(domainCategory, omniColors.isDark).content
     }
@@ -121,7 +133,12 @@ fun PipelineSummaryCard(
             .liquidPressScale(interaction, pressedScaleX = 0.96f, pressedScaleY = 0.95f)
             .clip(shape)
             .pressSurfaceGlow(interactionSource = interaction, glowColor = MaterialTheme.colorScheme.onSurface, maxAlpha = 0.06f)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick
+            )
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             // Large faded tilted domain icon watermark at top-right (unified with Formats & Tools)
@@ -187,9 +204,9 @@ fun PipelineSummaryCard(
 }
 
 /**
- * Clean 2-card Level-2 full screen for running a validated multi-step [ConversionPipeline].
- * Matches ToolWorkspaceScreen & AboutScreen calm hierarchy; edit / duplicate / delete actions live
- * cleanly in the top bar instead of cluttering main list cards.
+ * Clean 2-card Level-2 screen for running a validated multi-step [ConversionPipeline].
+ * Integrated under the scaffold's unified [FloatingLiquidGlassTopBar] (Fork / Edit / Delete
+ * actions live in the shared top bar, while destructive deletion requires confirmation).
  */
 @Composable
 fun PipelineRunnerScreen(
@@ -198,26 +215,22 @@ fun PipelineRunnerScreen(
     onPickFiles: (Array<String>) -> Unit,
     onRemoveFile: (Int) -> Unit,
     onRunPipeline: (watermarkOverride: String, pdfPassword: String, zipPassword: String) -> Unit,
-    onEditPipeline: () -> Unit,
-    onForkPipeline: () -> Unit,
     onDeletePipeline: () -> Unit,
-    onBack: () -> Unit,
+    topContentPadding: Dp = 8.dp,
+    showDeleteConfirmDialog: Boolean = false,
+    onDismissDeleteConfirm: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
+    val focusManager = LocalFocusManager.current
     val haptic = LocalHapticFeedback.current
-    val accent = if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+    val accent = omniColors.accentInk
     val cardShape = remember(omniColors.cardCornerRadiusDp) { squircleShape(omniColors.cardCornerRadiusDp) }
     val fieldShape = remember(omniColors.cardCornerRadiusDp) {
         squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.62f, minDp = 10f, maxDp = 18f))
     }
 
-    val title = if (pipeline.isBuiltIn) {
-        strings.v120.builtInPipelineName(pipeline.builtInKey.orEmpty())
-    } else {
-        pipeline.name
-    }
     val hasWatermark = pipeline.hasWatermarkStep
     val requiresPdfPassword = pipeline.requiresPdfProtectPassword
     val supportsZipPassword = pipeline.supportsZipPassword
@@ -231,102 +244,25 @@ fun PipelineRunnerScreen(
     val canRun = stagedFiles.isNotEmpty() && (!requiresPdfPassword || pdfPasswordDraft.isNotBlank())
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    val bgBlocker = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .clickable(interactionSource = bgBlocker, indication = null) {}
-            .statusBarsPadding()
             .imePadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Level-2 Top Bar: frameless rounded back arrow + flow title + clean right action(s)
-        Row(
-            modifier = Modifier
-                .widthIn(max = 760.dp)
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onBack()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = OmniBrandIcons.NavBackArrow,
-                    contentDescription = strings.navBackDesc,
-                    tint = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            if (pipeline.isBuiltIn) {
-                Text(
-                    text = strings.v120.pipelineForkAction,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = accent,
-                    modifier = Modifier
-                        .clip(squircleShape(10f))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onForkPipeline()
-                        }
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                )
-            } else {
-                Text(
-                    text = strings.v120.pipelineEditAction,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = accent,
-                    modifier = Modifier
-                        .clip(squircleShape(10f))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onEditPipeline()
-                        }
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                )
-                Text(
-                    text = strings.v120.pipelineDeleteAction,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .clip(squircleShape(10f))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onDeletePipeline()
-                        }
-                        .padding(horizontal = 6.dp, vertical = 6.dp)
-                )
-            }
-        }
-
-        // Scrollable 2-Card Body
+        // Scrollable 2-Card Body (sits cleanly beneath the unified glass top bar)
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
                 .widthIn(max = 760.dp)
                 .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(
+                start = 20.dp,
+                end = 20.dp,
+                top = topContentPadding,
+                bottom = 12.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // Card 1: Clean Vertical Timeline Steps
@@ -459,9 +395,10 @@ fun PipelineRunnerScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 color = accent,
                                 modifier = Modifier
+                                    .omniMinTouchTarget()
                                     .clip(squircleShape(10f))
                                     .background(omniColors.secondaryCardBackground)
-                                    .clickable {
+                                    .clickable(role = Role.Button) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onPickFiles(pipeline.effectivePickerMimeTypes())
                                     }
@@ -476,7 +413,7 @@ fun PipelineRunnerScreen(
                                     .clip(fieldShape)
                                     .background(omniColors.secondaryCardBackground.copy(alpha = 0.65f))
                                     .border(0.85.dp, omniColors.hairlineDivider, fieldShape)
-                                    .clickable {
+                                    .clickable(role = Role.Button) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onPickFiles(pipeline.effectivePickerMimeTypes())
                                     }
@@ -538,9 +475,9 @@ fun PipelineRunnerScreen(
                                         )
                                         Box(
                                             modifier = Modifier
-                                                .size(30.dp)
+                                                .omniMinTouchTarget()
                                                 .clip(CircleShape)
-                                                .clickable {
+                                                .clickable(role = Role.Button) {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     onRemoveFile(idx)
                                                 },
@@ -563,6 +500,8 @@ fun PipelineRunnerScreen(
                                 value = watermarkDraft,
                                 onValueChange = { watermarkDraft = it.take(48) },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                                 label = { Text(strings.v120.pipelineRunnerWatermarkLabel) },
                                 placeholder = { Text(strings.track1.pdfWatermarkDefaultText) },
                                 shape = fieldShape,
@@ -576,6 +515,11 @@ fun PipelineRunnerScreen(
                                 onValueChange = { pdfPasswordDraft = it.take(64) },
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                                 isError = stagedFiles.isNotEmpty() && pdfPasswordDraft.isBlank(),
                                 label = { Text(strings.v120.pipelineRunnerPdfPassLabel) },
                                 shape = fieldShape,
@@ -589,6 +533,11 @@ fun PipelineRunnerScreen(
                                 onValueChange = { zipPasswordDraft = it.take(64) },
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                                 label = { Text(strings.v120.pipelineRunnerZipPassLabel) },
                                 shape = fieldShape,
                                 modifier = Modifier.fillMaxWidth()
@@ -627,26 +576,57 @@ fun PipelineRunnerScreen(
             }
         }
     }
+
+    if (showDeleteConfirmDialog && !pipeline.isBuiltIn) {
+        AlertDialog(
+            onDismissRequest = onDismissDeleteConfirm,
+            containerColor = omniColors.sheetCardBackground,
+            shape = cardShape,
+            title = { Text(strings.v140.pipelineDeleteConfirmTitle) },
+            text = { Text(strings.v140.pipelineDeleteConfirmDesc) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onDismissDeleteConfirm()
+                        onDeletePipeline()
+                    }
+                ) {
+                    Text(
+                        text = strings.v120.pipelineDeleteAction,
+                        color = omniColors.dangerInk,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissDeleteConfirm) {
+                    Text(strings.customColorCancel)
+                }
+            }
+        )
+    }
 }
 
 /**
- * Clean 2-card Level-2 full screen for creating or editing a 2-5 step [ConversionPipeline].
- * - Card 1: Name + 5 unambiguous Input Domains
- * - Card 2: Frameless rounded action step list (↑ / ↓ / × on EVERY step, zero locked step 1!) + single "+ Add Step"
- * - On-demand focused sheets: non-capsule grouped hairline-list Add-Step sheet & single-step Config sheet.
+ * Clean 2-card Level-2 screen for creating or editing a 2-5 step [ConversionPipeline].
+ * Integrated under the scaffold's unified [FloatingLiquidGlassTopBar] (Save action is hosted
+ * in the shared top bar and driven by [onHeaderStateChanged]).
  */
 @Composable
 fun PipelineEditorScreen(
     initialPipeline: ConversionPipeline? = null,
     isForking: Boolean = false,
     onSavePipeline: (ConversionPipeline) -> Unit,
-    onBack: () -> Unit,
+    topContentPadding: Dp = 8.dp,
+    onHeaderStateChanged: (canSave: Boolean, onSave: () -> Unit) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
+    val focusManager = LocalFocusManager.current
     val haptic = LocalHapticFeedback.current
-    val accent = if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+    val accent = omniColors.accentInk
     val cardShape = remember(omniColors.cardCornerRadiusDp) { squircleShape(omniColors.cardCornerRadiusDp) }
     val fieldShape = remember(omniColors.cardCornerRadiusDp) {
         squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.62f, minDp = 10f, maxDp = 18f))
@@ -705,78 +685,33 @@ fun PipelineEditorScreen(
         }
     }
     val canSave = nameDraft.trim().isNotEmpty() && validation.isValid
-    val isEditingExisting = initialPipeline != null && !initialPipeline.isBuiltIn && !isForking
+    val latestCandidate by rememberUpdatedState(candidate)
+    val latestCanSave by rememberUpdatedState(canSave)
+    val latestOnSave by rememberUpdatedState(onSavePipeline)
+    val latestHeaderCallback by rememberUpdatedState(onHeaderStateChanged)
+    val stableSaveAction = remember {
+        {
+            if (latestCanSave) {
+                latestOnSave(latestCandidate)
+            }
+        }
+    }
+    LaunchedEffect(canSave) {
+        latestHeaderCallback(canSave, stableSaveAction)
+    }
+    SideEffect {
+        latestHeaderCallback(canSave, stableSaveAction)
+    }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    val bgBlocker = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .clickable(interactionSource = bgBlocker, indication = null) {}
-            .statusBarsPadding()
             .imePadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Level-2 Top Bar: frameless rounded back arrow + title + Save action
-        Row(
-            modifier = Modifier
-                .widthIn(max = 760.dp)
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onBack()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = OmniBrandIcons.NavBackArrow,
-                    contentDescription = strings.navBackDesc,
-                    tint = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-            Text(
-                text = if (isEditingExisting) strings.v120.pipelineEditTitle else strings.v120.pipelineBuilderTitle,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Box(
-                modifier = Modifier
-                    .clip(squircleShape(12f))
-                    .background(
-                        if (canSave) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)
-                    )
-                    .clickable(enabled = canSave) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onSavePipeline(candidate)
-                    }
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = strings.v120.pipelineSaveAction,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimary
-                )
-            }
-        }
-
-        // Scrollable 2-Card Body
+        // Scrollable 2-Card Body (sits cleanly beneath the unified glass top bar)
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
@@ -785,7 +720,7 @@ fun PipelineEditorScreen(
             contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
-                top = 8.dp,
+                top = topContentPadding,
                 bottom = navBottom + 28.dp
             ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -803,6 +738,8 @@ fun PipelineEditorScreen(
                             value = nameDraft,
                             onValueChange = { nameDraft = it.take(32) },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                             label = { Text(strings.v120.pipelineNameLabel) },
                             placeholder = { Text(strings.v120.pipelineNameHint) },
                             shape = fieldShape,
@@ -831,7 +768,7 @@ fun PipelineEditorScreen(
                                             }
                                         },
                                         compact = true,
-                                        minHeight = 42.dp,
+                                        minHeight = 48.dp,
                                         titleFontSizeSp = 12f,
                                         horizontalPaddingOverride = 2.dp,
                                         modifier = Modifier.weight(1f)
@@ -902,62 +839,68 @@ fun PipelineEditorScreen(
                                             color = omniColors.hairlineDivider
                                         )
                                     }
-                                    Row(
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable {
+                                            .clickable(role = Role.Button) {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 editingStepIdx = idx
                                             }
-                                            .padding(vertical = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            .padding(vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(24.dp)
-                                                .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.primary),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = "${idx + 1}",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onPrimary
-                                            )
-                                        }
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                                        ) {
-                                            Text(
-                                                text = strings.v120.stepKindLabel(step.kind),
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "${formatStepSummary(step, inFmt, strings)} · ${strings.v120.pipelineTapStepToConfig}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        // Frameless, bold, rounded action icons (NO background box/frame!)
                                         Row(
+                                            modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(24.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primary),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "${idx + 1}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            }
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = strings.v120.stepKindLabel(step.kind),
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${formatStepSummary(step, inFmt, strings)} · ${strings.v120.pipelineTapStepToConfig}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        // Frameless, bold, rounded action icons on dedicated second row (zero squeeze on 360dp phones)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.End
                                         ) {
                                             if (idx > 0) {
                                                 Box(
                                                     modifier = Modifier
-                                                        .size(32.dp)
+                                                        .omniMinTouchTarget()
                                                         .clip(CircleShape)
-                                                        .clickable {
+                                                        .clickable(role = Role.Button) {
                                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                             val mutable = steps.toMutableList()
                                                             val tmp = mutable[idx - 1]
@@ -969,7 +912,7 @@ fun PipelineEditorScreen(
                                                 ) {
                                                     Icon(
                                                         imageVector = OmniBrandIcons.ActionArrowUp,
-                                                        contentDescription = null,
+                                                        contentDescription = strings.toolWsMoveUpDesc,
                                                         tint = MaterialTheme.colorScheme.onSurface,
                                                         modifier = Modifier.size(19.dp)
                                                     )
@@ -978,9 +921,9 @@ fun PipelineEditorScreen(
                                             if (idx < steps.lastIndex) {
                                                 Box(
                                                     modifier = Modifier
-                                                        .size(32.dp)
+                                                        .omniMinTouchTarget()
                                                         .clip(CircleShape)
-                                                        .clickable {
+                                                        .clickable(role = Role.Button) {
                                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                             val mutable = steps.toMutableList()
                                                             val tmp = mutable[idx + 1]
@@ -992,7 +935,7 @@ fun PipelineEditorScreen(
                                                 ) {
                                                     Icon(
                                                         imageVector = OmniBrandIcons.ActionArrowDown,
-                                                        contentDescription = null,
+                                                        contentDescription = strings.toolWsMoveDownDesc,
                                                         tint = MaterialTheme.colorScheme.onSurface,
                                                         modifier = Modifier.size(19.dp)
                                                     )
@@ -1000,9 +943,9 @@ fun PipelineEditorScreen(
                                             }
                                             Box(
                                                 modifier = Modifier
-                                                    .size(32.dp)
+                                                    .omniMinTouchTarget()
                                                     .clip(CircleShape)
-                                                    .clickable {
+                                                    .clickable(role = Role.Button) {
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         steps = steps.toMutableList().apply { removeAt(idx) }
                                                         if (editingStepIdx == idx) editingStepIdx = -1
@@ -1039,11 +982,11 @@ fun PipelineEditorScreen(
                             Text(
                                 text = validation.errorReason,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
+                                color = omniColors.dangerInk,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(fieldShape)
-                                    .background(MaterialTheme.colorScheme.error.copy(alpha = 0.10f))
+                                    .background(omniColors.dangerContainer)
                                     .padding(horizontal = 12.dp, vertical = 9.dp)
                             )
                         }
@@ -1053,9 +996,10 @@ fun PipelineEditorScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .omniMinTouchTarget()
                                     .clip(fieldShape)
                                     .border(0.9.dp, accent.copy(alpha = 0.45f), fieldShape)
-                                    .clickable {
+                                    .clickable(role = Role.Button) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         showAddStepSheet = true
                                     }
@@ -1134,13 +1078,18 @@ private fun AddPipelineStepSheet(
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
     val haptic = LocalHapticFeedback.current
-    val accent = if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+    val accent = omniColors.accentInk
     val groupCardShape = remember(omniColors.cardCornerRadiusDp) {
         squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.78f, minDp = 14f, maxDp = 22f))
     }
     val grouped = remember(allowedKinds) {
+        val visibleKinds = if (AppDistribution.hasOfflineOcr) {
+            allowedKinds
+        } else {
+            allowedKinds.filterNot { it == PipelineStepKind.OFFLINE_OCR }
+        }
         PipelineStepGroup.entries.mapNotNull { grp ->
-            val items = allowedKinds.filter { it.group == grp }
+            val items = visibleKinds.filter { it.group == grp }
             if (items.isEmpty()) null else grp to items
         }
     }
@@ -1208,7 +1157,8 @@ private fun AddPipelineStepSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable {
+                                        .omniMinTouchTarget()
+                                        .clickable(role = Role.Button) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             onSelectKind(kind)
                                         }
@@ -1267,6 +1217,7 @@ private fun StepConfigBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
+    val focusManager = LocalFocusManager.current
     val fieldShape = remember(omniColors.cardCornerRadiusDp) {
         squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.62f, minDp = 10f, maxDp = 18f))
     }
@@ -1312,10 +1263,11 @@ private fun StepConfigBottomSheet(
                     text = strings.v120.pipelineDoneAction,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+                    color = omniColors.accentInk,
                     modifier = Modifier
+                        .omniMinTouchTarget()
                         .clip(squircleShape(10f))
-                        .clickable(onClick = onDismiss)
+                        .clickable(role = Role.Button, onClick = onDismiss)
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 )
             }
@@ -1339,7 +1291,7 @@ private fun StepConfigBottomSheet(
                                 selected = fmt == selectedFmt,
                                 onClick = { onUpdateStep(step.copy(targetFormat = fmt)) },
                                 compact = true,
-                                minHeight = 40.dp,
+                                minHeight = 48.dp,
                                 titleFontSizeSp = 12f,
                                 horizontalPaddingOverride = 4.dp,
                                 modifier = Modifier.weight(1f)
@@ -1361,7 +1313,7 @@ private fun StepConfigBottomSheet(
                                 selected = step.targetSizeKb == kb,
                                 onClick = { onUpdateStep(step.copy(targetSizeKb = kb)) },
                                 compact = true,
-                                minHeight = 40.dp,
+                                minHeight = 48.dp,
                                 titleFontSizeSp = 11.5f,
                                 horizontalPaddingOverride = 4.dp,
                                 modifier = Modifier.weight(1f)
@@ -1379,7 +1331,7 @@ private fun StepConfigBottomSheet(
                                 selected = step.imageScalePercent == pct,
                                 onClick = { onUpdateStep(step.copy(imageScalePercent = pct)) },
                                 compact = true,
-                                minHeight = 40.dp,
+                                minHeight = 48.dp,
                                 titleFontSizeSp = 12f,
                                 horizontalPaddingOverride = 4.dp,
                                 modifier = Modifier.weight(1f)
@@ -1393,7 +1345,7 @@ private fun StepConfigBottomSheet(
                                 selected = step.imageRotationDegrees == deg,
                                 onClick = { onUpdateStep(step.copy(imageRotationDegrees = deg)) },
                                 compact = true,
-                                minHeight = 40.dp,
+                                minHeight = 48.dp,
                                 titleFontSizeSp = 12f,
                                 horizontalPaddingOverride = 4.dp,
                                 modifier = Modifier.weight(1f)
@@ -1423,6 +1375,8 @@ private fun StepConfigBottomSheet(
                         value = step.watermarkText,
                         onValueChange = { onUpdateStep(step.copy(watermarkText = it.take(48))) },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                         label = { Text(strings.track1.pdfWatermarkTextLabel) },
                         placeholder = { Text(strings.track1.pdfWatermarkDefaultText) },
                         shape = fieldShape,
@@ -1438,7 +1392,7 @@ private fun StepConfigBottomSheet(
                             selected = step.stitchOrientation == StitchOrientation.VERTICAL,
                             onClick = { onUpdateStep(step.copy(stitchOrientation = StitchOrientation.VERTICAL)) },
                             compact = true,
-                            minHeight = 42.dp,
+                            minHeight = 48.dp,
                             modifier = Modifier.weight(1f)
                         )
                         OmniSelectableTile(
@@ -1446,7 +1400,7 @@ private fun StepConfigBottomSheet(
                             selected = step.stitchOrientation == StitchOrientation.HORIZONTAL,
                             onClick = { onUpdateStep(step.copy(stitchOrientation = StitchOrientation.HORIZONTAL)) },
                             compact = true,
-                            minHeight = 42.dp,
+                            minHeight = 48.dp,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -1465,7 +1419,7 @@ private fun StepConfigBottomSheet(
                                 selected = step.imageGridMode == mode,
                                 onClick = { onUpdateStep(step.copy(imageGridMode = mode)) },
                                 compact = true,
-                                minHeight = 40.dp,
+                                minHeight = 48.dp,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -1508,7 +1462,7 @@ private fun StepConfigBottomSheet(
                                     selected = step.a4LayoutMode == mode,
                                     onClick = { onUpdateStep(step.copy(a4LayoutMode = mode)) },
                                     compact = true,
-                                    minHeight = 42.dp,
+                                    minHeight = 48.dp,
                                     titleFontSizeSp = 12f,
                                     modifier = Modifier.weight(1f)
                                 )
@@ -1530,7 +1484,7 @@ private fun StepConfigBottomSheet(
                                 selected = step.scanEnhanceMode == mode,
                                 onClick = { onUpdateStep(step.copy(scanEnhanceMode = mode)) },
                                 compact = true,
-                                minHeight = 40.dp,
+                                minHeight = 48.dp,
                                 titleFontSizeSp = 12f,
                                 modifier = Modifier.weight(1f)
                             )
@@ -1547,7 +1501,7 @@ private fun StepConfigBottomSheet(
                                 selected = step.ocrScript == script,
                                 onClick = { onUpdateStep(step.copy(ocrScript = script)) },
                                 compact = true,
-                                minHeight = 40.dp,
+                                minHeight = 48.dp,
                                 titleFontSizeSp = 12f,
                                 modifier = Modifier.weight(1f)
                             )
@@ -1568,7 +1522,7 @@ private fun StepConfigBottomSheet(
                                 selected = step.pdfPageNumberFormat == fmt,
                                 onClick = { onUpdateStep(step.copy(pdfPageNumberFormat = fmt)) },
                                 compact = true,
-                                minHeight = 40.dp,
+                                minHeight = 48.dp,
                                 titleFontSizeSp = 12f,
                                 modifier = Modifier.weight(1f)
                             )
@@ -1606,7 +1560,7 @@ private fun StepConfigBottomSheet(
                                 selected = selected,
                                 onClick = { onUpdateStep(step.copy(videoTargetHeight = h, videoTargetSizeMb = mb)) },
                                 compact = true,
-                                minHeight = 40.dp,
+                                minHeight = 48.dp,
                                 titleFontSizeSp = 12f,
                                 modifier = Modifier.weight(1f)
                             )
@@ -1628,7 +1582,7 @@ private fun StepConfigBottomSheet(
                                 selected = step.videoRotation == rot,
                                 onClick = { onUpdateStep(step.copy(videoRotation = rot)) },
                                 compact = true,
-                                minHeight = 40.dp,
+                                minHeight = 48.dp,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -1645,7 +1599,7 @@ private fun StepConfigBottomSheet(
                                 selected = step.videoCropAspect == asp,
                                 onClick = { onUpdateStep(step.copy(videoCropAspect = asp)) },
                                 compact = true,
-                                minHeight = 40.dp,
+                                minHeight = 48.dp,
                                 titleFontSizeSp = 11.5f,
                                 modifier = Modifier.weight(1f)
                             )

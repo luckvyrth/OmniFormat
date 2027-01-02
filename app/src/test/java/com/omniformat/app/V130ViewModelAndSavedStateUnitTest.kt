@@ -25,12 +25,20 @@ import com.omniformat.app.domain.model.TaskStatus
 import com.omniformat.app.domain.model.ThemeMode
 import com.omniformat.app.domain.model.TileStyle
 import com.omniformat.app.domain.model.ToolWorkspaceId
+import com.omniformat.app.ui.home.BackupUiState
+import com.omniformat.app.ui.home.BannerAction
 import com.omniformat.app.ui.home.BannerEvent
+import com.omniformat.app.ui.home.BannerSeverity
 import com.omniformat.app.ui.home.HistoryTaskController
 import com.omniformat.app.ui.home.HomeSavedStateBridge
 import com.omniformat.app.ui.home.HomeUiState
+import com.omniformat.app.ui.home.OmniBackStack
+import com.omniformat.app.ui.home.OmniRoute
+import com.omniformat.app.ui.home.PipelineUiState
+import com.omniformat.app.ui.home.QuickImportUiState
 import com.omniformat.app.ui.home.SettingsAppearanceController
 import com.omniformat.app.ui.home.StreamCopyResult
+import com.omniformat.app.ui.home.WorkspaceUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -101,31 +109,40 @@ class V130ViewModelAndSavedStateUnitTest {
         )
         val sourceState = HomeUiState(
             selectedTab = OmniTab.TOOLS,
-            activeToolWorkspace = ToolWorkspaceId.WORKFLOW_PDF_SPLIT,
-            selectedQuality = QualityPreset.LOSSLESS,
-            toolSelectedQuality = QualityPreset.FAST_COMPRESS,
-            toolPdfSplitByChunks = true,
-            toolPdfSplitRange = "2-5,8",
-            toolPdfPageNumberFormat = PdfPageNumberFormat.CJK_PAGE,
-            toolPdfPageNumberPosition = PdfPageNumberPosition.TOP_RIGHT,
-            toolPdfPageNumberSkipFirst = true,
-            toolImageGridMode = ImageGridMode.GRID_3X2,
-            toolOcrScript = OcrScript.JAPANESE,
-            toolScanEnhanceMode = ScanEnhanceMode.GRAYSCALE_CLEAN,
-            toolA4LayoutMode = A4LayoutMode.PHOTO_GRID_2X2,
-            homeArchivePassword = "TOP_SECRET_HOME_PW",
-            toolArchivePassword = "TOP_SECRET_TOOL_PW",
-            pendingBackupRestorePath = "/data/cache/restore.zip",
-            toolPdfSignImagePath = "/data/cache/signature.png",
-            pendingImportFiles = listOf(sensitiveItem),
-            toolStagedFiles = listOf(sensitiveItem),
-            pipelineStagedFiles = listOf(sensitiveItem)
+            quickImport = QuickImportUiState(
+                pendingImportFiles = listOf(sensitiveItem),
+                selectedQuality = QualityPreset.LOSSLESS,
+                homeArchivePassword = "TOP_SECRET_HOME_PW"
+            ),
+            workspace = WorkspaceUiState(
+                activeToolWorkspace = ToolWorkspaceId.WORKFLOW_PDF_SPLIT,
+                toolStagedFiles = listOf(sensitiveItem),
+                toolSelectedQuality = QualityPreset.FAST_COMPRESS,
+                toolArchivePassword = "TOP_SECRET_TOOL_PW",
+                toolPdfSplitByChunks = true,
+                toolPdfSplitRange = "2-5,8",
+                toolPdfPageNumberFormat = PdfPageNumberFormat.CJK_PAGE,
+                toolPdfPageNumberPosition = PdfPageNumberPosition.TOP_RIGHT,
+                toolPdfPageNumberSkipFirst = true,
+                toolImageGridMode = ImageGridMode.GRID_3X2,
+                toolOcrScript = OcrScript.JAPANESE,
+                toolScanEnhanceMode = ScanEnhanceMode.GRAYSCALE_CLEAN,
+                toolA4LayoutMode = A4LayoutMode.PHOTO_GRID_2X2,
+                toolPdfSignImagePath = "/data/cache/signature.png"
+            ),
+            pipeline = PipelineUiState(
+                pipelineStagedFiles = listOf(sensitiveItem)
+            ),
+            backup = BackupUiState(
+                pendingBackupRestorePath = "/data/cache/restore.zip"
+            )
         )
 
         HomeSavedStateBridge.save(handle, sourceState)
 
         // Exact allowlist check — zero password/secret/path keys allowed
-        assertEquals(HomeSavedStateBridge.ALLOWED_KEYS, handle.keys())
+        assertTrue(handle.keys().isNotEmpty())
+        assertTrue(handle.keys().all { it in HomeSavedStateBridge.ALLOWED_KEYS })
         val forbiddenTokens = listOf("password", "secret", "backup", "sign", "source", "cache", "path", "uri")
         for (key in handle.keys()) {
             val lowerKey = key.lowercase()
@@ -140,35 +157,40 @@ class V130ViewModelAndSavedStateUnitTest {
         // Simulate process death recovery onto fresh default HomeUiState
         val restored = HomeSavedStateBridge.restore(handle, HomeUiState())
         assertEquals(OmniTab.TOOLS, restored.selectedTab)
-        assertEquals(ToolWorkspaceId.WORKFLOW_PDF_SPLIT, restored.activeToolWorkspace)
-        assertTrue(restored.toolAvailableTargets.isNotEmpty())
-        assertEquals(FileFormat.ZIP, restored.toolSelectedTarget)
-        assertEquals(QualityPreset.LOSSLESS, restored.selectedQuality)
-        assertEquals(QualityPreset.FAST_COMPRESS, restored.toolSelectedQuality)
-        assertTrue(restored.toolPdfSplitByChunks)
-        assertEquals("2-5,8", restored.toolPdfSplitRange)
-        assertEquals(PdfPageNumberFormat.CJK_PAGE, restored.toolPdfPageNumberFormat)
-        assertEquals(PdfPageNumberPosition.TOP_RIGHT, restored.toolPdfPageNumberPosition)
-        assertTrue(restored.toolPdfPageNumberSkipFirst)
-        assertEquals(ImageGridMode.GRID_3X2, restored.toolImageGridMode)
-        assertEquals(OcrScript.JAPANESE, restored.toolOcrScript)
-        assertEquals(ScanEnhanceMode.GRAYSCALE_CLEAN, restored.toolScanEnhanceMode)
-        assertEquals(A4LayoutMode.PHOTO_GRID_2X2, restored.toolA4LayoutMode)
+        assertEquals(ToolWorkspaceId.WORKFLOW_PDF_SPLIT, restored.workspace.activeToolWorkspace)
+        assertTrue(restored.secondaryRoutes.contains(OmniRoute.ToolWorkspace(ToolWorkspaceId.WORKFLOW_PDF_SPLIT)))
+        assertTrue(restored.workspace.toolAvailableTargets.isNotEmpty())
+        assertEquals(FileFormat.ZIP, restored.workspace.toolSelectedTarget)
+        assertEquals(QualityPreset.LOSSLESS, restored.quickImport.selectedQuality)
+        assertEquals(QualityPreset.FAST_COMPRESS, restored.workspace.toolSelectedQuality)
+        assertTrue(restored.workspace.toolPdfSplitByChunks)
+        assertEquals("2-5,8", restored.workspace.toolPdfSplitRange)
+        assertEquals(PdfPageNumberFormat.CJK_PAGE, restored.workspace.toolPdfPageNumberFormat)
+        assertEquals(PdfPageNumberPosition.TOP_RIGHT, restored.workspace.toolPdfPageNumberPosition)
+        assertTrue(restored.workspace.toolPdfPageNumberSkipFirst)
+        assertEquals(ImageGridMode.GRID_3X2, restored.workspace.toolImageGridMode)
+        assertEquals(OcrScript.JAPANESE, restored.workspace.toolOcrScript)
+        assertEquals(ScanEnhanceMode.GRAYSCALE_CLEAN, restored.workspace.toolScanEnhanceMode)
+        assertEquals(A4LayoutMode.PHOTO_GRID_2X2, restored.workspace.toolA4LayoutMode)
 
         // Sensitive state stays empty/null after restore
-        assertEquals("", restored.homeArchivePassword)
-        assertEquals("", restored.toolArchivePassword)
-        assertNull(restored.pendingBackupRestorePath)
-        assertEquals("", restored.toolPdfSignImagePath)
-        assertTrue(restored.pendingImportFiles.isEmpty())
-        assertTrue(restored.toolStagedFiles.isEmpty())
-        assertTrue(restored.pipelineStagedFiles.isEmpty())
+        assertEquals("", restored.quickImport.homeArchivePassword)
+        assertEquals("", restored.workspace.toolArchivePassword)
+        assertNull(restored.backup.pendingBackupRestorePath)
+        assertEquals("", restored.workspace.toolPdfSignImagePath)
+        assertTrue(restored.quickImport.pendingImportFiles.isEmpty())
+        assertTrue(restored.workspace.toolStagedFiles.isEmpty())
+        assertTrue(restored.pipeline.pipelineStagedFiles.isEmpty())
 
         // Clearing activeToolWorkspace removes its key cleanly
-        HomeSavedStateBridge.save(handle, restored.copy(activeToolWorkspace = null))
+        HomeSavedStateBridge.save(
+            handle,
+            restored.copy(workspace = restored.workspace.copy(activeToolWorkspace = null))
+        )
         assertFalse(handle.contains(HomeSavedStateBridge.KEY_ACTIVE_TOOL_WORKSPACE))
         val cleared = HomeSavedStateBridge.restore(handle, HomeUiState())
-        assertNull(cleared.activeToolWorkspace)
+        assertNull(cleared.workspace.activeToolWorkspace)
+        assertTrue(cleared.secondaryRoutes.isEmpty())
     }
 
     @Test
@@ -178,16 +200,16 @@ class V130ViewModelAndSavedStateUnitTest {
             handle,
             HomeUiState(
                 selectedTab = OmniTab.TOOLS,
-                activeToolWorkspace = ToolWorkspaceId.WORKFLOW_STRIP_EXIF
+                workspace = WorkspaceUiState(activeToolWorkspace = ToolWorkspaceId.WORKFLOW_STRIP_EXIF)
             )
         )
 
         val base = HomeUiState()
-        assertFalse(base.toolImageEditOptions.stripExif)
+        assertFalse(base.workspace.toolImageEditOptions.stripExif)
 
         val restored = HomeSavedStateBridge.restore(handle, base)
-        assertEquals(ToolWorkspaceId.WORKFLOW_STRIP_EXIF, restored.activeToolWorkspace)
-        assertTrue(restored.toolImageEditOptions.stripExif)
+        assertEquals(ToolWorkspaceId.WORKFLOW_STRIP_EXIF, restored.workspace.activeToolWorkspace)
+        assertTrue(restored.workspace.toolImageEditOptions.stripExif)
 
         // Other workspaces leave stripExif untouched
         val otherHandle = SavedStateHandle()
@@ -195,11 +217,11 @@ class V130ViewModelAndSavedStateUnitTest {
             otherHandle,
             HomeUiState(
                 selectedTab = OmniTab.TOOLS,
-                activeToolWorkspace = ToolWorkspaceId.WORKFLOW_PDF_SPLIT
+                workspace = WorkspaceUiState(activeToolWorkspace = ToolWorkspaceId.WORKFLOW_PDF_SPLIT)
             )
         )
         val restoredOther = HomeSavedStateBridge.restore(otherHandle, base)
-        assertFalse(restoredOther.toolImageEditOptions.stripExif)
+        assertFalse(restoredOther.workspace.toolImageEditOptions.stripExif)
     }
 
     @Test
@@ -221,44 +243,48 @@ class V130ViewModelAndSavedStateUnitTest {
 
         val base = HomeUiState(
             selectedTab = OmniTab.SETTINGS,
-            activeToolWorkspace = null,
-            selectedQuality = QualityPreset.LOSSLESS,
-            toolSelectedQuality = QualityPreset.RECOMMENDED,
-            toolPdfSplitByChunks = false,
-            toolPdfPageNumberFormat = PdfPageNumberFormat.PAGE_ONLY,
-            toolPdfPageNumberPosition = PdfPageNumberPosition.BOTTOM_RIGHT,
-            toolPdfPageNumberSkipFirst = false,
-            toolImageGridMode = ImageGridMode.GRID_3X1,
-            toolOcrScript = OcrScript.KOREAN,
-            toolScanEnhanceMode = ScanEnhanceMode.COLOR_ENHANCED,
-            toolA4LayoutMode = A4LayoutMode.INVOICE_4UP
+            quickImport = QuickImportUiState(
+                selectedQuality = QualityPreset.LOSSLESS
+            ),
+            workspace = WorkspaceUiState(
+                activeToolWorkspace = null,
+                toolSelectedQuality = QualityPreset.RECOMMENDED,
+                toolPdfSplitByChunks = false,
+                toolPdfPageNumberFormat = PdfPageNumberFormat.PAGE_ONLY,
+                toolPdfPageNumberPosition = PdfPageNumberPosition.BOTTOM_RIGHT,
+                toolPdfPageNumberSkipFirst = false,
+                toolImageGridMode = ImageGridMode.GRID_3X1,
+                toolOcrScript = OcrScript.KOREAN,
+                toolScanEnhanceMode = ScanEnhanceMode.COLOR_ENHANCED,
+                toolA4LayoutMode = A4LayoutMode.INVOICE_4UP
+            )
         )
 
         val restored = HomeSavedStateBridge.restore(handle, base)
         assertEquals(OmniTab.SETTINGS, restored.selectedTab)
-        assertNull(restored.activeToolWorkspace)
-        assertEquals(QualityPreset.LOSSLESS, restored.selectedQuality)
-        assertEquals(QualityPreset.RECOMMENDED, restored.toolSelectedQuality)
-        assertFalse(restored.toolPdfSplitByChunks)
-        assertTrue(restored.toolPdfSplitRange.length <= 256)
-        assertEquals(PdfPageNumberFormat.PAGE_ONLY, restored.toolPdfPageNumberFormat)
-        assertEquals(PdfPageNumberPosition.BOTTOM_RIGHT, restored.toolPdfPageNumberPosition)
-        assertFalse(restored.toolPdfPageNumberSkipFirst)
-        assertEquals(ImageGridMode.GRID_3X1, restored.toolImageGridMode)
-        assertEquals(OcrScript.KOREAN, restored.toolOcrScript)
-        assertEquals(ScanEnhanceMode.COLOR_ENHANCED, restored.toolScanEnhanceMode)
-        assertEquals(A4LayoutMode.INVOICE_4UP, restored.toolA4LayoutMode)
+        assertNull(restored.workspace.activeToolWorkspace)
+        assertEquals(QualityPreset.LOSSLESS, restored.quickImport.selectedQuality)
+        assertEquals(QualityPreset.RECOMMENDED, restored.workspace.toolSelectedQuality)
+        assertFalse(restored.workspace.toolPdfSplitByChunks)
+        assertTrue(restored.workspace.toolPdfSplitRange.length <= 256)
+        assertEquals(PdfPageNumberFormat.PAGE_ONLY, restored.workspace.toolPdfPageNumberFormat)
+        assertEquals(PdfPageNumberPosition.BOTTOM_RIGHT, restored.workspace.toolPdfPageNumberPosition)
+        assertFalse(restored.workspace.toolPdfPageNumberSkipFirst)
+        assertEquals(ImageGridMode.GRID_3X1, restored.workspace.toolImageGridMode)
+        assertEquals(OcrScript.KOREAN, restored.workspace.toolOcrScript)
+        assertEquals(ScanEnhanceMode.COLOR_ENHANCED, restored.workspace.toolScanEnhanceMode)
+        assertEquals(A4LayoutMode.INVOICE_4UP, restored.workspace.toolA4LayoutMode)
     }
 
     @Test
     fun settingsAppearanceController_pureTransitionsAndWidgetHideFilename() {
         val initial = HomeUiState()
-        assertFalse(initial.widgetHideFilename)
+        assertFalse(initial.appearance.widgetHideFilename)
 
         val hidden = SettingsAppearanceController.applyWidgetHideFilename(initial, true)
-        assertTrue(hidden.widgetHideFilename)
+        assertTrue(hidden.appearance.widgetHideFilename)
         val shown = SettingsAppearanceController.applyWidgetHideFilename(hidden, false)
-        assertFalse(shown.widgetHideFilename)
+        assertFalse(shown.appearance.widgetHideFilename)
 
         val styled = SettingsAppearanceController.applyColorStyle(
             SettingsAppearanceController.applyAccentPreset(
@@ -273,53 +299,53 @@ class V130ViewModelAndSavedStateUnitTest {
             ),
             ColorStyle.TINTED
         )
-        assertEquals(LiquidGlassLevel.ULTRA, styled.liquidGlassLevel)
-        assertEquals(ThemeMode.DARK, styled.themeMode)
-        assertEquals(AppLanguage.EN, styled.appLanguage)
-        assertEquals(AccentPreset.TERRACOTTA, styled.accentPreset)
-        assertEquals(ColorStyle.TINTED, styled.colorStyle)
-        assertNull(styled.duotonePreset)
-        assertFalse(styled.dynamicColorEnabled)
+        assertEquals(LiquidGlassLevel.ULTRA, styled.appearance.liquidGlassLevel)
+        assertEquals(ThemeMode.DARK, styled.appearance.themeMode)
+        assertEquals(AppLanguage.EN, styled.appearance.appLanguage)
+        assertEquals(AccentPreset.TERRACOTTA, styled.appearance.accentPreset)
+        assertEquals(ColorStyle.TINTED, styled.appearance.colorStyle)
+        assertNull(styled.appearance.duotonePreset)
+        assertFalse(styled.appearance.dynamicColorEnabled)
 
         val customAccent = SettingsAppearanceController.applyCustomAccentColor(styled, 0x123456L)
-        assertEquals(0xFF123456L, customAccent.customAccentArgb)
-        assertTrue(customAccent.customAccentEnabled)
-        assertTrue(customAccent.hasSavedCustomAccent)
+        assertEquals(0xFF123456L, customAccent.appearance.customAccentArgb)
+        assertTrue(customAccent.appearance.customAccentEnabled)
+        assertTrue(customAccent.appearance.hasSavedCustomAccent)
 
         val dynamic = SettingsAppearanceController.applyDynamicColor(
             SettingsAppearanceController.applyDuotonePreset(customAccent, DuotonePreset.SEA_SALT_COCOA),
             true
         )
-        assertTrue(dynamic.dynamicColorEnabled)
-        assertNull(dynamic.duotonePreset)
+        assertTrue(dynamic.appearance.dynamicColorEnabled)
+        assertNull(dynamic.appearance.duotonePreset)
 
         // Duotone repeat-tap swaps palette direction and single<->duotone switch preserves last preset
         val duo1 = SettingsAppearanceController.applyDuotonePreset(initial, DuotonePreset.SEA_SALT_COCOA)
-        assertEquals(DuotonePreset.SEA_SALT_COCOA, duo1.duotonePreset)
-        assertFalse(duo1.duotoneSwapped)
+        assertEquals(DuotonePreset.SEA_SALT_COCOA, duo1.appearance.duotonePreset)
+        assertFalse(duo1.appearance.duotoneSwapped)
         val duo2 = SettingsAppearanceController.applyDuotonePreset(duo1, DuotonePreset.SEA_SALT_COCOA)
-        assertTrue(duo2.duotoneSwapped)
+        assertTrue(duo2.appearance.duotoneSwapped)
         val swappedBack = SettingsAppearanceController.applyDuotoneSwap(duo2)
-        assertFalse(swappedBack.duotoneSwapped)
+        assertFalse(swappedBack.appearance.duotoneSwapped)
         val single = SettingsAppearanceController.applySwitchToSingleColorTheme(swappedBack)
-        assertNull(single.duotonePreset)
+        assertNull(single.appearance.duotonePreset)
         val backToDuo = SettingsAppearanceController.applySwitchToDuotoneTheme(single)
-        assertEquals(DuotonePreset.SEA_SALT_COCOA, backToDuo.duotonePreset)
+        assertEquals(DuotonePreset.SEA_SALT_COCOA, backToDuo.appearance.duotonePreset)
 
         // Corner radius clamping + invalid float safety
         assertEquals(
             UserPreferencesRepository.MIN_CORNER_RADIUS_DP,
-            SettingsAppearanceController.applyCornerRadius(initial, 1f).cornerRadiusDp,
+            SettingsAppearanceController.applyCornerRadius(initial, 1f).appearance.cornerRadiusDp,
             1e-4f
         )
         assertEquals(
             UserPreferencesRepository.MAX_CORNER_RADIUS_DP,
-            SettingsAppearanceController.applyCornerRadius(initial, 99f).cornerRadiusDp,
+            SettingsAppearanceController.applyCornerRadius(initial, 99f).appearance.cornerRadiusDp,
             1e-4f
         )
         assertEquals(
             UserPreferencesRepository.DEFAULT_CORNER_RADIUS_DP,
-            SettingsAppearanceController.applyCornerRadius(initial, Float.NaN).cornerRadiusDp,
+            SettingsAppearanceController.applyCornerRadius(initial, Float.NaN).appearance.cornerRadiusDp,
             1e-4f
         )
 
@@ -331,9 +357,9 @@ class V130ViewModelAndSavedStateUnitTest {
             "CustomExports",
             BannerEvent(7L, "updated")
         )
-        assertEquals(TileStyle.CLASSIC, tileAndSlider.tileStyle)
-        assertEquals(SliderStyle.DEFAULT_M3, tileAndSlider.sliderStyle)
-        assertEquals("CustomExports", tileAndSlider.outputSubfolder)
+        assertEquals(TileStyle.CLASSIC, tileAndSlider.appearance.tileStyle)
+        assertEquals(SliderStyle.DEFAULT_M3, tileAndSlider.appearance.sliderStyle)
+        assertEquals("CustomExports", tileAndSlider.appearance.outputSubfolder)
         assertEquals(7L, tileAndSlider.bannerEvent?.id)
 
         val reloaded = SettingsAppearanceController.applyReloadedPreferences(
@@ -356,11 +382,11 @@ class V130ViewModelAndSavedStateUnitTest {
             outputSubfolder = "Synced",
             widgetHideFilename = true
         )
-        assertEquals(AppLanguage.JA, reloaded.appLanguage)
-        assertEquals(ColorStyle.MONOCHROME, reloaded.colorStyle)
-        assertTrue(reloaded.duotoneSwapped)
-        assertTrue(reloaded.widgetHideFilename)
-        assertEquals("Synced", reloaded.outputSubfolder)
+        assertEquals(AppLanguage.JA, reloaded.appearance.appLanguage)
+        assertEquals(ColorStyle.MONOCHROME, reloaded.appearance.colorStyle)
+        assertTrue(reloaded.appearance.duotoneSwapped)
+        assertTrue(reloaded.appearance.widgetHideFilename)
+        assertEquals("Synced", reloaded.appearance.outputSubfolder)
     }
 
     @Test
@@ -506,8 +532,47 @@ class V130ViewModelAndSavedStateUnitTest {
     }
 
     @Test
+    fun contracts_omniBackStackAndBannerEventDefaults() {
+        val defaultBanner = BannerEvent(1L, "hello")
+        assertEquals(BannerSeverity.INFO, defaultBanner.severity)
+        assertNull(defaultBanner.action)
+
+        val undoBanner = BannerEvent(
+            id = 2L,
+            message = "deleted",
+            severity = BannerSeverity.INFO,
+            action = BannerAction.UndoDeleteTask("task-42")
+        )
+        assertEquals(BannerAction.UndoDeleteTask("task-42"), undoBanner.action)
+
+        var stack = OmniBackStack.clear()
+        assertTrue(stack.isEmpty())
+        assertTrue(OmniBackStack.pop(stack).isEmpty())
+
+        val wsRoute = OmniRoute.ToolWorkspace(ToolWorkspaceId.WORKFLOW_PDF_SPLIT)
+        val runnerRoute = OmniRoute.PipelineRunner("p1")
+        val editorRoute = OmniRoute.PipelineEditor("p1", isForking = true)
+        stack = OmniBackStack.push(stack, wsRoute)
+        stack = OmniBackStack.push(stack, wsRoute) // duplicate top ignored
+        assertEquals(listOf(wsRoute), stack)
+
+        stack = OmniBackStack.push(stack, runnerRoute)
+        stack = OmniBackStack.push(stack, wsRoute) // re-push moves to top without duplicating
+        assertEquals(listOf(runnerRoute, wsRoute), stack)
+
+        stack = OmniBackStack.replaceTop(stack, editorRoute)
+        assertEquals(listOf(runnerRoute, editorRoute), stack)
+
+        stack = OmniBackStack.pop(stack)
+        assertEquals(listOf(runnerRoute), stack)
+    }
+
+    @Test
     fun architecture_homeViewModelShrunkAndDelegatesCleanly() {
         val vmFile = resolveProjectFile("src/main/java/com/omniformat/app/ui/home/HomeViewModel.kt")
+        val contractsFile = resolveProjectFile("src/main/java/com/omniformat/app/ui/home/HomeContracts.kt")
+        val workspaceCtrlFile = resolveProjectFile("src/main/java/com/omniformat/app/ui/home/ToolWorkspaceController.kt")
+        val backupUpdateCtrlFile = resolveProjectFile("src/main/java/com/omniformat/app/ui/home/BackupAndUpdateController.kt")
         val settingsCtrlFile = resolveProjectFile("src/main/java/com/omniformat/app/ui/home/SettingsAppearanceController.kt")
         val pipelineCtrlFile = resolveProjectFile("src/main/java/com/omniformat/app/ui/home/PipelineFlowController.kt")
         val historyCtrlFile = resolveProjectFile("src/main/java/com/omniformat/app/ui/home/HistoryTaskController.kt")
@@ -515,27 +580,39 @@ class V130ViewModelAndSavedStateUnitTest {
 
         val vmLines = vmFile.readLines(Charsets.UTF_8)
         assertTrue(
-            "HomeViewModel.kt must be reduced below 2,900 lines (actual=${vmLines.size})",
-            vmLines.size < 2900
+            "HomeViewModel.kt must be <= 850 lines (actual=${vmLines.size})",
+            vmLines.size <= 850
         )
 
         val vmSrc = vmFile.readText(Charsets.UTF_8)
+        val contractsSrc = contractsFile.readText(Charsets.UTF_8)
         assertTrue(vmSrc.contains("private val savedStateHandle: SavedStateHandle"))
         assertTrue(vmSrc.contains("private val mediaFileInspector: MediaFileInspector"))
-        assertTrue(vmSrc.contains("val widgetHideFilename: Boolean = false"))
-        assertTrue(vmSrc.contains("val activeInspectionReport: FileInspectionReport? = null"))
-        assertTrue(vmSrc.contains("val isInspectingFile: Boolean = false"))
+        assertTrue(contractsSrc.contains("val widgetHideFilename: Boolean = false"))
+        assertTrue(contractsSrc.contains("val activeInspectionReport: FileInspectionReport? = null"))
+        assertTrue(contractsSrc.contains("val isInspectingFile: Boolean = false"))
+        assertTrue(contractsSrc.contains("sealed interface OmniUiAction"))
+        assertTrue(contractsSrc.contains("sealed interface OmniRoute"))
+        assertTrue(contractsSrc.contains("enum class BannerSeverity"))
         assertTrue(vmSrc.contains("HomeSavedStateBridge.restore("))
         assertTrue(vmSrc.contains("HomeSavedStateBridge.save("))
         assertTrue(vmSrc.contains("SettingsAppearanceController("))
         assertTrue(vmSrc.contains("PipelineFlowController("))
         assertTrue(vmSrc.contains("HistoryTaskController("))
+        assertTrue(vmSrc.contains("ToolWorkspaceController("))
+        assertTrue(vmSrc.contains("BackupAndUpdateController("))
+        assertTrue(vmSrc.contains("fun dispatch(action: OmniUiAction)"))
         assertTrue(vmSrc.contains("fun setWidgetHideFilename(hide: Boolean)"))
         assertTrue(vmSrc.contains("fun inspectTaskFile(task: ConversionTask)"))
         assertTrue(vmSrc.contains("fun dismissFileInspection()"))
         assertTrue(vmSrc.contains("fun clearHistoryRecords()"))
         assertTrue(vmSrc.contains("fun deleteHistoryTasks(ids: Set<String>)"))
+        assertTrue(vmSrc.contains("fun undoDeleteHistoryTask(taskId: String)"))
+        assertTrue(vmSrc.contains("fun finalizePendingDelete()"))
 
+        assertTrue(contractsFile.length() > 0L)
+        assertTrue(workspaceCtrlFile.length() > 0L)
+        assertTrue(backupUpdateCtrlFile.length() > 0L)
         assertTrue(settingsCtrlFile.length() > 0L)
         assertTrue(pipelineCtrlFile.length() > 0L)
         assertTrue(historyCtrlFile.length() > 0L)

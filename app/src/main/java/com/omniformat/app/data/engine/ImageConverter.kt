@@ -10,12 +10,16 @@ import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.exifinterface.media.ExifInterface
 import com.caverock.androidsvg.SVG
+import com.caverock.androidsvg.SVGExternalFileResolver
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.ImageCropAspect
 import com.omniformat.app.domain.model.ImageEditOptions
@@ -28,6 +32,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStream
@@ -458,7 +463,9 @@ class ImageConverter @Inject constructor(
         outputFile: File,
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
-        require(sources.isNotEmpty()) { "至少需要 1 张图片来拼接长图" }
+        if (sources.isEmpty()) {
+            throw ConversionException(ConversionError.NotEnoughInputs)
+        }
         val maxPerImageSide = when (quality) {
             QualityPreset.FAST_COMPRESS -> 1080
             QualityPreset.RECOMMENDED -> 1440
@@ -552,7 +559,9 @@ class ImageConverter @Inject constructor(
         splitLongImages: Boolean = false,
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
-        require(sources.isNotEmpty()) { "至少需要一张图片来生成 PDF" }
+        if (sources.isEmpty()) {
+            throw ConversionException(ConversionError.NotEnoughInputs)
+        }
         val pdfDocument = PdfDocument()
         val filterPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         try {
@@ -678,7 +687,9 @@ class ImageConverter @Inject constructor(
         ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
             PdfRenderer(descriptor).use { renderer ->
                 val pageCount = renderer.pageCount
-                require(pageCount > 0) { "PDF 文件不包含任何页面" }
+                if (pageCount <= 0) {
+            throw ConversionException(ConversionError.EmptyDocument)
+        }
 
                 val pageSizes = List(pageCount) { idx ->
                     renderer.openPage(idx).use { page -> page.width.coerceAtLeast(1) to page.height.coerceAtLeast(1) }
@@ -751,7 +762,9 @@ class ImageConverter @Inject constructor(
         return pfd.use { descriptor ->
             PdfRenderer(descriptor).use { renderer ->
                 val pageCount = renderer.pageCount
-                require(pageCount > 0) { "PDF 文件不包含任何页面" }
+                if (pageCount <= 0) {
+            throw ConversionException(ConversionError.EmptyDocument)
+        }
 
                 if (pageCount == 1) {
                     renderPdfPage(renderer, 0, scale) { bitmap ->
@@ -831,8 +844,12 @@ class ImageConverter @Inject constructor(
         pfd.use { descriptor ->
             PdfRenderer(descriptor).use { renderer ->
                 val pageCount = renderer.pageCount
-                require(pageCount > 0) { "PDF 文件不包含任何页面" }
-                require(pageCount <= maxPages) { "PDF 页数（$pageCount）超过单次流水线安全上限（$maxPages 页）" }
+                if (pageCount <= 0) {
+            throw ConversionException(ConversionError.EmptyDocument)
+        }
+                if (pageCount > maxPages) {
+            throw ConversionException(ConversionError.FileSizeLimitExceeded("$maxPages pages"))
+        }
                 for (index in 0 until pageCount) {
                     currentCoroutineContext().ensureActive()
                     val out = File(outputDir, String.format(java.util.Locale.US, "%s_%03d.%s", baseNamePrefix, index + 1, targetFormat.extension))
@@ -975,7 +992,9 @@ class ImageConverter @Inject constructor(
     }
 
     private fun decodeSvgToBitmap(file: File, maxSide: Int): Bitmap {
-        val svg = file.inputStream().use { SVG.getFromInputStream(it) }
+        val bytes = readAndValidateSvgBytes(file)
+        SVG.registerExternalFileResolver(denyAllSvgResolver)
+        val svg = ByteArrayInputStream(bytes).use { SVG.getFromInputStream(it) }
         val viewBox = svg.documentViewBox
         val docWidth = svg.documentWidth.takeIf { it > 0f }
             ?: viewBox?.width()?.takeIf { it > 0f }
@@ -1104,12 +1123,13 @@ class ImageConverter @Inject constructor(
                     writer.addBitmap(prepared)
                     writer.stop(15_000L)
                 }
-            check(outputFile.exists() && outputFile.length() > 32L) {
-                "HEIC 编码未生成有效图像文件"
+            if (!outputFile.exists() || outputFile.length() <= 32L) {
+                throw ConversionException(ConversionError.CodecFailure("HEIC empty output"))
             }
         } catch (t: Throwable) {
             outputFile.delete()
-            throw IllegalStateException("当前设备 HEIC 硬件/系统编码失败：${t.message ?: "不支持 HEVC 图像编码"}", t)
+            if (t is ConversionException) throw t
+            throw ConversionException(ConversionError.CodecFailure(t.message ?: "HEVC encode failed"), t)
         } finally {
             if (prepared !== bitmap) prepared.recycle()
         }
@@ -1124,8 +1144,8 @@ class ImageConverter @Inject constructor(
         val tempPng = File.createTempFile("omni_img_enc_", ".png", tempDir)
         try {
             tempPng.outputStream().use { pngOut ->
-                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, pngOut)) {
-                    "图像中间帧编码失败"
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, pngOut)) {
+                    throw ConversionException(ConversionError.CodecFailure("PNG intermediate encode failed"))
                 }
             }
             val algo = if (quality == QualityPreset.FAST_COMPRESS) "packbits" else "lzw"
@@ -1160,7 +1180,7 @@ class ImageConverter @Inject constructor(
                 @Suppress("DEPRECATION")
                 Bitmap.CompressFormat.WEBP
             }
-            else -> throw IllegalArgumentException("图片引擎不支持输出格式: ${targetFormat.label}")
+            else -> throw ConversionException(ConversionError.UnsupportedConversion(targetLabel = targetFormat.label))
         }
 
         val qualityValue = when (targetFormat) {
@@ -1187,99 +1207,118 @@ class ImageConverter @Inject constructor(
         }
 
         val ok = bitmap.compress(compressFormat, qualityValue, out)
-        check(ok) { "图像编码输出失败: ${targetFormat.label}" }
+        if (!ok) {
+            throw ConversionException(ConversionError.CodecFailure("encode ${targetFormat.label} failed"))
+        }
     }
 
     private fun applyImageEdits(source: Bitmap, options: ImageEditOptions): Bitmap {
         var current = source
-        if (options.trimTransparent && current.hasAlpha()) {
-            val trimmed = trimTransparentEdges(current)
-            if (trimmed !== current) {
-                current = trimmed
+        try {
+            if (options.trimTransparent && current.hasAlpha()) {
+                val trimmed = trimTransparentEdges(current)
+                if (trimmed !== current) {
+                    if (current !== source && !current.isRecycled) current.recycle()
+                    current = trimmed
+                }
             }
-        }
 
-        if (options.cropAspect != ImageCropAspect.NONE && current.width > 1 && current.height > 1) {
-            val targetRatio = options.cropAspect.ratioWidth / options.cropAspect.ratioHeight
-            val currentRatio = current.width.toFloat() / current.height.toFloat()
-            val (cropW, cropH) = if (currentRatio > targetRatio) {
-                (current.height * targetRatio).roundToInt().coerceIn(1, current.width) to current.height
-            } else {
-                current.width to (current.width / targetRatio).roundToInt().coerceIn(1, current.height)
+            if (options.cropAspect != ImageCropAspect.NONE && current.width > 1 && current.height > 1) {
+                val targetRatio = options.cropAspect.ratioWidth / options.cropAspect.ratioHeight
+                val currentRatio = current.width.toFloat() / current.height.toFloat()
+                val (cropW, cropH) = if (currentRatio > targetRatio) {
+                    (current.height * targetRatio).roundToInt().coerceIn(1, current.width) to current.height
+                } else {
+                    current.width to (current.width / targetRatio).roundToInt().coerceIn(1, current.height)
+                }
+                if (cropW != current.width || cropH != current.height) {
+                    val x = ((current.width - cropW) / 2).coerceAtLeast(0)
+                    val y = ((current.height - cropH) / 2).coerceAtLeast(0)
+                    val cropped = Bitmap.createBitmap(current, x, y, cropW, cropH)
+                    if (current !== source && !current.isRecycled) current.recycle()
+                    current = cropped
+                }
             }
-            if (cropW != current.width || cropH != current.height) {
-                val x = ((current.width - cropW) / 2).coerceAtLeast(0)
-                val y = ((current.height - cropH) / 2).coerceAtLeast(0)
-                val cropped = Bitmap.createBitmap(current, x, y, cropW, cropH)
-                if (current !== source) current.recycle()
-                current = cropped
+
+            val overallFactor = options.overallScalePercent.coerceIn(10, 200) / 100f
+            val widthFactor = options.widthScalePercent.coerceIn(10, 200) / 100f
+            val heightFactor = options.heightScalePercent.coerceIn(10, 200) / 100f
+            var sxFactor = overallFactor * widthFactor
+            var syFactor = overallFactor * heightFactor
+            // Guard enlarged output dimensions against OOM
+            val maxEnlargedW = MAX_EDITED_SIDE.toFloat() / current.width.coerceAtLeast(1)
+            val maxEnlargedH = MAX_EDITED_SIDE.toFloat() / current.height.coerceAtLeast(1)
+            sxFactor = sxFactor.coerceAtMost(maxEnlargedW)
+            syFactor = syFactor.coerceAtMost(maxEnlargedH)
+
+            val needsGeometry = options.hasScaleChange ||
+                options.rotation != ImageRotationOption.NONE ||
+                options.flipHorizontal ||
+                options.flipVertical
+
+            if (needsGeometry) {
+                val matrix = Matrix()
+                val sx = if (options.flipHorizontal) -sxFactor else sxFactor
+                val sy = if (options.flipVertical) -syFactor else syFactor
+                matrix.postScale(sx, sy)
+                if (options.rotation != ImageRotationOption.NONE) {
+                    matrix.postRotate(options.rotation.degrees)
+                }
+                val transformed = Bitmap.createBitmap(current, 0, 0, current.width, current.height, matrix, true)
+                if (current !== source && !current.isRecycled) current.recycle()
+                current = transformed
             }
-        }
 
-        val overallFactor = options.overallScalePercent.coerceIn(10, 200) / 100f
-        val widthFactor = options.widthScalePercent.coerceIn(10, 200) / 100f
-        val heightFactor = options.heightScalePercent.coerceIn(10, 200) / 100f
-        var sxFactor = overallFactor * widthFactor
-        var syFactor = overallFactor * heightFactor
-        // Guard enlarged output dimensions against OOM
-        val maxEnlargedW = MAX_EDITED_SIDE.toFloat() / current.width.coerceAtLeast(1)
-        val maxEnlargedH = MAX_EDITED_SIDE.toFloat() / current.height.coerceAtLeast(1)
-        sxFactor = sxFactor.coerceAtMost(maxEnlargedW)
-        syFactor = syFactor.coerceAtMost(maxEnlargedH)
-
-        val needsGeometry = options.hasScaleChange ||
-            options.rotation != ImageRotationOption.NONE ||
-            options.flipHorizontal ||
-            options.flipVertical
-
-        if (needsGeometry) {
-            val matrix = Matrix()
-            val sx = if (options.flipHorizontal) -sxFactor else sxFactor
-            val sy = if (options.flipVertical) -syFactor else syFactor
-            matrix.postScale(sx, sy)
-            if (options.rotation != ImageRotationOption.NONE) {
-                matrix.postRotate(options.rotation.degrees)
-            }
-            val transformed = Bitmap.createBitmap(current, 0, 0, current.width, current.height, matrix, true)
-            if (current !== source) current.recycle()
-            current = transformed
-        }
-
-        if (options.grayscale) {
-            val gray = Bitmap.createBitmap(current.width, current.height, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(gray)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
-            }
-            canvas.drawBitmap(current, 0f, 0f, paint)
-            if (current !== source) current.recycle()
-            current = gray
-        }
-
-        if (options.watermarkText.isNotBlank()) {
-            val mutable = if (current.isMutable && current.config == Bitmap.Config.ARGB_8888 && current !== source) {
-                current
-            } else {
-                val copy = current.copy(Bitmap.Config.ARGB_8888, true)
-                    ?: Bitmap.createBitmap(current.width, current.height, Bitmap.Config.ARGB_8888).also { bmp ->
-                        Canvas(bmp).drawBitmap(current, 0f, 0f, null)
+            if (options.grayscale) {
+                val gray = Bitmap.createBitmap(current.width, current.height, Bitmap.Config.ARGB_8888)
+                try {
+                    val canvas = Canvas(gray)
+                    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
                     }
-                if (current !== source) current.recycle()
-                copy
+                    canvas.drawBitmap(current, 0f, 0f, paint)
+                } catch (t: Throwable) {
+                    if (!gray.isRecycled) gray.recycle()
+                    throw t
+                } finally {
+                    if (current !== source && !current.isRecycled) current.recycle()
+                }
+                current = gray
             }
-            drawWatermarkOnBitmap(
-                canvasBitmap = mutable,
-                text = options.watermarkText,
-                opacity = options.watermarkOpacity,
-                angleDegrees = -30f,
-                fontSizeSp = 26f,
-                tiled = options.watermarkTiled,
-                colorArgb = options.watermarkColorArgb
-            )
-            current = mutable
-        }
 
-        return current
+            if (options.watermarkText.isNotBlank()) {
+                val mutable = if (current.isMutable && current.config == Bitmap.Config.ARGB_8888 && current !== source) {
+                    current
+                } else {
+                    val copy = current.copy(Bitmap.Config.ARGB_8888, true)
+                        ?: Bitmap.createBitmap(current.width, current.height, Bitmap.Config.ARGB_8888).also { bmp ->
+                            try {
+                                Canvas(bmp).drawBitmap(current, 0f, 0f, null)
+                            } catch (t: Throwable) {
+                                if (!bmp.isRecycled) bmp.recycle()
+                                throw t
+                            }
+                        }
+                    if (current !== source && !current.isRecycled) current.recycle()
+                    copy
+                }
+                current = mutable
+                drawWatermarkOnBitmap(
+                    canvasBitmap = mutable,
+                    text = options.watermarkText,
+                    opacity = options.watermarkOpacity,
+                    angleDegrees = -30f,
+                    fontSizeSp = 26f,
+                    tiled = options.watermarkTiled,
+                    colorArgb = options.watermarkColorArgb
+                )
+            }
+
+            return current
+        } catch (t: Throwable) {
+            if (current !== source && !current.isRecycled) current.recycle()
+            throw t
+        }
     }
 
     private fun trimTransparentEdges(bitmap: Bitmap): Bitmap {
@@ -1316,10 +1355,34 @@ class ImageConverter @Inject constructor(
         private const val A4_HEIGHT_PT = 842
         private const val MAX_EDITED_SIDE = 4096
         private const val MAX_STITCH_MAIN_AXIS = 16384L
-        private const val MAX_STITCH_TOTAL_PIXELS = 40_000_000L
+        internal const val MAX_STITCH_TOTAL_PIXELS = 24_000_000L
         private const val MAX_PDF_PAGE_SIDE = 4096
         private const val MAX_PDF_PAGE_PIXELS = 16_000_000L
         private const val MAX_RAW_RASTER_FILE_BYTES = 64L * 1024L * 1024L
+        internal const val MAX_SVG_BYTES = 16L * 1024L * 1024L
+
+        private val denyAllSvgResolver: SVGExternalFileResolver by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            object : SVGExternalFileResolver() {
+                override fun resolveFont(fontFamily: String?, fontWeight: Int, fontStyle: String?): Typeface? = null
+                override fun resolveImage(filename: String?): Bitmap? = null
+                override fun resolveCSSStyleSheet(url: String?): String? = null
+                override fun isFormatSupported(mimeType: String?): Boolean = false
+            }
+        }
+
+        internal fun readAndValidateSvgBytes(file: File, maxBytes: Long = MAX_SVG_BYTES): ByteArray {
+            if (maxBytes < 0L) {
+                throw ConversionException(ConversionError.InvalidParameters("SVG maxBytes=$maxBytes"))
+            }
+            if (file.length() > maxBytes) {
+                throw ConversionException(ConversionError.FileSizeLimitExceeded("$maxBytes B"))
+            }
+            val bytes = file.inputStream().use { ins ->
+                BoundedStreamReader.readBoundedBytes(ins, maxBytes, "SVG")
+            }
+            SafeXmlGuards.rejectEntityDeclarations(bytes)
+            return bytes
+        }
 
         private val FAST_BOUNDS_PROBE_FORMATS = setOf(
             FileFormat.JPG, FileFormat.PNG, FileFormat.WEBP,
@@ -1332,7 +1395,9 @@ class ImageConverter @Inject constructor(
             cols: Int,
             rows: Int
         ): List<IntArray> {
-            require(imageW > 0 && imageH > 0) { "图像尺寸无效" }
+            if (imageW <= 0 || imageH <= 0) {
+                throw ConversionException(ConversionError.InvalidParameters("image dimensions"))
+            }
             val safeCols = cols.coerceAtLeast(1)
             val safeRows = rows.coerceAtLeast(1)
             val tileSize = min(imageW / safeCols, imageH / safeRows).coerceAtLeast(1)

@@ -4,7 +4,7 @@
 
 # OmniFormat
 
-A 100% offline Android file converter and document studio. Zero internet permission, open source and ad-free.
+A 100% offline-processing Android file converter and document studio. Open source and ad-free — choose **FOSS** (0 network permissions) or **Full** (offline OCR, RAR & verified updater).
 
 **English** · [简体中文](README_zh_CN.md)
 
@@ -12,7 +12,7 @@ A 100% offline Android file converter and document studio. Zero internet permiss
 [![Release](https://img.shields.io/github/v/release/luckvyrth/OmniFormat?style=flat-square&color=4D5346&label=release)](https://github.com/luckvyrth/OmniFormat/releases/latest)
 [![License](https://img.shields.io/badge/license-GPL--3.0-4D5346?style=flat-square)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-9.0%2B-565E51?style=flat-square)](https://github.com/luckvyrth/OmniFormat/releases)
-[![Offline](https://img.shields.io/badge/internet%20permission-none-2E7D32?style=flat-square)](#privacy)
+[![Offline](https://img.shields.io/badge/conversions-100%25%20offline-2E7D32?style=flat-square)](#privacy)
 
 [Download](#download) · [Formats](#formats) · [Changelog](CHANGELOG.md) · [Build from source](#build-from-source)
 
@@ -25,24 +25,24 @@ A 100% offline Android file converter and document studio. Zero internet permiss
   </picture>
 </p>
 
-## What's New in v1.3.0
+## What's New in v1.4.0
 
-- **Structured 5-language errors**: typed `ConversionError` & `ConversionErrorFormatter` eliminate raw Chinese error leakage across `EN`, `JA`, `KO`, and `ZH-TW` while preserving pipeline step numbers.
-- **Pure-offline File Inspector & OOXML/GIF/TIFF scrubbing**: inspect localized file details offline (`MediaFileInspector` + `FileInspectionDialog`), with lossless `DOCX`/`XLSX`/`PPTX` and streaming `GIF`/`TIFF` metadata scanning and scrubbing.
-- **Handcrafted `OmniUiIcons` & leaner manifest**: 50 rounded frameless vectors (with filled/outlined navigation parity) replace `material-icons-extended` completely, unused `datatransport` components are stripped, and an ART Baseline Profile improves startup responsiveness while keeping **zero `INTERNET` permission**.
-- **Widget privacy, richer OCR & A4 preview**: home-screen widget filename privacy toggle (atomically backed up & restored), multi-source OCR PDF outline bookmarks and DOCX/Markdown H1 headings (with UUID stage-prefix cleanup), and a dual-sheet A4 portrait PDF page-number preview.
-- **Security & reliability hardening**: standard AES-256 PDF encryption, 4-store transactional backup rollback, orphan PDF password scrubbing, 64 KB chunked XML/XXE & Zip-Slip/stream-bounded guards, 64-bit-only packaging, zero-alloc AGSL `RenderEffect` cache, safe `StatFs` preflight, controller decomposition with `SavedStateHandle` recovery, and Compose UI instrumented tests.
+- **`full` vs `foss` dual flavors**: `foss` ships pure open-source builds with **zero `INTERNET` & zero `REQUEST_INSTALL_PACKAGES`**, and no closed-source ML Kit or `junrar`; `full` adds offline CJK/EN OCR, RAR extraction, and an isolated in-app GitHub Releases updater with mandatory SHA-256 checksum & signing-certificate pinning.
+- **Android 16 (`targetSdk 36`), Predictive Back & AGP 9 `newDsl`**: targets API 36 with `enableOnBackInvokedCallback="true"`, `PredictiveBackHandler`, Edge-to-Edge safe insets, `kotlin 2.2.10` / `ksp 2.3.6` / `hilt 2.59.2`, AGP 9 `newDsl`, and Gradle Configuration Cache.
+- **Pure-OSS PDF editing, media split/frames & QR/barcode (38 workspaces)**: adds blank A4 page insertion, cross-PDF extraction/merge & TOC outline bookmarks; multi-segment media split ZIP & precision frame extraction (`WORKFLOW_VIDEO_FRAMES`); and pure-Java ZXing QR/barcode generation & scanning (`WORKFLOW_QR_BARCODE`).
+- **WCAG 2.1 AA contrast, TalkBack & 48dp touch targets**: calibrates Monochrome & Duotone palettes to `>= 4.5:1` contrast, expands interactive controls to `>= 48dp`, adds scrollable/keyboard-friendly forms with `ImeAction` & TalkBack semantics, reduced-motion support, and Android 13+ per-app language.
+- **Stage 5 security, OOM, state, concurrency & privacy hardening**: fixes 16 exception swallows, hardens HTML/URL/OFD/OOXML/XLSX/XZ/OLE2/WOFF2/SVG bounds & `SafeBitmapDecoder` limits, moves transient passwords to in-memory `TaskPasswordVault`, adds CAS/FGS timeout & `AtomicFile` persistence guards, enforces V2+V3 signing, and validates `full` & `foss` with 384/384 dual-flavor unit tests and Android 16 instrumented suites.
 
 ## Features
 
-- **93 formats across 8 domains**: audio, video, images, documents & PDF, subtitles, structured data, archives, and fonts (including pure-Kotlin bidirectional `WOFF2`).
-- **29 dedicated workflows**: target-KB image compression (`JPG / WebP / HEIC` with binary quality search and progressive downscaling), video compression by target MB, rotation (`90°/180°/270°`), even-aligned aspect cropping (`16:9 / 9:16 / 4:3 / 1:1`), meeting voice denoising, animated GIF/APNG/WebP, lossless trim & merge, subtitle extract/burn-in, image stitching & grid splitting, and Live Photo extraction.
+- **93 formats across 8 domains**: audio, video, images, documents & PDF, subtitles, structured data, archives (`RAR` in `full` only), and fonts (including pure-Kotlin bidirectional `WOFF2`).
+- **38 dedicated offline workspaces**: target-KB image compression (`JPG / WebP / HEIC`), video compression by target MB, multi-segment media splitting & precision frame extraction, rotation (`90°/180°/270°`), aspect cropping, meeting voice denoising, animated GIF/APNG/WebP, lossless trim & merge, subtitle extract/burn-in, QR/barcode generation & scanning (pure-Java ZXing), image stitching & grid splitting, and Live Photo extraction.
 - **5-domain, 26-step offline automation flows**: chain 2–5 compatible steps across `Image`, `PDF`, `Document`, `Video`, and `Audio` with 4 built-in presets, `PDF_LOCKED` terminal lock after encryption, independent required PDF and optional ZIP passwords, full-screen 2-card runner & editor, a zero-capsule grouped step picker, live per-step progress, and automatic intermediate cleanup.
-- **High-fidelity PDF & document suite**: coordinate-accurate `PDF ↔ DOCX/XLSX`, smart A4 pagination for tall screenshots without slicing text lines, offline Chinese/Japanese/Korean/English OCR with dual-layer searchable PDFs plus multi-source PDF outlines and DOCX/Markdown H1 headings, 4-point perspective document scanning, ID/invoice A4 layout, electronic signing, watermarking, page numbering with dual-sheet A4 portrait preview, and AES-256 encryption.
-- **Privacy by design & offline migration**: zero `INTERNET` permission (`tools:node="remove"` enforced by unit tests), `allowBackup="false"`, unused `datatransport` components stripped, pure-offline file inspection, metadata scanning & scrubbing across 12 formats plus lossless OOXML (`DOCX`/`XLSX`/`PPTX`) and streaming `GIF`/`TIFF`, irreversible PDF/image redaction, selective archive preview & extraction with Zip-Slip/XXE/stream guards, widget filename privacy toggle, and **offline AES-256 encrypted backup with 4-store transactional rollback** (appearance/duotone polarity, widget privacy, custom recipes, flows, and up to 12 saved signatures).
-- **Minimal Tools v4 & fast everyday flow**: **`Formats` | `Tools` | `Flows`** 3-tab layout with persistent state across navigation, large-title subtitle-free cards with faint corner watermarks, pinned `● Preset` workflows, 50 handcrafted rounded frameless `OmniUiIcons`, structured 5-language error reporting, an external share Quick-Convert overlay (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`), one-tap "Continue processing", failed-task retry, batch ZIP share, privacy-aware home-screen widget, app shortcuts, and a Quick Settings tile.
-- **Refined 120Hz UI**: 16×32 duotone color palettes, light/dark & dynamic color modes, continuous pebble corners (`12–28 dp`), 4 postage-stamp tile skins, 6 magnetic haptic slider styles, ART Baseline Profile, zero-allocation AGSL shader cache, and adaptive two-pane layouts for tablets and foldables.
-- **Five built-in languages**: Simplified Chinese, Traditional Chinese, English, Korean, and Japanese.
+- **High-fidelity PDF & document suite**: coordinate-accurate `PDF ↔ DOCX/XLSX`, blank A4 page insertion, cross-PDF extraction/merge & TOC outline bookmarks, smart A4 pagination for tall screenshots, offline Chinese/Japanese/Korean/English OCR with dual-layer searchable PDFs (`full` flavor) plus multi-source PDF outlines and DOCX/Markdown H1 headings, 4-point perspective document scanning, ID/invoice A4 layout, electronic signing, watermarking, page numbering with dual-sheet A4 portrait preview, and AES-256 encryption.
+- **Privacy by design & offline migration**: `foss` strips `INTERNET` and `REQUEST_INSTALL_PACKAGES` entirely; `allowBackup="false"`, zero `datatransport` telemetry, pure-offline file inspection, metadata scanning & scrubbing across 12 formats plus streaming OOXML (`DOCX`/`XLSX`/`PPTX`) and `GIF`/`TIFF`, JPEG `ICC_PROFILE` preservation, irreversible PDF/image redaction, selective archive preview & extraction with Zip-Slip/XXE/stream guards, widget filename privacy toggle, and **offline AES-256 encrypted backup with 4-store transactional rollback** (appearance/duotone polarity, widget privacy, custom recipes, flows, and up to 12 saved signatures).
+- **Minimal Tools v4 & accessibility-ready flow**: **`Formats` | `Tools` | `Flows`** 3-tab layout (`8/7/9/5` workflow groups, recent tools bar, interactive Format Matrix jumps), 50 handcrafted rounded frameless `OmniUiIcons`, structured 5-language error reporting, directory-preserving folder batch conversion, Quick-Convert share overlay (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`), one-tap "Continue processing", failed-task retry, cancellation notifications, privacy-aware home-screen widget, app shortcuts, and Quick Settings tile — with WCAG 2.1 AA contrast, TalkBack semantics, 48dp touch targets, and Predictive Back.
+- **Refined 120Hz UI**: 16×32 duotone color palettes, light/dark & dynamic color modes, continuous pebble squircle corners (`12–28 dp`), 4 postage-stamp tile skins, 6 magnetic haptic slider styles, ART Baseline Profile, zero-allocation AGSL shader cache, reduced-motion support, and adaptive two-pane layouts for tablets and foldables.
+- **Five built-in languages**: Simplified Chinese, Traditional Chinese, English, Korean, and Japanese (with first-launch locale matching and Android 13+ per-app language sync).
 - **Open source and ad-free**, licensed under GPL-3.0.
 
 <p align="center">
@@ -69,17 +69,23 @@ A 100% offline Android file converter and document studio. Zero internet permiss
 
 Get the latest APK from [GitHub Releases](https://github.com/luckvyrth/OmniFormat/releases/latest). Requires **Android 9.0 (API 28)** or later, with no Google Play Services required.
 
-| Package | Architecture | Notes |
-| --- | --- | --- |
-| `app-arm64-v8a-release.apk` | ARM64 (~56.9 MB) | **Recommended** for almost all modern Android phones and tablets. |
-| `app-universal-release.apk` | Universal (~110.3 MB) | 64-bit multi-ABI (`arm64-v8a` + `x86_64`) APK if you are unsure of your device architecture. |
-| `app-x86_64-release.apk` | x86_64 (~65.0 MB) | For x86_64 Android emulators and Chromebooks. |
+| Flavor | Package | Architecture | Notes |
+| --- | --- | --- | --- |
+| **Full** | `app-full-arm64-v8a-release.apk` | ARM64 (~57.4 MB) | **Recommended** for modern Android phones/tablets; includes offline OCR, RAR & verified updater. |
+| **Full** | `app-full-universal-release.apk` | Universal (~110.8 MB) | 64-bit multi-ABI (`arm64-v8a` + `x86_64`) Full edition. |
+| **Full** | `app-full-x86_64-release.apk` | x86_64 (~65.5 MB) | For x86_64 Android emulators and Chromebooks (Full edition). |
+| **FOSS** | `app-foss-arm64-v8a-release.apk` | ARM64 (~42.7 MB) | Pure open-source build: **0 `INTERNET`**, **0 `REQUEST_INSTALL_PACKAGES`**, no ML Kit or `junrar`. |
+| **FOSS** | `app-foss-universal-release.apk` | Universal (~85.0 MB) | 64-bit multi-ABI (`arm64-v8a` + `x86_64`) FOSS edition. |
+| **FOSS** | `app-foss-x86_64-release.apk` | x86_64 (~50.2 MB) | For x86_64 Android emulators and Chromebooks (FOSS edition). |
 
-**Automatic updates via Obtainium**: Add `https://github.com/luckvyrth/OmniFormat` directly in [Obtainium](https://github.com/ImranR98/Obtainium) to track and verify signed GitHub Releases while OmniFormat itself stays 100% offline with zero network permissions.
+**Automatic updates via Obtainium**: Add `https://github.com/luckvyrth/OmniFormat` directly in [Obtainium](https://github.com/ImranR98/Obtainium) to track and verify signed GitHub Releases (recommended for the zero-network **FOSS** flavor).
 
 ## Privacy
 
-OmniFormat explicitly strips `android.permission.INTERNET` via `tools:node="remove"` in `AndroidManifest.xml` and verifies this invariant in [ArchitectureGuardrailTest.kt](app/src/test/java/com/omniformat/app/ArchitectureGuardrailTest.kt). All conversions, OCR inference, and PDF/media processing run strictly on-device.
+All file conversions, offline OCR inference (`full` flavor), and PDF/media processing run 100% locally on-device with zero cloud uploads (`allowBackup="false"`, zero `datatransport` telemetry, and active passwords held only in memory via `TaskPasswordVault`).
+
+- **FOSS flavor (`app-foss-*`)**: explicitly strips both `INTERNET` and `REQUEST_INSTALL_PACKAGES` permissions (`app/src/foss/AndroidManifest.xml`), excludes closed-source ML Kit and `junrar`, and enforces zero network permissions in CI via `scripts/verify_release_apk.py --flavor all`.
+- **Full flavor (`app-full-*`)**: `INTERNET` and `REQUEST_INSTALL_PACKAGES` are isolated strictly to [AppUpdateManager.kt](app/src/main/java/com/omniformat/app/data/update/AppUpdateManager.kt) (verified by [ArchitectureGuardrailTest.kt](app/src/test/java/com/omniformat/app/ArchitectureGuardrailTest.kt)), connecting only to allowlisted GitHub Releases HTTPS hosts when you manually tap **Check for updates** or opt in to **Auto-check on launch**, verifying flavor match, mandatory SHA-256 checksums, and signing-certificate pinning before installing.
 
 ## Build from source
 
@@ -88,12 +94,12 @@ Requires **JDK 17** and **Android SDK 36**.
 ```bash
 git clone https://github.com/luckvyrth/OmniFormat.git
 cd OmniFormat
-./gradlew :app:testDebugUnitTest
-./gradlew :app:assembleRelease
+./gradlew :app:testFullDebugUnitTest :app:testFossDebugUnitTest
+./gradlew :app:assembleFullRelease :app:assembleFossRelease
 ```
 
-Without a local `keystore.properties`, release builds fall back to the debug signing key for local testing. Official releases inject a dedicated keystore via `keystore.properties` (ignored by Git) or environment variables.
+Release builds require a dedicated signing key configured via `keystore.properties` (ignored by Git) or environment variables. For local debug-signed release testing without a keystore, pass `-PallowDebugReleaseSign=true`.
 
 ## License
 
-OmniFormat is released under the [GPL-3.0 license](LICENSE), built with FFmpegKit (GPL), PDFBox-Android, ML Kit on-device text recognition, Apache Commons Compress, Zip4j, junrar, AndroidSVG, CommonMark, and Brotli.
+OmniFormat is released under the [GPL-3.0 license](LICENSE), built with FFmpegKit (GPL), PDFBox-Android, ZXing (`core`), Apache Commons Compress, Zip4j, AndroidSVG, CommonMark, and Brotli (`full` flavor also includes ML Kit on-device text recognition and `junrar`).

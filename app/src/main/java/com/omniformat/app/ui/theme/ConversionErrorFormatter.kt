@@ -288,6 +288,168 @@ object ConversionErrorFormatter {
             AppLanguage.JA -> "ステップ ${error.stepNumber} で失敗しました：${format(error.causeError, language)}"
         }
 
+        is ConversionError.BackupInvalid -> {
+            val detail = sanitizeDetail(error.detail, language)
+            when (language) {
+                AppLanguage.ZH_CN -> if (detail != null) "备份文件无效或已损坏（$detail）" else "备份文件无效、已损坏或非由 OmniFormat 生成"
+                AppLanguage.ZH_TW -> if (detail != null) "備份檔案無效或已損壞（$detail）" else "備份檔案無效、已損壞或非由 OmniFormat 產生"
+                AppLanguage.EN -> if (detail != null) "Invalid or corrupted backup file ($detail)." else "Invalid, corrupted, or unrecognized OmniFormat backup file."
+                AppLanguage.KO -> if (detail != null) "백업 파일이 유효하지 않거나 손상되었습니다 ($detail)." else "백업 파일이 유효하지 않거나 손상되었거나 OmniFormat에서 생성되지 않았습니다."
+                AppLanguage.JA -> if (detail != null) "バックアップファイルが無効または破損しています（$detail）" else "バックアップファイルが無効か破損しているか、OmniFormat で作成されていません。"
+            }
+        }
+
+        ConversionError.BackupWriteFailed -> when (language) {
+            AppLanguage.ZH_CN -> "备份写入、快照或恢复提交失败，请检查可用空间后重试"
+            AppLanguage.ZH_TW -> "備份寫入、快照或還原提交失敗，請檢查可用空間後重試"
+            AppLanguage.EN -> "Failed to write backup, rollback snapshot, or commit restore. Check available storage and try again."
+            AppLanguage.KO -> "백업 저장, 스냅샷 생성 또는 복원 커밋에 실패했습니다. 저장 공간을 확인한 후 다시 시도해 주세요."
+            AppLanguage.JA -> "バックアップの書き込み、スナップショット作成、または復元の適用に失敗しました。空き容量を確認して再試行してください。"
+        }
+
+        is ConversionError.UnsupportedBackupSchema -> when (language) {
+            AppLanguage.ZH_CN -> "备份版本（v${error.version}）高于当前应用支持范围，请先更新 OmniFormat"
+            AppLanguage.ZH_TW -> "備份版本（v${error.version}）高於目前應用程式支援範圍，請先更新 OmniFormat"
+            AppLanguage.EN -> "Backup version (v${error.version}) is newer than supported. Please update OmniFormat first."
+            AppLanguage.KO -> "백업 버전(v${error.version})이 현재 앱에서 지원하는 범위보다 높습니다. 먼저 OmniFormat을 업데이트해 주세요."
+            AppLanguage.JA -> "バックアップのバージョン（v${error.version}）は現在のアプリでは未対応です。先に OmniFormat を更新してください。"
+        }
+
+        is ConversionError.DuplicateArchiveEntry -> {
+            val detail = sanitizeDetail(error.detail, language)
+            when (language) {
+                AppLanguage.ZH_CN -> if (detail != null) "检测到重复的归档条目路径（$detail），已安全拦截" else "检测到重复的归档条目路径，已安全拦截"
+                AppLanguage.ZH_TW -> if (detail != null) "偵測到重複的封存項目路徑（$detail），已安全攔截" else "偵測到重複的封存項目路徑，已安全攔截"
+                AppLanguage.EN -> if (detail != null) "Blocked duplicate archive entry path ($detail)." else "Blocked duplicate entry path inside the archive."
+                AppLanguage.KO -> if (detail != null) "중복된 압축 항목 경로($detail)가 감지되어 안전하게 차단되었습니다." else "압축 파일 내 중복된 항목 경로가 감지되어 안전하게 차단되었습니다."
+                AppLanguage.JA -> if (detail != null) "重複するアーカイブ項目パス（$detail）を検出し、安全にブロックしました。" else "アーカイブ内の重複する項目パスを検出し、安全にブロックしました。"
+            }
+        }
+
+        is ConversionError.SignatureInvalid -> {
+            val detail = sanitizeDetail(error.detail, language)
+            when (language) {
+                AppLanguage.ZH_CN -> if (detail != null) "签名图片无效、格式错误或已损坏（$detail）" else "签名图片无效或无法读取，请重新生成签名"
+                AppLanguage.ZH_TW -> if (detail != null) "簽名圖片無效、格式錯誤或已損壞（$detail）" else "簽名圖片無效或無法讀取，請重新產生簽名"
+                AppLanguage.EN -> if (detail != null) "Invalid or corrupted signature image ($detail)." else "Invalid or unreadable signature image. Please recreate the signature."
+                AppLanguage.KO -> if (detail != null) "서명 이미지가 유효하지 않거나 손상되었습니다 ($detail)." else "서명 이미지가 유효하지 않거나 읽을 수 없습니다. 서명을 다시 생성해 주세요."
+                AppLanguage.JA -> if (detail != null) "署名画像が無効または破損しています（$detail）" else "署名画像が無効か読み込めません。署名を再作成してください。"
+            }
+        }
+
+        ConversionError.SameSourceAndTarget -> when (language) {
+            AppLanguage.ZH_CN -> "输出文件路径不能与源文件相同"
+            AppLanguage.ZH_TW -> "輸出檔案路徑不能與來源檔案相同"
+            AppLanguage.EN -> "Output file path cannot be the same as the source file."
+            AppLanguage.KO -> "출력 파일 경로는 원본 파일과 같을 수 없습니다."
+            AppLanguage.JA -> "出力ファイルのパスは元ファイルと同じにできません。"
+        }
+
+        ConversionError.NotEnoughInputs -> when (language) {
+            AppLanguage.ZH_CN -> "输入文件或素材数量不足，无法执行此操作"
+            AppLanguage.ZH_TW -> "輸入檔案或素材數量不足，無法執行此操作"
+            AppLanguage.EN -> "Not enough input files or items to perform this operation."
+            AppLanguage.KO -> "이 작업을 수행하기 위한 입력 파일 또는 항목이 부족합니다."
+            AppLanguage.JA -> "この操作を実行するための入力ファイルまたは項目が不足しています。"
+        }
+
+        is ConversionError.MissingRequiredContent -> {
+            val detail = sanitizeDetail(error.detail, language)
+            when (language) {
+                AppLanguage.ZH_CN -> if (detail != null) "文件缺少必需内部内容：$detail" else "文件缺少必需内部结构或数据"
+                AppLanguage.ZH_TW -> if (detail != null) "檔案缺少必要內部內容：$detail" else "檔案缺少必要內部結構或資料"
+                AppLanguage.EN -> if (detail != null) "File is missing required internal content: $detail" else "File is missing required internal structure or data."
+                AppLanguage.KO -> if (detail != null) "파일에 필수 내부 콘텐츠가 누락되었습니다: $detail" else "파일에 필수 내부 구조 또는 데이터가 누락되었습니다."
+                AppLanguage.JA -> if (detail != null) "ファイルに必要な内部データが不足しています: $detail" else "ファイルに必要な内部構造またはデータが不足しています。"
+            }
+        }
+
+        is ConversionError.OutputGenerationFailed -> {
+            val detail = sanitizeDetail(error.detail, language)
+            when (language) {
+                AppLanguage.ZH_CN -> if (detail != null) "未能生成有效输出文件：$detail" else "未能生成有效输出文件，请检查输入文件与空间后重试"
+                AppLanguage.ZH_TW -> if (detail != null) "未能產生有效輸出檔案：$detail" else "未能產生有效輸出檔案，請檢查輸入檔案與空間後重試"
+                AppLanguage.EN -> if (detail != null) "Failed to generate output file: $detail" else "Failed to generate a valid output file. Check the input and try again."
+                AppLanguage.KO -> if (detail != null) "유효한 출력 파일을 생성하지 못했습니다: $detail" else "유효한 출력 파일을 생성하지 못했습니다. 입력 파일과 저장 공간을 확인해 주세요."
+                AppLanguage.JA -> if (detail != null) "有効な出力ファイルを生成できませんでした: $detail" else "有効な出力ファイルを生成できませんでした。入力ファイルと空き容量を確認してください。"
+            }
+        }
+
+        is ConversionError.InvalidFontFile -> {
+            val detail = sanitizeDetail(error.detail, language)
+            when (language) {
+                AppLanguage.ZH_CN -> if (detail != null) "字体文件结构无效或已损坏（$detail）" else "字体文件结构无效、不完整或已损坏"
+                AppLanguage.ZH_TW -> if (detail != null) "字體檔案結構無效或已損壞（$detail）" else "字體檔案結構無效、不完整或已損壞"
+                AppLanguage.EN -> if (detail != null) "Invalid or corrupted font file ($detail)." else "Invalid, truncated, or corrupted font file."
+                AppLanguage.KO -> if (detail != null) "글꼴 파일 구조가 유효하지 않거나 손상되었습니다 ($detail)." else "글꼴 파일 구조가 유효하지 않거나 손상되었습니다."
+                AppLanguage.JA -> if (detail != null) "フォントファイルの構造が無効または破損しています（$detail）" else "フォントファイルの構造が無効か破損しています。"
+            }
+        }
+
+        is ConversionError.InvalidSubtitleData -> {
+            val detail = sanitizeDetail(error.detail, language)
+            when (language) {
+                AppLanguage.ZH_CN -> if (detail != null) "未解析到有效字幕时间轴或歌词（$detail）" else "未解析到有效字幕时间轴对白或歌词"
+                AppLanguage.ZH_TW -> if (detail != null) "未解析到有效字幕時間軸或歌詞（$detail）" else "未解析到有效字幕時間軸對白或歌詞"
+                AppLanguage.EN -> if (detail != null) "No valid subtitle cues or lyrics found ($detail)." else "No valid subtitle cues or lyrics were found."
+                AppLanguage.KO -> if (detail != null) "유효한 자막 타임라인 또는 가사를 찾을 수 없습니다 ($detail)." else "유효한 자막 타임라인 또는 가사를 찾을 수 없습니다."
+                AppLanguage.JA -> if (detail != null) "有効な字幕タイムラインまたは歌詞が見つかりませんでした（$detail）" else "有効な字幕タイムラインまたは歌詞が見つかりませんでした。"
+            }
+        }
+
+        is ConversionError.InvalidTimeRange -> {
+            val detail = sanitizeDetail(error.detail, language)
+            when (language) {
+                AppLanguage.ZH_CN -> if (detail != null) "时间范围无效（$detail），请重新调整起止时间" else "裁剪时间范围无效，请确认结束时间大于开始时间"
+                AppLanguage.ZH_TW -> if (detail != null) "時間範圍無效（$detail），請重新調整起訖時間" else "剪裁時間範圍無效，請確認結束時間大於開始時間"
+                AppLanguage.EN -> if (detail != null) "Invalid time range ($detail). Please adjust start and end times." else "Invalid trim time range. End time must be after start time."
+                AppLanguage.KO -> if (detail != null) "시간 범위가 올바르지 않습니다 ($detail). 시작/종료 시간을 조정해 주세요." else "자르기 시간 범위가 올바르지 않습니다. 종료 시간은 시작 시간보다 뒤여야 합니다."
+                AppLanguage.JA -> if (detail != null) "時間範囲が無効です（$detail）。開始・終了時間を調整してください。" else "トリミング時間範囲が無効です。終了時間は開始時間より後にしてください。"
+            }
+        }
+
+        is ConversionError.InvalidDataSyntax -> {
+            val detail = sanitizeDetail(error.detail, language)
+            when (language) {
+                AppLanguage.ZH_CN -> if (detail != null) "数据结构语法错误或超出安全嵌套层数（$detail）" else "数据结构语法错误，请检查文件内容"
+                AppLanguage.ZH_TW -> if (detail != null) "資料結構語法錯誤或超過安全巢狀層數（$detail）" else "資料結構語法錯誤，請檢查檔案內容"
+                AppLanguage.EN -> if (detail != null) "Malformed data syntax or nesting limit exceeded ($detail)." else "Malformed structured data syntax. Please check the file content."
+                AppLanguage.KO -> if (detail != null) "데이터 구문이 잘못되었거나 중첩 한도를 초과했습니다 ($detail)." else "데이터 구문이 올바르지 않습니다. 파일 내용을 확인해 주세요."
+                AppLanguage.JA -> if (detail != null) "データ構文が不正か、入れ子上限を超えています（$detail）" else "データ構文が不正です。ファイル内容を確認してください。"
+            }
+        }
+
+        is ConversionError.FeatureUnavailableInFoss -> {
+            val feature = sanitizeDetail(error.featureName, language)
+            when (language) {
+                AppLanguage.ZH_CN -> if (feature != null) {
+                    "「$feature」仅在完整版中提供，FOSS 纯净版不含相关专有依赖"
+                } else {
+                    "此功能仅在完整版中提供，FOSS 纯净版不含相关专有依赖"
+                }
+                AppLanguage.ZH_TW -> if (feature != null) {
+                    "「$feature」僅於完整版提供，FOSS 純淨版不含相關專有元件"
+                } else {
+                    "此功能僅於完整版提供，FOSS 純淨版不含相關專有元件"
+                }
+                AppLanguage.EN -> if (feature != null) {
+                    "$feature is available only in the Full edition. The FOSS build omits proprietary dependencies."
+                } else {
+                    "This feature is available only in the Full edition. The FOSS build omits proprietary dependencies."
+                }
+                AppLanguage.KO -> if (feature != null) {
+                    "$feature 기능은 전체판에서만 제공됩니다. FOSS 버전에는 독점 구성 요소가 포함되지 않습니다."
+                } else {
+                    "이 기능은 전체판에서만 제공됩니다. FOSS 버전에는 독점 구성 요소가 포함되지 않습니다."
+                }
+                AppLanguage.JA -> if (feature != null) {
+                    "$feature はフル版限定の機能です。FOSS 版にはプロプライエタリ依存が含まれていません。"
+                } else {
+                    "この機能はフル版限定です。FOSS 版にはプロプライエタリ依存が含まれていません。"
+                }
+            }
+        }
+
         is ConversionError.Unknown -> {
             val detail = sanitizeDetail(error.detail, language)
             when (language) {

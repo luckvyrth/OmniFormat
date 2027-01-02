@@ -34,21 +34,63 @@ class ArchitectureGuardrailTest {
     }
 
     @Test
-    fun guardrail1_manifestStripsInternetPermissionCompletely() {
+    fun guardrail1_networkIsolationAndPrivacyGuardrails() {
         val manifest = resolveProjectFile("src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
-        // Must explicitly strip transitive INTERNET permission (e.g. from ML Kit)
-        assertTrue(
-            "AndroidManifest.xml must explicitly remove android.permission.INTERNET with tools:node=\"remove\"",
-            Regex("""<uses-permission[^>]*android\.permission\.INTERNET[^>]*tools:node="remove"""").containsMatchIn(manifest)
-        )
-        // Must NOT declare any active INTERNET permission without tools:node="remove"
-        val internetDeclarations = Regex("""<uses-permission[^>]*android\.permission\.INTERNET[^>]*>""")
-            .findAll(manifest)
-            .map { it.value }
-            .toList()
-        assertEquals("Expected exactly one INTERNET declaration (the removal directive)", 1, internetDeclarations.size)
-        assertTrue(internetDeclarations.single().contains("tools:node=\"remove\""))
         assertTrue("allowBackup must remain false for offline privacy", manifest.contains("android:allowBackup=\"false\""))
+
+        val expectedRemovals = listOf(
+            "service" to "com.google.android.datatransport.runtime.backends.TransportBackendDiscovery",
+            "service" to "com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService",
+            "receiver" to "com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver"
+        )
+        for ((tag, componentName) in expectedRemovals) {
+            val regex = Regex("""<$tag[^>]*android:name="${Regex.escape(componentName)}"[^>]*tools:node="remove"[^>]*/>""")
+            assertTrue(
+                "AndroidManifest.xml must remove <$tag android:name=\"$componentName\" tools:node=\"remove\" />",
+                regex.containsMatchIn(manifest)
+            )
+        }
+
+        // Strict network isolation: only data/update/AppUpdateManager.kt may perform HTTPS requests.
+        val javaRoot = resolveProjectFile("src/main/java")
+        val allowedUpdaterRelPath = "com/omniformat/app/data/update/AppUpdateManager.kt"
+        val forbiddenPatterns = listOf(
+            "HttpURLConnection" to Regex("""\bHttpURLConnection\b"""),
+            "HttpsURLConnection" to Regex("""\bHttpsURLConnection\b"""),
+            "java.net.URL" to Regex("""\bjava\.net\.URL\b"""),
+            "java.net.Socket" to Regex("""\bjava\.net\.Socket\b"""),
+            "OkHttp" to Regex("""OkHttp""", RegexOption.IGNORE_CASE),
+            "Retrofit" to Regex("""Retrofit""", RegexOption.IGNORE_CASE),
+            "WebView" to Regex("""\bWebView\b"""),
+            "DownloadManager.Request" to Regex("""\bDownloadManager\.Request\b""")
+        )
+        val violations = mutableListOf<String>()
+        javaRoot.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .forEach { file ->
+                val relPath = file.relativeTo(javaRoot).invariantSeparatorsPath
+                if (relPath == allowedUpdaterRelPath) return@forEach
+                val source = file.readText(Charsets.UTF_8)
+                for ((label, regex) in forbiddenPatterns) {
+                    if (regex.containsMatchIn(source)) {
+                        violations += "$relPath contains forbidden network symbol '$label'"
+                    }
+                }
+            }
+        assertTrue(
+            "Network APIs must be strictly isolated to AppUpdateManager.kt:\n${violations.joinToString("\n")}",
+            violations.isEmpty()
+        )
+
+        val updaterFile = File(javaRoot, allowedUpdaterRelPath)
+        assertTrue("AppUpdateManager.kt must exist", updaterFile.isFile)
+        val updaterSource = updaterFile.readText(Charsets.UTF_8)
+        assertTrue("AppUpdateManager.kt must define ALLOWED_HOSTS allowlist", updaterSource.contains("ALLOWED_HOSTS"))
+        assertTrue(
+            "AppUpdateManager.kt must disable automatic redirects",
+            updaterSource.contains("instanceFollowRedirects = false")
+        )
+        assertTrue("AppUpdateManager.kt must verify SHA-256 checksums", updaterSource.contains("SHA-256"))
     }
 
     @Test
@@ -66,7 +108,10 @@ class ArchitectureGuardrailTest {
                 "RouteBDocSuiteStrings" to root.routeB,
                 "RouteCPrivacyStrings" to root.routeC,
                 "V110FeatureStrings" to root.v110,
-                "V120FeatureStrings" to root.v120
+                "V120FeatureStrings" to root.v120,
+                "V131FeatureStrings" to root.v131,
+                "V140FeatureStrings" to root.v140,
+                "AppUpdateStrings" to root.appUpdate
             )
             for ((groupName, obj) in containers) {
                 var checkedFields = 0
@@ -217,5 +262,29 @@ class ArchitectureGuardrailTest {
         val rootChangelog = resolveProjectFile("../CHANGELOG.md").readText(Charsets.UTF_8)
         assertTrue("CHANGELOG.md must keep ## [Unreleased] section", rootChangelog.contains("## [Unreleased]"))
         assertTrue("CHANGELOG.md must document current version ## [$versionName]", rootChangelog.contains("## [$versionName]"))
+    }
+
+    @Test
+    fun guardrail7_domainAndDataLayersNeverImportUi() {
+        val layerDirs = listOf(
+            resolveProjectFile("src/main/java/com/omniformat/app/domain"),
+            resolveProjectFile("src/main/java/com/omniformat/app/data")
+        )
+        val violations = mutableListOf<String>()
+        for (dir in layerDirs) {
+            dir.walkTopDown()
+                .filter { it.isFile && it.extension == "kt" }
+                .forEach { file ->
+                    file.readLines(Charsets.UTF_8).forEachIndexed { idx, line ->
+                        if (line.contains("com.omniformat.app.ui.")) {
+                            violations += "${file.path}:${idx + 1}: ${line.trim()}"
+                        }
+                    }
+                }
+        }
+        assertTrue(
+            "domain/ and data/ layers must never reference com.omniformat.app.ui.*:\n${violations.joinToString("\n")}",
+            violations.isEmpty()
+        )
     }
 }

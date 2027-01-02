@@ -1,11 +1,8 @@
 package com.omniformat.app.ui.components
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
-import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,8 +27,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,6 +59,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -148,6 +148,7 @@ fun BeforeAfterCompareDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -186,7 +187,7 @@ fun BeforeAfterCompareDialog(
                                 val (deltaText, isSmaller) = sizeDelta
                                 val deltaColor = when {
                                     !isSmaller -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    omniColors.isDuotoneTheme -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    omniColors.isDuotoneTheme -> omniColors.accentInk
                                     else -> omniColors.success
                                 }
                                 Text(
@@ -341,12 +342,13 @@ fun BeforeAfterCompareDialog(
                         }
 
                         // Before / After corner labels (hidden when side is completely collapsed)
+                        val labelBadgeShape = remember { squircleShape(8f) }
                         if (splitFraction > 0.08f) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
                                     .padding(10.dp)
-                                    .clip(CircleShape)
+                                    .clip(labelBadgeShape)
                                     .background(Color(0x990B0E14))
                                     .padding(horizontal = 9.dp, vertical = 3.dp)
                             ) {
@@ -363,7 +365,7 @@ fun BeforeAfterCompareDialog(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .padding(10.dp)
-                                    .clip(CircleShape)
+                                    .clip(labelBadgeShape)
                                     .background(Color(0x990B0E14))
                                     .padding(horizontal = 9.dp, vertical = 3.dp)
                             ) {
@@ -383,11 +385,7 @@ fun BeforeAfterCompareDialog(
                 val snapTileShape = remember(omniColors.cardCornerRadiusDp) {
                     squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.56f, minDp = 8f, maxDp = 16f))
                 }
-                val activeAccent = if (omniColors.isDuotoneTheme) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.primary
-                }
+                val activeAccent = omniColors.accentInk
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -402,6 +400,7 @@ fun BeforeAfterCompareDialog(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .liquidPressScale(interaction, 0.94f, 0.94f)
                                 .clip(snapTileShape)
                                 .background(
@@ -413,7 +412,7 @@ fun BeforeAfterCompareDialog(
                                     color = if (active) activeAccent else omniColors.hairlineDivider,
                                     shape = snapTileShape
                                 )
-                                .clickable(interactionSource = interaction, indication = null) {
+                                .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
                                     splitFraction = pos
                                 }
                                 .padding(vertical = 9.dp),
@@ -437,35 +436,7 @@ fun BeforeAfterCompareDialog(
 private fun loadSampledFileBitmap(file: File, maxSidePx: Int): ImageBitmap? {
     if (!file.exists()) return null
     return runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val source = ImageDecoder.createSource(file)
-            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val longest = max(info.size.width, info.size.height)
-                if (longest > maxSidePx && longest > 0) {
-                    val ratio = maxSidePx.toFloat() / longest.toFloat()
-                    decoder.setTargetSize(
-                        (info.size.width * ratio).roundToInt().coerceAtLeast(1),
-                        (info.size.height * ratio).roundToInt().coerceAtLeast(1)
-                    )
-                }
-            }.asImageBitmap()
-        } else {
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, opts)
-            var sample = 1
-            while (max(opts.outWidth, opts.outHeight) / sample > maxSidePx) sample *= 2
-            BitmapFactory.decodeFile(
-                file.absolutePath,
-                BitmapFactory.Options().apply { inSampleSize = sample }
-            )?.asImageBitmap()
-        }
-    }.getOrNull()
-}
-
-private fun loadSampledUriBitmap(context: Context, uri: Uri, maxSidePx: Int): ImageBitmap? = runCatching {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        val source = ImageDecoder.createSource(context.contentResolver, uri)
+        val source = ImageDecoder.createSource(file)
         ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             val longest = max(info.size.width, info.size.height)
@@ -477,9 +448,20 @@ private fun loadSampledUriBitmap(context: Context, uri: Uri, maxSidePx: Int): Im
                 )
             }
         }.asImageBitmap()
-    } else {
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream)?.asImageBitmap()
+    }.getOrNull()
+}
+
+private fun loadSampledUriBitmap(context: Context, uri: Uri, maxSidePx: Int): ImageBitmap? = runCatching {
+    val source = ImageDecoder.createSource(context.contentResolver, uri)
+    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        val longest = max(info.size.width, info.size.height)
+        if (longest > maxSidePx && longest > 0) {
+            val ratio = maxSidePx.toFloat() / longest.toFloat()
+            decoder.setTargetSize(
+                (info.size.width * ratio).roundToInt().coerceAtLeast(1),
+                (info.size.height * ratio).roundToInt().coerceAtLeast(1)
+            )
         }
-    }
+    }.asImageBitmap()
 }.getOrNull()

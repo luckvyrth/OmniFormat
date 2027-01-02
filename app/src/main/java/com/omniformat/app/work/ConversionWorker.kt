@@ -2,7 +2,6 @@ package com.omniformat.app.work
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.os.Build
 import android.os.SystemClock
@@ -10,6 +9,7 @@ import android.util.Log
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
+import androidx.work.WorkInfo
 import androidx.work.WorkerParameters
 import com.omniformat.app.data.engine.ConversionCoordinator
 import com.omniformat.app.data.history.TaskRepository
@@ -20,6 +20,7 @@ import com.omniformat.app.domain.model.MediaCategory
 import com.omniformat.app.domain.model.TaskStatus
 import com.omniformat.app.system.OmniQuickWidgetProvider
 import com.omniformat.app.ui.theme.ConversionErrorFormatter
+import com.omniformat.app.ui.theme.stringsForLanguage
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
@@ -53,13 +54,20 @@ class ConversionWorker @AssistedInject constructor(
 ) : CoroutineWorker(appContext, params) {
 
     private val jobId: String get() = inputData.getString(KEY_JOB_ID).orEmpty()
-    private val notificationId: Int get() = NOTIFICATION_BASE + (jobId.hashCode() and 0xFFFF) * 2
+    private val notificationId: Int get() = ConversionNotifier.notificationIdForJob(jobId)
 
-    override suspend fun getForegroundInfo(): ForegroundInfo =
-        notifier.foregroundInfo(
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        val activeTasks = if (jobId.isNotBlank()) {
+            taskRepository.tasks.value.filter { it.jobId == jobId && it.status.isActive }
+        } else {
+            emptyList()
+        }
+        return notifier.foregroundInfo(
             notificationId,
-            notifier.progressNotification(0, 1, "OmniFormat", 0f, waiting = true)
+            notifier.progressNotification(0, 1, "OmniFormat", 0f, waiting = true, jobId = jobId),
+            tasks = activeTasks
         )
+    }
 
     override suspend fun doWork(): Result {
         taskRepository.awaitLoaded()
@@ -72,7 +80,7 @@ class ConversionWorker @AssistedInject constructor(
         if (pending.isEmpty()) return Result.success()
 
         val total = pending.size
-        val promotedToForeground = promoteToForeground(0, total, pending.first().sourceName)
+        val promotedToForeground = promoteToForeground(0, total, pending.first().sourceName, pending)
 
         var succeeded = 0
         var failed = 0
@@ -97,13 +105,14 @@ class ConversionWorker @AssistedInject constructor(
                         fileName = currentTask.sourceName,
                         progress = 0f,
                         waiting = true,
-                        ongoing = promotedToForeground
+                        ongoing = promotedToForeground,
+                        jobId = jobId
                     )
                 )
 
                 coordinator.engineLock.withLock {
                     // Re-check after acquiring engineLock in case the user cancelled or re-enqueued while queued.
-                    val task = taskRepository.find(currentTask.id) ?: return@withLock
+                    val task = taskRepository.findForExecution(currentTask.id) ?: return@withLock
                     if (!task.status.isActive || (jobId.isNotBlank() && task.jobId != jobId)) return@withLock
 
                     taskRepository.update(task.id) {
@@ -113,6 +122,15 @@ class ConversionWorker @AssistedInject constructor(
                     var lastNotifyAt = 0L
                     var currentDetail: String? = null
                     try {
+                        if (task.requiresPassword &&
+                            task.archivePassword.isBlank() &&
+                            task.pdfProtectPassword.isBlank()
+                        ) {
+                            throw IllegalStateException(
+                                stringsForLanguage(userPreferencesRepository.getAppLanguage())
+                                    .v131.passwordClearedOnRestartError
+                            )
+                        }
                         val result = coordinator.execute(
                             task = task,
                             onStatusDetail = { detail ->
@@ -137,7 +155,8 @@ class ConversionWorker @AssistedInject constructor(
                                         fileName = displayName,
                                         progress = pct,
                                         waiting = false,
-                                        ongoing = promotedToForeground
+                                        ongoing = promotedToForeground,
+                                        jobId = jobId
                                     )
                                 )
                             }
@@ -153,6 +172,7 @@ class ConversionWorker @AssistedInject constructor(
                         }
                         var committedSuccess = false
                         taskRepository.update(task.id) {
+                            committedSuccess = false
                             if (!it.status.isActive || (jobId.isNotBlank() && it.jobId != jobId)) {
                                 it
                             } else {
@@ -198,13 +218,45 @@ class ConversionWorker @AssistedInject constructor(
                     } catch (cancel: CancellationException) {
                         withContext(NonCancellable) {
                             val latest = taskRepository.find(task.id)
-                            val cancelledMessage = ConversionErrorFormatter.localizeException(
-                                cancel,
-                                userPreferencesRepository.getAppLanguage()
-                            )
-                            Log.i(TAG, "Conversion cancelled: ${task.sourceName} ($cancelledMessage)")
-                            // Only requeue for WorkManager retry if still owned by this job and not cancelled by the user.
-                            if (latest != null && latest.status.isActive && (jobId.isBlank() || latest.jobId == jobId)) {
+                            val language = userPreferencesRepository.getAppLanguage()
+                            val cancelledMessage = ConversionErrorFormatter.localizeException(cancel, language)
+                            val isForegroundServiceTimeout =
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
+                                    stopReason == WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT
+                            Log.i(TAG, "Task ${task.id.take(8)} cancelled (${cancel.javaClass.simpleName})")
+                            if (isForegroundServiceTimeout) {
+                                Log.w(TAG, "Task ${task.id.take(8)} stopped by FGS timeout")
+                            }
+                            val stagedPaths = task.sourcePaths +
+                                listOfNotNull(task.pdfSignImagePath.takeIf { it.isNotBlank() })
+                            if (isForegroundServiceTimeout) {
+                                // Do not requeue after Android 15+ FGS timeout to avoid an infinite retry loop.
+                                val timeoutMessage = stringsForLanguage(language).taskInterruptedReason
+                                var committedTimeoutFail = false
+                                taskRepository.update(task.id) {
+                                    committedTimeoutFail = false
+                                    if (it.status.isActive && (jobId.isBlank() || it.jobId == jobId)) {
+                                        committedTimeoutFail = true
+                                        it.copy(
+                                            status = TaskStatus.FAILED,
+                                            errorMessage = timeoutMessage,
+                                            timestampText = now(),
+                                            archivePassword = "",
+                                            pdfProtectPassword = "",
+                                            statusDetail = null
+                                        )
+                                    } else {
+                                        it
+                                    }
+                                }
+                                if (committedTimeoutFail) {
+                                    failed++
+                                    lastFailureName = task.sourceName
+                                    lastFailureMessage = timeoutMessage
+                                }
+                                deleteUnreferencedStaged(task.id, stagedPaths)
+                            } else if (latest != null && latest.status.isActive && (jobId.isBlank() || latest.jobId == jobId)) {
+                                // Only requeue for WorkManager retry if still owned by this job and not cancelled by the user.
                                 taskRepository.update(task.id) {
                                     if (it.status.isActive && (jobId.isBlank() || it.jobId == jobId)) {
                                         it.copy(
@@ -226,21 +278,19 @@ class ConversionWorker @AssistedInject constructor(
                                         }
                                     }
                                 }
-                                deleteUnreferencedStaged(
-                                    task.id,
-                                    task.sourcePaths + listOfNotNull(task.pdfSignImagePath.takeIf { it.isNotBlank() })
-                                )
+                                deleteUnreferencedStaged(task.id, stagedPaths)
                             }
                         }
                         throw cancel
                     } catch (t: Throwable) {
-                        Log.w(TAG, "Conversion failed: ${task.sourceName}", t)
+                        Log.w(TAG, "Task ${task.id.take(8)} failed (${t.javaClass.simpleName})")
                         val localizedError = ConversionErrorFormatter.localizeException(
                             t,
                             userPreferencesRepository.getAppLanguage()
                         )
                         var committedFail = false
                         taskRepository.update(task.id) {
+                            committedFail = false
                             if (!it.status.isActive || (jobId.isNotBlank() && it.jobId != jobId)) {
                                 it
                             } else {
@@ -255,7 +305,8 @@ class ConversionWorker @AssistedInject constructor(
                                 )
                             }
                         }
-                        val requiresPassword = task.archivePassword.isNotBlank() ||
+                        val requiresPassword = task.requiresPassword ||
+                            task.archivePassword.isNotBlank() ||
                             task.pdfProtectPassword.isNotBlank() ||
                             task.pdfAction == com.omniformat.app.domain.model.PdfTaskAction.ENCRYPT_PDF ||
                             task.pdfAction == com.omniformat.app.domain.model.PdfTaskAction.UNLOCK_PDF
@@ -309,10 +360,16 @@ class ConversionWorker @AssistedInject constructor(
         return Result.success()
     }
 
-    private suspend fun promoteToForeground(index: Int, total: Int, name: String): Boolean {
+    private suspend fun promoteToForeground(
+        index: Int,
+        total: Int,
+        name: String,
+        tasks: List<ConversionTask>
+    ): Boolean {
         val info = notifier.foregroundInfo(
             notificationId,
-            notifier.progressNotification(index, total, name, 0f, waiting = true, ongoing = true)
+            notifier.progressNotification(index, total, name, 0f, waiting = true, ongoing = true, jobId = jobId),
+            tasks = tasks
         )
         return try {
             setForeground(info)
@@ -363,29 +420,18 @@ class ConversionWorker @AssistedInject constructor(
         if (!srcFile.exists()) return null
         return runCatching {
             val maxSide = 1080
-            val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val source = ImageDecoder.createSource(srcFile)
-                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    val longest = max(info.size.width, info.size.height)
-                    if (longest > maxSide && longest > 0) {
-                        val ratio = maxSide.toFloat() / longest.toFloat()
-                        decoder.setTargetSize(
-                            (info.size.width * ratio).roundToInt().coerceAtLeast(1),
-                            (info.size.height * ratio).roundToInt().coerceAtLeast(1)
-                        )
-                    }
+            val source = ImageDecoder.createSource(srcFile)
+            val bmp = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val longest = max(info.size.width, info.size.height)
+                if (longest > maxSide && longest > 0) {
+                    val ratio = maxSide.toFloat() / longest.toFloat()
+                    decoder.setTargetSize(
+                        (info.size.width * ratio).roundToInt().coerceAtLeast(1),
+                        (info.size.height * ratio).roundToInt().coerceAtLeast(1)
+                    )
                 }
-            } else {
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(srcFile.absolutePath, opts)
-                var sample = 1
-                while (max(opts.outWidth, opts.outHeight) / sample > maxSide) sample *= 2
-                BitmapFactory.decodeFile(
-                    srcFile.absolutePath,
-                    BitmapFactory.Options().apply { inSampleSize = sample }
-                )
-            } ?: return null
+            }
 
             val dir = File(applicationContext.filesDir, "before_thumbs").apply { mkdirs() }
             val outFile = File(dir, "${task.id}.webp")
@@ -416,7 +462,6 @@ class ConversionWorker @AssistedInject constructor(
         const val TAG = "omniformat_conversion"
         const val KEY_JOB_ID = "job_id"
         const val KEY_TASK_IDS = "task_ids"
-        private const val NOTIFICATION_BASE = 4000
         private const val NOTIFICATION_THROTTLE_MS = 500L
         private const val MAX_RETRY_STAGED_BYTES = 250L * 1024L * 1024L
         private const val MAX_NOTIFICATION_REASON_LENGTH = 96

@@ -293,10 +293,32 @@ enum class VideoTaskAction {
     NONE,
     MUTE,
     EXTRACT_FRAMES,
+    EXTRACT_SINGLE_FRAME,
     COMPRESS,
     MERGE_SUBTITLE,
     TRIM_MEDIA,
+    SPLIT_SEGMENTS,
     CONCAT_MEDIA
+}
+
+enum class BarcodeTaskAction {
+    NONE,
+    GENERATE,
+    DECODE
+}
+
+enum class BarcodeFormatOption {
+    QR_CODE,
+    CODE_128,
+    EAN_13,
+    PDF_417
+}
+
+enum class QrEccLevel {
+    L,
+    M,
+    Q,
+    H
 }
 
 enum class VideoRotationOption(val degrees: Int) {
@@ -317,7 +339,15 @@ enum class VideoCropAspect(val ratioWidth: Int, val ratioHeight: Int) {
 @Immutable
 data class PdfPagePlanItem(
     val originalPageIndex: Int,
-    val rotationDegrees: Int = 0
+    val rotationDegrees: Int = 0,
+    val sourceDocIndex: Int = 0,
+    val isBlank: Boolean = false
+)
+
+@Immutable
+data class PdfOutlineBookmark(
+    val title: String,
+    val pageIndex: Int
 )
 
 @Immutable
@@ -492,5 +522,19 @@ data class ConversionTask(
     val redactionStrokesSpec: String = "",
     val archiveSelectedEntries: List<String> = emptyList(),
     val pipelineSpecJson: String = "",
-    val statusDetail: String? = null
+    val statusDetail: String? = null,
+    val requiresPassword: Boolean = false,
+    val isFolderBatchConvert: Boolean = false,
+    val pdfOutlineSpec: String = "",
+    val mediaSplitSegmentsSpec: String = "",
+    val videoFrameTimestampMs: Long = 0L,
+    val videoFrameIntervalSec: Float = 0f,
+    val videoFrameOutputPng: Boolean = false,
+    val barcodeAction: BarcodeTaskAction = BarcodeTaskAction.NONE,
+    val barcodeFormat: BarcodeFormatOption = BarcodeFormatOption.QR_CODE,
+    val barcodePayload: String = "",
+    val barcodeQrEcc: QrEccLevel = QrEccLevel.M,
+    val barcodeSizePx: Int = 1024,
+    val barcodeFgArgb: Long = 0xFF000000L,
+    val barcodeBgArgb: Long = 0xFFFFFFFFL
 )

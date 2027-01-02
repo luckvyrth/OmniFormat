@@ -23,9 +23,10 @@ import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
 import android.text.style.UnderlineSpan
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.QualityPreset
-import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
@@ -52,7 +53,6 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.max
@@ -68,9 +68,11 @@ class DocumentConverter @Inject constructor(
     constructor(context: Context) : this(context, OfflineOcrEngine(context, ImageConverter()))
 
     private val markdownParser: Parser = Parser.builder().build()
-    private val htmlRenderer: HtmlRenderer = HtmlRenderer.builder().escapeHtml(true).build()
+    private val htmlRenderer: HtmlRenderer = HtmlRenderer.builder()
+        .escapeHtml(true)
+        .sanitizeUrls(true)
+        .build()
     private val textRenderer: TextContentRenderer = TextContentRenderer.builder().build()
-    private val pdfBoxReady = AtomicBoolean(false)
 
     suspend fun convertDocument(
         sourceFile: File,
@@ -141,7 +143,7 @@ class DocumentConverter @Inject constructor(
                             .joinToString("\n") { block -> "<p>${escapeHtml(block.text).replace("\n", "<br/>")}</p>" }
                         safeBody
                     }
-                    FileFormat.HTML -> normalizeHtmlUtf8Meta(rawText)
+                    FileFormat.HTML -> normalizeHtmlUtf8Meta(sanitizeUntrustedHtml(rawText))
                     else -> "<pre style=\"white-space:pre-wrap;word-break:break-word;\">${escapeHtml(rawText)}</pre>"
                 }
                 val wrapped = if (sourceFormat == FileFormat.HTML) {
@@ -192,7 +194,7 @@ class DocumentConverter @Inject constructor(
                 renderBlocksToPdf(blocks, quality, outputFile, onProgress)
             }
 
-            else -> throw IllegalArgumentException("文档引擎不支持输出格式: ${targetFormat.label}")
+            else -> throw ConversionException(ConversionError.UnsupportedConversion(targetLabel = targetFormat.label))
         }
     }
 
@@ -491,9 +493,7 @@ class DocumentConverter @Inject constructor(
     }
 
     private fun ensurePdfBoxReady() {
-        if (pdfBoxReady.compareAndSet(false, true)) {
-            PDFBoxResourceLoader.init(context.applicationContext)
-        }
+        PdfBoxInitializer.ensureReady(context)
     }
 
     private suspend fun readPdfText(
@@ -509,7 +509,7 @@ class DocumentConverter @Inject constructor(
 
         PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly()).use { document ->
             if (document.isEncrypted) {
-                throw IllegalStateException("该 PDF 已加密，无法提取文本")
+                throw ConversionException(ConversionError.PasswordRequired)
             }
             val stripper = PDFTextStripper().apply {
                 sortByPosition = true
@@ -570,12 +570,9 @@ class DocumentConverter @Inject constructor(
 
         val extracted = perPageText.filter { it.isNotBlank() }.joinToString("\n\n").trim()
         if (extracted.isEmpty()) {
-            val hint = if (enableScannedPdfOcr) {
-                "该 PDF 未包含可选文本，且离线 OCR 未识别到可读文字"
-            } else {
-                "该 PDF 未包含可选文字（可能为纯扫描件），可开启「扫描页启用离线 OCR」或使用「离线 OCR 文字识别」工具"
-            }
-            throw IllegalStateException(hint)
+            throw ConversionException(
+                if (enableScannedPdfOcr) ConversionError.EmptyOcrResult else ConversionError.EmptyDocument
+            )
         }
         return extracted
     }
@@ -1080,24 +1077,14 @@ class DocumentConverter @Inject constructor(
         return rows
     }
 
-    private fun resolveImageSrcBytes(
+    internal fun resolveImageSrcBytes(
         rawSrc: String,
         baseDir: File?,
         inlineImages: Map<String, Pair<ByteArray, String>>
     ): Pair<ByteArray, String>? {
         val src = unescapeHtmlEntitiesFull(rawSrc.trim())
-        if (src.startsWith("data:image/", ignoreCase = true)) {
-            val comma = src.indexOf(',')
-            if (comma > 0) {
-                val meta = src.substring(5, comma).lowercase()
-                val mime = meta.substringBefore(';').ifBlank { "image/png" }
-                val payload = src.substring(comma + 1).trim()
-                val decoded = runCatching { java.util.Base64.getMimeDecoder().decode(payload) }.getOrNull()
-                if (decoded != null && decoded.isNotEmpty()) {
-                    return decoded to mime
-                }
-            }
-            return null
+        if (src.startsWith("data:", ignoreCase = true)) {
+            return decodeSafeDataImageUri(src, MAX_INLINE_DATA_IMAGE_BYTES)
         }
         inlineImages[src]?.let { return it }
         val normalizedKey = src.removePrefix("cid:").removePrefix("./").removePrefix("/")
@@ -1109,11 +1096,13 @@ class DocumentConverter @Inject constructor(
 
         if (baseDir != null) {
             val cleanRel = src.substringBefore('?').substringBefore('#').removePrefix("file://")
+            if (cleanRel.indexOf('\u0000') >= 0) return null
             val candidate = File(baseDir, cleanRel)
             val canonicalBase = runCatching { baseDir.canonicalPath }.getOrNull()
             val canonicalCand = runCatching { candidate.canonicalPath }.getOrNull()
-            if (canonicalBase != null && canonicalCand != null &&
-                canonicalCand.startsWith(canonicalBase) &&
+            val basePrefix = canonicalBase?.trimEnd(File.separatorChar)?.plus(File.separator)
+            if (basePrefix != null && canonicalCand != null &&
+                canonicalCand.startsWith(basePrefix) &&
                 candidate.isFile && candidate.length() in 1..(16L * 1024L * 1024L)
             ) {
                 val ext = candidate.extension.lowercase()
@@ -1186,18 +1175,21 @@ class DocumentConverter @Inject constructor(
             for (block in blocks) {
                 when {
                     block.imageBytes != null && block.imageBytes.isNotEmpty() -> {
-                        val b64 = java.util.Base64.getEncoder().encodeToString(block.imageBytes)
-                        val alignCss = when (block.imageAlignment) {
-                            0 -> "left"
-                            2 -> "right"
-                            else -> "center"
+                        val safeMime = normalizeAllowedDataImageMime(block.imageMime)
+                        if (safeMime != null && block.imageBytes.size <= MAX_INLINE_DATA_IMAGE_BYTES) {
+                            val b64 = java.util.Base64.getEncoder().encodeToString(block.imageBytes)
+                            val alignCss = when (block.imageAlignment) {
+                                0 -> "left"
+                                2 -> "right"
+                                else -> "center"
+                            }
+                            val widthCss = block.imageWidthPt?.takeIf { it in 24f..900f }
+                                ?.let { "width:${"%.1f".format(java.util.Locale.US, it)}pt;max-width:100%;" }
+                                ?: "max-width:100%;"
+                            append("<div style=\"text-align:$alignCss;margin:12px 0;\">")
+                            append("<img src=\"data:$safeMime;base64,$b64\" alt=\"${escapeHtml(block.imageName)}\" style=\"${widthCss}height:auto;border-radius:4px;\"/>")
+                            append("</div>\n")
                         }
-                        val widthCss = block.imageWidthPt?.takeIf { it in 24f..900f }
-                            ?.let { "width:${"%.1f".format(java.util.Locale.US, it)}pt;max-width:100%;" }
-                            ?: "max-width:100%;"
-                        append("<div style=\"text-align:$alignCss;margin:12px 0;\">")
-                        append("<img src=\"data:${block.imageMime};base64,$b64\" alt=\"${escapeHtml(block.imageName)}\" style=\"${widthCss}height:auto;border-radius:4px;\"/>")
-                        append("</div>\n")
                     }
                     block.tableRows.isNotEmpty() -> {
                         append("<table>\n")
@@ -1837,12 +1829,8 @@ class DocumentConverter @Inject constructor(
     private fun decodeBoundedBitmapForPdf(bytes: ByteArray, targetMaxSide: Int): Bitmap? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        val longest = max(bounds.outWidth, bounds.outHeight)
-        if (longest <= 0) return null
-        var sample = 1
-        while (longest / (sample * 2) >= targetMaxSide.coerceAtLeast(256)) {
-            sample *= 2
-        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val sample = computePdfBitmapSampleSize(bounds.outWidth, bounds.outHeight, targetMaxSide)
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -1855,8 +1843,8 @@ class DocumentConverter @Inject constructor(
      * GB18030 (superset of GBK/GB2312) so legacy Chinese plain-text files do not turn into mojibake.
      */
     internal fun readTextWithCharsetFallback(file: File, isHtml: Boolean = false): String {
-        require(file.length() <= MAX_TEXT_DOCUMENT_BYTES) {
-            "文本文档体积超过 48 MB 安全上限，请拆分后再转换"
+        if (file.length() > MAX_TEXT_DOCUMENT_BYTES) {
+            throw ConversionException(ConversionError.FileSizeLimitExceeded("48 MB"))
         }
         return decodeBytesWithCharsetFallback(file.readBytes(), preferHtmlMetaCharset = isHtml)
     }
@@ -1945,6 +1933,9 @@ class DocumentConverter @Inject constructor(
 
     companion object {
         private const val MAX_TEXT_DOCUMENT_BYTES = 48L * 1024L * 1024L
+        internal const val MAX_INLINE_DATA_IMAGE_BYTES = 16 * 1024 * 1024
+        private const val MAX_PDF_EMBED_IMAGE_PIXELS = 8_000_000L
+        internal val ALLOWED_DATA_IMAGE_MIMES = setOf("image/png", "image/jpeg", "image/gif", "image/webp")
         private val MD_IMAGE_REGEX = Regex("^!\\[([^\\]]*)\\]\\(([^)]+)\\)$")
         private val GFM_TABLE_SEPARATOR_REGEX = Regex("^\\|?\\s*:?-{3,}:?\\s*(?:\\|\\s*:?-{3,}:?\\s*)*\\|?$")
         private val HTML_IMG_TAG_REGEX = Regex("<img\\b[^>]*>", RegexOption.IGNORE_CASE)
@@ -1952,6 +1943,132 @@ class DocumentConverter @Inject constructor(
             """\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>"']+))""",
             RegexOption.IGNORE_CASE
         )
+        private val UNTRUSTED_BLOCK_TAG_REGEX = Regex(
+            """<(script|iframe|object|applet|svg|math|style|form)\b[^>]*>[\s\S]*?</\1\s*>""",
+            RegexOption.IGNORE_CASE
+        )
+        private val UNTRUSTED_VOID_OR_OPEN_TAG_REGEX = Regex(
+            """</?(script|iframe|object|applet|embed|base|svg|math|style|form|meta|link)\b[^>]*>""",
+            RegexOption.IGNORE_CASE
+        )
+        private val INLINE_EVENT_ATTR_REGEX = Regex(
+            """[\s/]+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']+)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val HTML_URL_ATTR_REGEX = Regex(
+            """(\b(?:href|src|srcset|background|action|formaction|data|poster|xlink:href)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>"']+))""",
+            RegexOption.IGNORE_CASE
+        )
+        private val HTML_STYLE_ATTR_REGEX = Regex(
+            """(\bstyle\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>"']+))""",
+            RegexOption.IGNORE_CASE
+        )
+        private val UNSAFE_STYLE_EXPR_REGEX = Regex(
+            """(?:javascript\s*:|vbscript\s*:|expression\s*\(|url\s*\(\s*['"]?\s*(?:javascript|vbscript|data(?!\s*:\s*image/(?:png|jpeg|gif|webp)\s*;base64,))[^)]*\))""",
+            RegexOption.IGNORE_CASE
+        )
+        private val STRIP_WS_AND_CTRL_REGEX = Regex("""[\u0000-\u0020\u007F]+""")
+
+        internal fun computePdfBitmapSampleSize(
+            srcWidth: Int,
+            srcHeight: Int,
+            targetMaxSide: Int
+        ): Int {
+            if (srcWidth <= 0 || srcHeight <= 0) return 1
+            val safeMaxSide = targetMaxSide.coerceAtLeast(256)
+            return SafeBitmapDecoder.computeBoundedSampleSize(
+                srcWidth = srcWidth,
+                srcHeight = srcHeight,
+                maxSidePx = safeMaxSide,
+                maxPixels = MAX_PDF_EMBED_IMAGE_PIXELS
+            )
+        }
+
+        internal fun normalizeAllowedDataImageMime(rawMime: String?): String? {
+            val cleaned = rawMime?.trim()?.lowercase(java.util.Locale.ROOT)?.substringBefore(';')?.trim()
+                ?: return null
+            val canonical = if (cleaned == "image/jpg") "image/jpeg" else cleaned
+            return canonical.takeIf { it in ALLOWED_DATA_IMAGE_MIMES }
+        }
+
+        internal fun decodeSafeDataImageUri(
+            rawSrc: String,
+            maxBytes: Int = MAX_INLINE_DATA_IMAGE_BYTES
+        ): Pair<ByteArray, String>? {
+            if (maxBytes <= 0) return null
+            val src = rawSrc.trim()
+            if (!src.startsWith("data:", ignoreCase = true)) return null
+            val comma = src.indexOf(',')
+            if (comma <= 5) return null
+            val meta = src.substring(5, comma).trim().lowercase(java.util.Locale.ROOT)
+            val params = meta.split(';').map { it.trim() }
+            if ("base64" !in params.drop(1)) return null
+            val mime = normalizeAllowedDataImageMime(params.firstOrNull()) ?: return null
+
+            val maxEncodedChars = ((maxBytes.toLong() + 2L) / 3L) * 4L
+            var nonWsCount = 0L
+            for (idx in (comma + 1) until src.length) {
+                if (!src[idx].isWhitespace()) {
+                    nonWsCount++
+                    if (nonWsCount > maxEncodedChars) return null
+                }
+            }
+            if (nonWsCount == 0L) return null
+            val payload = src.substring(comma + 1).trim()
+            val decoded = runCatching { java.util.Base64.getMimeDecoder().decode(payload) }.getOrNull()
+                ?: return null
+            if (decoded.isEmpty() || decoded.size > maxBytes) return null
+            return decoded to mime
+        }
+
+        internal fun sanitizeUntrustedHtml(html: String): String {
+            var current = sanitizeXmlText(html)
+            repeat(4) {
+                val stripped = UNTRUSTED_BLOCK_TAG_REGEX.replace(current, "")
+                val strippedOpen = UNTRUSTED_VOID_OR_OPEN_TAG_REGEX.replace(stripped, "")
+                if (strippedOpen == current) return@repeat
+                current = strippedOpen
+            }
+            current = INLINE_EVENT_ATTR_REGEX.replace(current, "")
+            current = HTML_URL_ATTR_REGEX.replace(current) { match ->
+                val prefix = match.groupValues[1]
+                val rawVal = when {
+                    match.groups[2] != null -> match.groupValues[2]
+                    match.groups[3] != null -> match.groupValues[3]
+                    else -> match.groupValues[4]
+                }
+                val quote = when {
+                    match.groups[2] != null -> "\""
+                    match.groups[3] != null -> "'"
+                    else -> "\""
+                }
+                val unescaped = unescapeHtmlEntitiesFull(rawVal).trim()
+                val compactLower = STRIP_WS_AND_CTRL_REGEX.replace(unescaped, "").lowercase(java.util.Locale.ROOT)
+                val isDangerous = when {
+                    compactLower.startsWith("javascript:") || compactLower.startsWith("vbscript:") -> true
+                    compactLower.startsWith("data:") -> decodeSafeDataImageUri(unescaped) == null
+                    else -> false
+                }
+                if (isDangerous) "${prefix}${quote}#${quote}" else match.value
+            }
+            current = HTML_STYLE_ATTR_REGEX.replace(current) { match ->
+                val prefix = match.groupValues[1]
+                val rawStyle = when {
+                    match.groups[2] != null -> match.groupValues[2]
+                    match.groups[3] != null -> match.groupValues[3]
+                    else -> match.groupValues[4]
+                }
+                val quote = if (match.groups[3] != null) "'" else "\""
+                val decoded = unescapeHtmlEntitiesFull(rawStyle)
+                if (UNSAFE_STYLE_EXPR_REGEX.containsMatchIn(decoded)) {
+                    val cleanedStyle = UNSAFE_STYLE_EXPR_REGEX.replace(decoded, "none")
+                    "${prefix}${quote}${escapeXmlSafe(cleanedStyle)}${quote}"
+                } else {
+                    match.value
+                }
+            }
+            return current
+        }
         internal fun sanitizeXmlText(raw: String): String {
             if (raw.isEmpty()) return raw
             val sb = StringBuilder(raw.length)
@@ -2016,6 +2133,9 @@ class DocumentConverter @Inject constructor(
                 .replace("&lsquo;", "‘")
                 .replace("&rsquo;", "’")
                 .replace("&middot;", "·")
+                .replace("&colon;", ":", ignoreCase = true)
+                .replace("&tab;", "\t", ignoreCase = true)
+                .replace("&newline;", "\n", ignoreCase = true)
                 .replace("&copy;", "©")
                 .replace("&reg;", "®")
                 .replace("&times;", "×")

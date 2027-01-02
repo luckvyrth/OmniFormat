@@ -11,6 +11,7 @@ import com.omniformat.app.domain.model.MediaCategory
 import com.omniformat.app.domain.model.ToolWorkspaceId
 import com.omniformat.app.ui.components.OmniBrandIcons
 import com.omniformat.app.ui.tools.icon
+import com.omniformat.app.ui.home.AppearanceUiState
 import com.omniformat.app.ui.home.HomeUiState
 import com.omniformat.app.ui.theme.buildDuotonePalette
 import com.omniformat.app.ui.theme.contrastRatio
@@ -21,6 +22,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class DuotoneThemeTest {
 
@@ -85,14 +87,14 @@ class DuotoneThemeTest {
                     cardContrast >= 4.5f
                 )
 
-                // Primary CTA text contrast: >= 2.8 if using base ink, >= 4.5 if fallen back to B/W
+                // Primary CTA text contrast: >= 4.5 (WCAG AA) using base ink, or >= 4.5 fallback B/W
                 val clashBaseContrast = contrastRatio(clash, base)
                 val onPrimaryContrast = contrastRatio(scheme.onPrimary, scheme.primary)
-                if (clashBaseContrast >= 2.8f) {
+                if (clashBaseContrast >= 4.5f) {
                     assertEquals("Expected base ink onPrimary for $tag", base, scheme.onPrimary)
                     assertTrue(
-                        "onPrimary vs primary contrast $onPrimaryContrast < 2.8 for $tag",
-                        onPrimaryContrast >= 2.8f
+                        "onPrimary vs primary contrast $onPrimaryContrast < 4.5 for $tag",
+                        onPrimaryContrast >= 4.5f
                     )
                 } else {
                     assertTrue(
@@ -138,45 +140,47 @@ class DuotoneThemeTest {
     fun stateMutexAndPreferencesPersistenceWorkAndHandleInvalidValues() {
         // 1. State transition mutex checks
         var state = HomeUiState(
-            dynamicColorEnabled = true,
-            customAccentEnabled = true,
-            accentPreset = AccentPreset.EMERALD
+            appearance = AppearanceUiState(
+                dynamicColorEnabled = true,
+                customAccentEnabled = true,
+                accentPreset = AccentPreset.EMERALD
+            )
         )
         state = state.applyDuotonePreset(DuotonePreset.KLEIN_BLUE_GLAZE)
-        assertEquals(DuotonePreset.KLEIN_BLUE_GLAZE, state.duotonePreset)
-        assertFalse(state.duotoneSwapped)
-        assertFalse(state.dynamicColorEnabled)
-        assertFalse(state.customAccentEnabled)
+        assertEquals(DuotonePreset.KLEIN_BLUE_GLAZE, state.appearance.duotonePreset)
+        assertFalse(state.appearance.duotoneSwapped)
+        assertFalse(state.appearance.dynamicColorEnabled)
+        assertFalse(state.appearance.customAccentEnabled)
 
         // Second tap on active preset swaps base/clash
         state = state.applyDuotonePreset(DuotonePreset.KLEIN_BLUE_GLAZE)
-        assertTrue(state.duotoneSwapped)
+        assertTrue(state.appearance.duotoneSwapped)
 
         // Switching to a different unswapped duotone starts at false for that preset
         state = state.applyDuotonePreset(DuotonePreset.PEARL_WHITE_MIDNIGHT)
-        assertEquals(DuotonePreset.PEARL_WHITE_MIDNIGHT, state.duotonePreset)
-        assertFalse(state.duotoneSwapped)
+        assertEquals(DuotonePreset.PEARL_WHITE_MIDNIGHT, state.appearance.duotonePreset)
+        assertFalse(state.appearance.duotoneSwapped)
 
         // Q1 Fix: Switching BACK to KLEIN_BLUE_GLAZE must preserve its previously swapped polarity!
         state = state.applyDuotonePreset(DuotonePreset.KLEIN_BLUE_GLAZE)
-        assertEquals(DuotonePreset.KLEIN_BLUE_GLAZE, state.duotonePreset)
-        assertTrue("Previously swapped KLEIN_BLUE_GLAZE must stay swapped when returning", state.duotoneSwapped)
+        assertEquals(DuotonePreset.KLEIN_BLUE_GLAZE, state.appearance.duotonePreset)
+        assertTrue("Previously swapped KLEIN_BLUE_GLAZE must stay swapped when returning", state.appearance.duotoneSwapped)
 
         // Switching to PEARL_WHITE_MIDNIGHT again keeps its own unswapped state, then toggling swaps only PEARL
         state = state.applyDuotonePreset(DuotonePreset.PEARL_WHITE_MIDNIGHT)
-        assertFalse(state.duotoneSwapped)
+        assertFalse(state.appearance.duotoneSwapped)
         state = state.applyDuotoneSwap()
-        assertTrue(state.duotoneSwapped)
-        assertTrue(DuotonePreset.KLEIN_BLUE_GLAZE in state.duotoneSwappedPresets)
-        assertTrue(DuotonePreset.PEARL_WHITE_MIDNIGHT in state.duotoneSwappedPresets)
+        assertTrue(state.appearance.duotoneSwapped)
+        assertTrue(DuotonePreset.KLEIN_BLUE_GLAZE in state.appearance.duotoneSwappedPresets)
+        assertTrue(DuotonePreset.PEARL_WHITE_MIDNIGHT in state.appearance.duotoneSwappedPresets)
 
         // 3A Single <-> Duotone mode switch remembers last preset & its independent swapped polarity
         val inSingle = state.applySwitchToSingleColorMode()
-        assertNull(inSingle.duotonePreset)
-        assertEquals(DuotonePreset.PEARL_WHITE_MIDNIGHT, inSingle.lastDuotonePreset)
+        assertNull(inSingle.appearance.duotonePreset)
+        assertEquals(DuotonePreset.PEARL_WHITE_MIDNIGHT, inSingle.appearance.lastDuotonePreset)
         val backInDuotone = inSingle.applySwitchToDuotoneMode()
-        assertEquals(DuotonePreset.PEARL_WHITE_MIDNIGHT, backInDuotone.duotonePreset)
-        assertTrue(backInDuotone.duotoneSwapped)
+        assertEquals(DuotonePreset.PEARL_WHITE_MIDNIGHT, backInDuotone.appearance.duotonePreset)
+        assertTrue(backInDuotone.appearance.duotoneSwapped)
 
         // D2 default polarity check (raw sampled RGB preserved untouched)
         assertEquals(0xFFBBD7ECL, DuotonePreset.SEA_SALT_COCOA.baseArgb)
@@ -184,21 +188,21 @@ class DuotoneThemeTest {
 
         // Exiting via AccentPreset clears duotone
         val afterAccent = state.applyAccentPreset(AccentPreset.IOS_BLUE)
-        assertNull(afterAccent.duotonePreset)
-        assertEquals(AccentPreset.IOS_BLUE, afterAccent.accentPreset)
-        assertFalse(afterAccent.dynamicColorEnabled)
-        assertFalse(afterAccent.customAccentEnabled)
+        assertNull(afterAccent.appearance.duotonePreset)
+        assertEquals(AccentPreset.IOS_BLUE, afterAccent.appearance.accentPreset)
+        assertFalse(afterAccent.appearance.dynamicColorEnabled)
+        assertFalse(afterAccent.appearance.customAccentEnabled)
 
         // Exiting via custom RGB clears duotone
         val afterCustom = state.applyCustomAccentColor(0xFF123456L)
-        assertNull(afterCustom.duotonePreset)
-        assertTrue(afterCustom.customAccentEnabled)
-        assertFalse(afterCustom.dynamicColorEnabled)
+        assertNull(afterCustom.appearance.duotonePreset)
+        assertTrue(afterCustom.appearance.customAccentEnabled)
+        assertFalse(afterCustom.appearance.dynamicColorEnabled)
 
         // Exiting via Dynamic Color ON clears duotone (turning OFF keeps current)
         val afterDynamicOn = state.applyDynamicColor(true)
-        assertNull(afterDynamicOn.duotonePreset)
-        assertTrue(afterDynamicOn.dynamicColorEnabled)
+        assertNull(afterDynamicOn.appearance.duotonePreset)
+        assertTrue(afterDynamicOn.appearance.dynamicColorEnabled)
 
         // 2. Real UserPreferencesRepository fresh-install defaults + persistence + invalid string fallback
         val fakePrefs = InMemorySharedPreferences()
@@ -206,16 +210,25 @@ class DuotoneThemeTest {
             override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = fakePrefs
         }
         val repo = UserPreferencesRepository(fakeContext)
-        // Fresh-install defaults: Tea-Rose base duotone + 28dp pebble corners + STAMP_SLOT + SEA_WAVE
-        assertEquals(DuotonePreset.EBONY_TEA_ROSE, repo.getDuotonePreset())
-        assertTrue(repo.isDuotoneSwapped())
+        // Fresh-install defaults: System-following monochrome + Tea-Rose remembered for duotone + 28dp pebble corners + STAMP_SLOT + SEA_WAVE
+        assertNull(repo.getDuotonePreset())
+        assertFalse(repo.isDuotoneSwapped())
         assertEquals(setOf(DuotonePreset.EBONY_TEA_ROSE), repo.getDuotoneSwappedPresets())
         assertEquals(DuotonePreset.EBONY_TEA_ROSE, repo.getLastDuotonePreset())
         assertEquals(28f, repo.getCornerRadiusDp(), 0.001f)
         assertEquals(com.omniformat.app.domain.model.TileStyle.STAMP_SLOT, repo.getTileStyle())
         assertEquals(com.omniformat.app.domain.model.SliderStyle.SEA_WAVE, repo.getSliderStyle())
 
-        // Explicitly switching to Single-Color mode persists null across restarts while preserving Tea-Rose swap memory
+        // Fresh-install language resolves dynamically from current system locale
+        assertEquals(UserPreferencesRepository.resolveDefaultLanguage(), repo.getAppLanguage())
+
+        // Switching to duotone persists preset and swap polarity across restarts
+        repo.setDuotonePreset(DuotonePreset.EBONY_TEA_ROSE)
+        repo.setDuotoneSwapped(true)
+        assertEquals(DuotonePreset.EBONY_TEA_ROSE, repo.getDuotonePreset())
+        assertTrue(repo.isDuotoneSwapped())
+
+        // Explicitly switching back to Single-Color mode persists null across restarts while preserving Tea-Rose swap memory
         repo.setDuotonePreset(null)
         assertNull(repo.getDuotonePreset())
         assertEquals(DuotonePreset.EBONY_TEA_ROSE, repo.getLastDuotonePreset())
@@ -259,6 +272,22 @@ class DuotoneThemeTest {
         repo.setDuotonePreset(DuotonePreset.PEARL_WHITE_MIDNIGHT)
         repo.setDuotonePreset(null)
         assertNull(repo.getDuotonePreset())
+    }
+
+    @Test
+    fun resolveDefaultLanguageMapsRegionalLocalesAndFallsBackToEnglish() {
+        assertEquals(AppLanguage.ZH_TW, UserPreferencesRepository.resolveDefaultLanguage(Locale.forLanguageTag("zh-Hant")))
+        assertEquals(AppLanguage.ZH_TW, UserPreferencesRepository.resolveDefaultLanguage(Locale.forLanguageTag("zh-TW")))
+        assertEquals(AppLanguage.ZH_TW, UserPreferencesRepository.resolveDefaultLanguage(Locale.forLanguageTag("zh-HK")))
+        assertEquals(AppLanguage.ZH_TW, UserPreferencesRepository.resolveDefaultLanguage(Locale.forLanguageTag("zh-MO")))
+        assertEquals(AppLanguage.ZH_CN, UserPreferencesRepository.resolveDefaultLanguage(Locale.forLanguageTag("zh-CN")))
+        assertEquals(AppLanguage.ZH_CN, UserPreferencesRepository.resolveDefaultLanguage(Locale.forLanguageTag("zh-Hans-SG")))
+        assertEquals(AppLanguage.ZH_CN, UserPreferencesRepository.resolveDefaultLanguage(Locale.forLanguageTag("zh")))
+        assertEquals(AppLanguage.JA, UserPreferencesRepository.resolveDefaultLanguage(Locale.forLanguageTag("ja-JP")))
+        assertEquals(AppLanguage.KO, UserPreferencesRepository.resolveDefaultLanguage(Locale.forLanguageTag("ko-KR")))
+        assertEquals(AppLanguage.EN, UserPreferencesRepository.resolveDefaultLanguage(Locale.forLanguageTag("en-US")))
+        assertEquals(AppLanguage.EN, UserPreferencesRepository.resolveDefaultLanguage(Locale.forLanguageTag("fr-FR")))
+        assertEquals(AppLanguage.EN, UserPreferencesRepository.resolveDefaultLanguage(Locale.forLanguageTag("de-DE")))
     }
 
     @Test

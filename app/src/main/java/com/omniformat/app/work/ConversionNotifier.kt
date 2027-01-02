@@ -14,6 +14,11 @@ import androidx.work.ForegroundInfo
 import com.omniformat.app.MainActivity
 import com.omniformat.app.R
 import com.omniformat.app.data.preferences.UserPreferencesRepository
+import com.omniformat.app.domain.model.BarcodeTaskAction
+import com.omniformat.app.domain.model.ConversionTask
+import com.omniformat.app.domain.model.MediaCategory
+import com.omniformat.app.domain.model.PdfTaskAction
+import com.omniformat.app.domain.model.VideoTaskAction
 import com.omniformat.app.ui.theme.OmniStrings
 import com.omniformat.app.ui.theme.stringsForLanguage
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -51,13 +56,14 @@ class ConversionNotifier @Inject constructor(
         fileName: String,
         progress: Float,
         waiting: Boolean,
-        ongoing: Boolean = true
+        ongoing: Boolean = true,
+        jobId: String = ""
     ): Notification {
         val s = strings()
         val pct = (progress * 100f).roundToInt().coerceIn(0, 100)
         val title = if (total > 1) s.notifConvertingBatch(index + 1, total) else s.notifConvertingSingle
         val text = if (waiting) s.notifQueuedLine(fileName) else "$fileName · $pct%"
-        return NotificationCompat.Builder(context, CHANNEL_PROGRESS)
+        val builder = NotificationCompat.Builder(context, CHANNEL_PROGRESS)
             .setSmallIcon(R.drawable.ic_stat_omniformat)
             .setColor(BRAND_NOTIFICATION_COLOR)
             .setContentTitle(title)
@@ -69,14 +75,29 @@ class ConversionNotifier @Inject constructor(
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openAppIntent())
-            .build()
+        if (jobId.isNotBlank()) {
+            builder.addAction(
+                NotificationCompat.Action(
+                    0,
+                    s.taskCancelDesc,
+                    cancelJobPendingIntent(jobId)
+                )
+            )
+        }
+        return builder.build()
     }
 
-    fun foregroundInfo(notificationId: Int, notification: Notification): ForegroundInfo = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM ->
-            ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
+    fun foregroundInfo(
+        notificationId: Int,
+        notification: Notification,
+        tasks: List<ConversionTask> = emptyList()
+    ): ForegroundInfo = when {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
-            ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            ForegroundInfo(
+                notificationId,
+                notification,
+                resolveForegroundServiceType(tasks, Build.VERSION.SDK_INT)
+            )
         else -> ForegroundInfo(notificationId, notification)
     }
 
@@ -130,9 +151,75 @@ class ConversionNotifier @Inject constructor(
         )
     }
 
+    private fun cancelJobPendingIntent(jobId: String): PendingIntent {
+        val intent = Intent(context, ConversionCancelReceiver::class.java).apply {
+            action = ConversionCancelReceiver.ACTION_CANCEL_JOB
+            putExtra(ConversionCancelReceiver.EXTRA_JOB_ID, jobId)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            notificationIdForJob(jobId),
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    }
+
     companion object {
         const val CHANNEL_PROGRESS = "omniformat_progress"
         const val CHANNEL_RESULT = "omniformat_result"
+        // Must stay aligned with ConversionWorker.NOTIFICATION_BASE (4000).
+        const val NOTIFICATION_BASE = 4000
         private const val BRAND_NOTIFICATION_COLOR = 0xFF4D5346.toInt()
+        private val MEDIA_PROCESSING_CATEGORIES = setOf(
+            MediaCategory.AUDIO,
+            MediaCategory.VIDEO,
+            MediaCategory.IMAGE
+        )
+        private val MEDIA_PIPELINE_TOKENS = listOf(
+            "\"IMAGE_",
+            "\"VIDEO_",
+            "\"AUDIO_",
+            "\"OFFLINE_OCR\"",
+            "\"DOC_SCAN_ENHANCE\"",
+            "\"PDF_TO_IMAGES\"",
+            "\"A4_LAYOUT\""
+        )
+
+        internal fun requiresMediaProcessing(task: ConversionTask): Boolean {
+            if (task.isArchivePack || task.isExtractArchive) return false
+            if (task.barcodeAction != BarcodeTaskAction.NONE) return false
+            if (task.isOcrTask || task.enableScannedPdfOcr) return true
+            if (task.isStitchImage || task.isImageWatermark || task.isImageGridSplit || task.isLivePhotoExtract) {
+                return true
+            }
+            if (task.videoAction != VideoTaskAction.NONE) return true
+            if (task.pdfAction == PdfTaskAction.LONG_IMAGE || task.pdfAction == PdfTaskAction.SCAN_ENHANCE) {
+                return true
+            }
+            if (task.pipelineSpecJson.isNotBlank() &&
+                MEDIA_PIPELINE_TOKENS.any { token -> task.pipelineSpecJson.contains(token) }
+            ) {
+                return true
+            }
+            return task.sourceFormat.category in MEDIA_PROCESSING_CATEGORIES ||
+                task.targetFormat.category in MEDIA_PROCESSING_CATEGORIES
+        }
+
+        internal fun resolveForegroundServiceType(
+            tasks: List<ConversionTask>,
+            sdkInt: Int = Build.VERSION.SDK_INT
+        ): Int = when {
+            sdkInt >= Build.VERSION_CODES.VANILLA_ICE_CREAM ->
+                if (tasks.any(::requiresMediaProcessing)) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+                } else {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                }
+            sdkInt >= Build.VERSION_CODES.Q -> ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            else -> 0
+        }
+
+        fun notificationIdForJob(jobId: String): Int =
+            NOTIFICATION_BASE + (jobId.hashCode() and 0xFFFF) * 2
     }
 }

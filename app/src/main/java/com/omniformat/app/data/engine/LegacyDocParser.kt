@@ -1,5 +1,7 @@
 package com.omniformat.app.data.engine
 
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -22,20 +24,24 @@ internal object LegacyDocParser {
         documentConverter: DocumentConverter,
         docxBlockParser: (File) -> List<OfficeDocumentEngine.DocxBlock>
     ): List<OfficeDocumentEngine.DocxBlock> {
-        require(sourceFile.exists() && sourceFile.length() > 0L) { "DOC 文件为空或不存在" }
-        require(sourceFile.length() <= MAX_LEGACY_DOC_BYTES) {
-            "旧版 DOC 文件体积超过 64MB 安全上限，建议先在电脑端另存为 DOCX 后再转换"
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) {
+            throw ConversionException(ConversionError.SourceMissing)
+        }
+        if (sourceFile.length() > MAX_LEGACY_DOC_BYTES) {
+            throw ConversionException(ConversionError.FileSizeLimitExceeded("64 MB"))
         }
         val bytes = sourceFile.readBytes()
 
         if (Ole2CompoundFile.hasMagic(bytes)) {
             val container = Ole2CompoundFile.open(bytes)
-                ?: throw IllegalArgumentException("OLE2 DOC 容器损坏或无法读取")
+                ?: throw ConversionException(ConversionError.CorruptedFile)
             val rawText = extractTextFromOle2Word(container)
             val textBlocks = plainTextToBlocks(rawText)
             val embeddedImages = extractEmbeddedImagesFromOle2(container)
             val blocks = textBlocks + embeddedImages
-            require(blocks.isNotEmpty()) { "DOC 文档中未检测到可提取的正文内容" }
+            if (blocks.isEmpty()) {
+                throw ConversionException(ConversionError.EmptyDocument)
+            }
             return blocks
         }
 
@@ -74,7 +80,9 @@ internal object LegacyDocParser {
         }
 
         val blocks = plainTextToBlocks(extracted)
-        require(blocks.isNotEmpty()) { "DOC 文件无法识别或不包含可读文本" }
+        if (blocks.isEmpty()) {
+            throw ConversionException(ConversionError.EmptyDocument)
+        }
         return blocks
     }
 
@@ -85,15 +93,17 @@ internal object LegacyDocParser {
 
     private fun extractTextFromOle2Word(container: Ole2CompoundFile): String {
         val wordDoc = container.readStream("WordDocument")
-            ?: throw IllegalArgumentException("该 OLE2 文件不是有效的 Word (.doc) 文档")
-        require(wordDoc.size >= 0x40) { "WordDocument 流头损坏或过短" }
+            ?: throw ConversionException(ConversionError.CorruptedFile)
+        if (wordDoc.size < 0x40) {
+            throw ConversionException(ConversionError.CorruptedFile)
+        }
 
         val wBuf = ByteBuffer.wrap(wordDoc).order(ByteOrder.LITTLE_ENDIAN)
         val nFib = wBuf.getShort(0x02).toInt() and 0xFFFF
         val lid = wBuf.getShort(0x06).toInt() and 0xFFFF
         val flags = wBuf.getShort(0x0A).toInt() and 0xFFFF
         if ((flags and 0x0100) != 0) {
-            throw UnsupportedOperationException("该 DOC 文档已加密，暂不支持解析受密码保护的旧版 Word")
+            throw ConversionException(ConversionError.PasswordRequired)
         }
 
         val tableStreamName = if ((flags and 0x0200) != 0) "1Table" else "0Table"

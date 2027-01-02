@@ -4,14 +4,12 @@ import android.app.PendingIntent
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import androidx.annotation.RequiresApi
 
 /**
  * Android Quick Settings Tile ("OmniFormat 快转"):
  * Pull down the notification shade from any app and tap once to jump straight into OmniFormat's
  * offline file picker.
  */
-@RequiresApi(Build.VERSION_CODES.N)
 class OmniQuickImportTileService : TileService() {
 
     override fun onStartListening() {

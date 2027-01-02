@@ -1,0 +1,5 @@
+- 新增 full/foss 双风味：foss 零联网权限、无 ML Kit/junrar；full 内置 SHA-256 与签名证书校验的应用内更新
+- 适配 Android 16（targetSdk 36）、预测性返回、AGP 9 newDsl 与 Configuration Cache
+- 新增纯开源 PDF 高级编辑、音视频多段拆分与抽帧、ZXing 二维码/条码（共 38 个工作台）
+- 升级 WCAG 2.1 AA 对比度、TalkBack、48dp 热区与分应用语言
+- 完成安全、防 OOM、并发状态、隐私擦除及 V2/V3 签名加固

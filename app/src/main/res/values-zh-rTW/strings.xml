@@ -4,6 +4,7 @@
     <string name="widget_description">快速匯入轉換、離線 OCR 與 PDF 浮水印一鍵直達</string>
     <string name="widget_btn_import">快速匯入</string>
     <string name="widget_btn_ocr">離線 OCR</string>
+    <string name="widget_btn_quick_tool">快捷工具</string>
     <string name="widget_btn_watermark">PDF 浮水印</string>
     <string name="widget_idle_status">離線 93 種格式 · 隨時一鍵轉換</string>
 </resources>

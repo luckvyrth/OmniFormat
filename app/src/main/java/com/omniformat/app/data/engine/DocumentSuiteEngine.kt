@@ -15,12 +15,13 @@ import android.graphics.ImageDecoder
 import androidx.exifinterface.media.ExifInterface
 import com.omniformat.app.domain.model.A4LayoutMode
 import com.omniformat.app.domain.model.A4MarginPreset
+import com.omniformat.app.domain.model.ConversionError
+import com.omniformat.app.domain.model.ConversionException
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.OcrScript
 import com.omniformat.app.domain.model.PerspectiveQuad
 import com.omniformat.app.domain.model.QualityPreset
 import com.omniformat.app.domain.model.ScanEnhanceMode
-import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -28,13 +29,13 @@ import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
 import java.io.File
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -583,7 +584,9 @@ object DocumentImageMath {
         width: Int,
         height: Int
     ): CutoutResult? {
-        require(width > 0 && height > 0 && pixels.size >= width * height) { "签名图片尺寸无效" }
+        if (width <= 0 || height <= 0 || pixels.size < width * height) {
+            throw ConversionException(ConversionError.SignatureInvalid("invalid dimensions"))
+        }
         val (bgGrid, gw, gh) = estimatePaperIlluminationGrid(pixels, width, height)
         val out = IntArray(width * height)
         var minX = width
@@ -673,12 +676,8 @@ class DocumentSuiteEngine @Inject constructor(
     private val specializedDocumentEngine: SpecializedDocumentEngine,
     private val offlineOcrEngine: OfflineOcrEngine
 ) {
-    private val pdfBoxReady = AtomicBoolean(false)
-
     private fun ensurePdfBoxInitialized() {
-        if (pdfBoxReady.compareAndSet(false, true)) {
-            PDFBoxResourceLoader.init(context.applicationContext)
-        }
+        PdfBoxInitializer.ensureReady(context)
     }
 
     /**
@@ -781,7 +780,9 @@ class DocumentSuiteEngine @Inject constructor(
         onStatusDetail: ((String?) -> Unit)? = null,
         onProgress: (Float) -> Unit
     ): String? = withContext(Dispatchers.IO) {
-        require(sources.isNotEmpty()) { "未找到待增强的文档或图片" }
+        if (sources.isEmpty()) {
+            throw ConversionException(ConversionError.NotEnoughInputs)
+        }
         ensurePdfBoxInitialized()
         onProgress(0.05f)
 
@@ -797,8 +798,12 @@ class DocumentSuiteEngine @Inject constructor(
         }
 
         val totalPages = countTotalVisualPages(sources)
-        require(totalPages > 0) { "输入文件不含有效页面" }
-        require(totalPages <= MAX_SCAN_PAGES) { "单次扫描增强最多支持 $MAX_SCAN_PAGES 页，请分批处理" }
+        if (totalPages <= 0) {
+            throw ConversionException(ConversionError.EmptyDocument)
+        }
+        if (totalPages > MAX_SCAN_PAGES) {
+            throw ConversionException(ConversionError.FileSizeLimitExceeded("$MAX_SCAN_PAGES pages"))
+        }
 
         val tempDir = File(context.cacheDir, "scan_enhance_${UUID.randomUUID()}").apply { mkdirs() }
         try {
@@ -809,7 +814,7 @@ class DocumentSuiteEngine @Inject constructor(
                 streamSourceBitmaps(sources, maxSide) { rawBmp ->
                     ensureActive()
                     pageIdx++
-                    onStatusDetail?.invoke("增强 $pageIdx / $totalPages")
+                    onStatusDetail?.invoke("Scan $pageIdx / $totalPages")
                     val pageQuad = if (pageIdx == 1) perspectiveQuad else PerspectiveQuad.FULL
                     val enhanced = enhanceDocumentBitmap(rawBmp, mode, contrastBoost, pageQuad)
                     try {
@@ -841,7 +846,7 @@ class DocumentSuiteEngine @Inject constructor(
                     streamSourceBitmaps(sources, maxSide) { rawBmp ->
                         ensureActive()
                         pageIdx++
-                        onStatusDetail?.invoke("增强 $pageIdx / $totalPages")
+                        onStatusDetail?.invoke("Scan $pageIdx / $totalPages")
                         val pageQuad = if (pageIdx == 1) perspectiveQuad else PerspectiveQuad.FULL
                         val enhanced = enhanceDocumentBitmap(rawBmp, mode, contrastBoost, pageQuad)
                         try {
@@ -907,7 +912,7 @@ class DocumentSuiteEngine @Inject constructor(
                     streamSourceBitmaps(sources, maxSide) { rawBmp ->
                         ensureActive()
                         pageIdx++
-                        onStatusDetail?.invoke("增强 $pageIdx / $totalPages")
+                        onStatusDetail?.invoke("Scan $pageIdx / $totalPages")
                         val pageQuad = if (pageIdx == 1) perspectiveQuad else PerspectiveQuad.FULL
                         val enhanced = enhanceDocumentBitmap(rawBmp, mode, contrastBoost, pageQuad)
                         try {
@@ -951,7 +956,9 @@ class DocumentSuiteEngine @Inject constructor(
         onStatusDetail: ((String?) -> Unit)? = null,
         onProgress: (Float) -> Unit
     ): String? = withContext(Dispatchers.IO) {
-        require(sources.isNotEmpty()) { "请先添加至少 1 份发票或证件图片" }
+        if (sources.isEmpty()) {
+            throw ConversionException(ConversionError.NotEnoughInputs)
+        }
         ensurePdfBoxInitialized()
         onProgress(0.05f)
 
@@ -978,8 +985,12 @@ class DocumentSuiteEngine @Inject constructor(
 
             val spec = DocumentImageMath.computeA4PageLayout(mode, marginPreset)
             val totalItems = countTotalVisualPages(resolvedSources)
-            require(totalItems > 0) { "未检测到可排版的有效页面" }
-            require(totalItems <= MAX_A4_ITEMS) { "单次 A4 合拼最多支持 $MAX_A4_ITEMS 项" }
+            if (totalItems <= 0) {
+                throw ConversionException(ConversionError.EmptyDocument)
+            }
+            if (totalItems > MAX_A4_ITEMS) {
+                throw ConversionException(ConversionError.FileSizeLimitExceeded("$MAX_A4_ITEMS items"))
+            }
 
             val itemMaxSide = when (quality) {
                 QualityPreset.FAST_COMPRESS -> 1400
@@ -1084,7 +1095,7 @@ class DocumentSuiteEngine @Inject constructor(
                             val slot = spec.slots[slotCursor]
                             slotCursor++
                             processed++
-                            onStatusDetail?.invoke("A4 排版 $processed / $totalItems")
+                            onStatusDetail?.invoke("A4 $processed / $totalItems")
 
                             // Auto-rotate portrait ID card photos to landscape so 85.6×54mm fills cleanly
                             val oriented = if (spec.autoRotatePortraitToLandscape && rawBmp.height > rawBmp.width) {
@@ -1183,8 +1194,10 @@ class DocumentSuiteEngine @Inject constructor(
                     ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                         PdfRenderer(pfd).use { it.pageCount }
                     }
+                } catch (cancel: CancellationException) {
+                    throw cancel
                 } catch (e: SecurityException) {
-                    throw IllegalArgumentException("该 PDF 文件已加密，请先使用「PDF 加密与解密」解除密码后再处理", e)
+                    throw ConversionException(ConversionError.PasswordRequired, e)
                 } catch (_: Exception) {
                     0
                 }
@@ -1216,7 +1229,7 @@ class DocumentSuiteEngine @Inject constructor(
                 }
             } else {
                 val bmp = decodeImageBounded(file, maxSidePx)
-                    ?: throw IllegalArgumentException("无法解码图片：${file.name}")
+                    ?: throw ConversionException(ConversionError.CodecFailure("image decode failed (${file.name})"))
                 try {
                     onPageBitmap(bmp)
                 } finally {
@@ -1242,24 +1255,20 @@ class DocumentSuiteEngine @Inject constructor(
 
     private fun decodeImageBounded(file: File, maxSidePx: Int): Bitmap? {
         if (!file.exists()) return null
-        val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            runCatching {
-                val source = ImageDecoder.createSource(file)
-                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    val longest = max(info.size.width, info.size.height)
-                    if (longest > maxSidePx && longest > 0) {
-                        val ratio = maxSidePx.toFloat() / longest.toFloat()
-                        decoder.setTargetSize(
-                            (info.size.width * ratio).roundToInt().coerceAtLeast(1),
-                            (info.size.height * ratio).roundToInt().coerceAtLeast(1)
-                        )
-                    }
+        val decoded = runCatching {
+            val source = ImageDecoder.createSource(file)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val longest = max(info.size.width, info.size.height)
+                if (longest > maxSidePx && longest > 0) {
+                    val ratio = maxSidePx.toFloat() / longest.toFloat()
+                    decoder.setTargetSize(
+                        (info.size.width * ratio).roundToInt().coerceAtLeast(1),
+                        (info.size.height * ratio).roundToInt().coerceAtLeast(1)
+                    )
                 }
-            }.getOrNull()
-        } else {
-            null
-        }
+            }
+        }.getOrNull()
         val base = decoded ?: run {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)

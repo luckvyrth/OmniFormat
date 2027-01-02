@@ -37,8 +37,12 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -72,6 +76,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -367,11 +374,7 @@ fun PrivacyRedactOptionsPanel(
             }
             val normFrac = ((brushDraft - 0.015f) / (0.120f - 0.015f)).coerceIn(0f, 1f)
             val dotDiameterDp = (6f + normFrac * 13f).dp
-            val dotColor = if (omniColors.isDuotoneTheme) {
-                MaterialTheme.colorScheme.onPrimaryContainer
-            } else {
-                MaterialTheme.colorScheme.primary
-            }
+            val dotColor = omniColors.accentInk
             val sizeLabel = when {
                 kotlin.math.abs(brushDraft - 0.028f) <= 0.002f -> rc.redactBrushThin
                 kotlin.math.abs(brushDraft - 0.050f) <= 0.002f -> rc.redactBrushMedium
@@ -451,30 +454,46 @@ fun PrivacyRedactOptionsPanel(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (zoomScale > 1.03f) {
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                                .clickable {
-                                    zoomScale = 1f
-                                    panOffset = Offset.Zero
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        val zoomResetShape = remember(omniColors.cardCornerRadiusDp) {
+                            squircleShape(
+                                resolveAdaptiveTileCornerDp(
+                                    omniColors.cardCornerRadiusDp,
+                                    ratio = 0.48f,
+                                    minDp = 8f,
+                                    maxDp = 12f
+                                )
+                            )
+                        }
+                        Box(
+                            modifier = Modifier.omniMinTouchTarget(),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = OmniUiIcons.RestartAlt,
-                                contentDescription = rc.redactZoomReset,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = String.format(Locale.ROOT, "%.1f×", zoomScale),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(zoomResetShape)
+                                    .background(omniColors.accentContainer)
+                                    .border(0.7.dp, omniColors.accentOutline, zoomResetShape)
+                                    .clickable(role = Role.Button) {
+                                        zoomScale = 1f
+                                        panOffset = Offset.Zero
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = OmniUiIcons.RestartAlt,
+                                    contentDescription = rc.redactZoomReset,
+                                    tint = omniColors.accentInk,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = String.format(Locale.ROOT, "%.1f×", zoomScale),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = omniColors.accentInk
+                                )
+                            }
                         }
                     }
                     IconButton(
@@ -483,7 +502,7 @@ fun PrivacyRedactOptionsPanel(
                             onUndoOp()
                         },
                         enabled = ops.isNotEmpty(),
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.omniMinTouchTarget()
                     ) {
                         Icon(
                             imageVector = OmniUiIcons.Undo,
@@ -497,7 +516,7 @@ fun PrivacyRedactOptionsPanel(
                             onClearPageOps(safePage)
                         },
                         enabled = currentPageOps.isNotEmpty(),
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.omniMinTouchTarget()
                     ) {
                         Icon(
                             imageVector = OmniUiIcons.DeleteOutline,
@@ -728,7 +747,7 @@ fun PrivacyRedactOptionsPanel(
                     IconButton(
                         onClick = { onChangePageIndex((safePage - 1).coerceAtLeast(0)) },
                         enabled = safePage > 0,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.omniMinTouchTarget()
                     ) {
                         Icon(imageVector = OmniBrandIcons.ActionChevronLeft, contentDescription = null)
                     }
@@ -742,7 +761,7 @@ fun PrivacyRedactOptionsPanel(
                     IconButton(
                         onClick = { onChangePageIndex((safePage + 1).coerceAtMost(pageCount - 1)) },
                         enabled = safePage < pageCount - 1,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.omniMinTouchTarget()
                     ) {
                         Icon(imageVector = OmniBrandIcons.ActionChevronRight, contentDescription = null)
                     }
@@ -776,21 +795,9 @@ fun MetadataScrubScopeCard(
     val shape = remember(omniColors.cardCornerRadiusDp) {
         squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, maxDp = 16f))
     }
-    val accent = if (omniColors.isDuotoneTheme) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.primary
-    }
-    val badgeBg = if (omniColors.isDuotoneTheme) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-    }
-    val badgeFg = if (omniColors.isDuotoneTheme) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.primary
-    }
+    val accent = omniColors.accentInk
+    val badgeBg = omniColors.accentContainer
+    val badgeFg = omniColors.accentInk
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -834,7 +841,8 @@ fun MetadataScrubScopeCard(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = badgeFg,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -893,9 +901,9 @@ fun MetadataScrubScopeCard(
                                 imageVector = if (report.hasFindings) OmniUiIcons.WarningAmber else OmniUiIcons.CheckCircleOutline,
                                 contentDescription = null,
                                 tint = when {
-                                    omniColors.isDuotoneTheme -> accent
-                                    report.hasHighRisk -> MaterialTheme.colorScheme.error
+                                    report.hasHighRisk -> omniColors.dangerInk
                                     report.hasFindings -> accent
+                                    omniColors.isDuotoneTheme -> accent
                                     else -> Color(0xFF2E7D32)
                                 },
                                 modifier = Modifier.size(16.dp)
@@ -910,15 +918,15 @@ fun MetadataScrubScopeCard(
                                 modifier = Modifier.weight(1f)
                             )
                             val countBg = when {
-                                omniColors.isDuotoneTheme -> badgeBg
-                                report.hasHighRisk -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
+                                report.hasHighRisk -> omniColors.dangerContainer.copy(alpha = 0.72f)
                                 report.hasFindings -> badgeBg
+                                omniColors.isDuotoneTheme -> badgeBg
                                 else -> Color(0x1F2E7D32)
                             }
                             val countFg = when {
-                                omniColors.isDuotoneTheme -> badgeFg
-                                report.hasHighRisk -> MaterialTheme.colorScheme.error
+                                report.hasHighRisk -> omniColors.dangerInk
                                 report.hasFindings -> badgeFg
+                                omniColors.isDuotoneTheme -> badgeFg
                                 else -> Color(0xFF2E7D32)
                             }
                             Box(
@@ -936,7 +944,8 @@ fun MetadataScrubScopeCard(
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = countFg,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -947,13 +956,13 @@ fun MetadataScrubScopeCard(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 report.findings.take(10).forEach { finding ->
-                                    val chipBg = if (finding.isHighRisk && !omniColors.isDuotoneTheme) {
-                                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                                    val chipBg = if (finding.isHighRisk) {
+                                        omniColors.dangerContainer.copy(alpha = 0.45f)
                                     } else {
                                         omniColors.cardBackground
                                     }
                                     val chipBorder = if (finding.isHighRisk && !omniColors.isDuotoneTheme) {
-                                        MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
+                                        omniColors.dangerInk.copy(alpha = 0.35f)
                                     } else {
                                         omniColors.hairlineDivider
                                     }
@@ -970,9 +979,7 @@ fun MetadataScrubScopeCard(
                                             text = finding.key,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (finding.isHighRisk && !omniColors.isDuotoneTheme) {
-                                                MaterialTheme.colorScheme.error
-                                            } else accent
+                                            color = if (finding.isHighRisk) omniColors.dangerInk else accent
                                         )
                                         Text(
                                             text = finding.valuePreview,
@@ -1019,11 +1026,7 @@ fun ArchiveEntryBrowserPanel(
     val haptic = LocalHapticFeedback.current
     val tileCorner = resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, maxDp = 16f)
     val tileShape = remember(tileCorner) { squircleShape(tileCorner) }
-    val accent = if (omniColors.isDuotoneTheme) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.primary
-    }
+    val accent = omniColors.accentInk
 
     var searchQuery by remember(entries.size) { mutableStateOf("") }
     val filteredEntries = remember(entries, searchQuery) {
@@ -1067,7 +1070,7 @@ fun ArchiveEntryBrowserPanel(
                     onRefresh()
                 },
                 enabled = !isLoading,
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.omniMinTouchTarget()
             ) {
                 Icon(
                     imageVector = OmniUiIcons.Refresh,
@@ -1101,7 +1104,7 @@ fun ArchiveEntryBrowserPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(tileShape)
-                        .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f))
+                        .background(omniColors.dangerContainer)
                         .padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1109,7 +1112,7 @@ fun ArchiveEntryBrowserPanel(
                     Icon(
                         imageVector = OmniUiIcons.Lock,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
+                        tint = omniColors.dangerInk,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
@@ -1132,10 +1135,11 @@ fun ArchiveEntryBrowserPanel(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .clip(tileShape)
                                 .background(omniColors.cardBackground)
                                 .border(0.7.dp, omniColors.hairlineDivider, tileShape)
-                                .clickable {
+                                .clickable(role = Role.Button) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     action()
                                 }
@@ -1147,17 +1151,21 @@ fun ArchiveEntryBrowserPanel(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
 
                 if (entries.size > 6) {
+                    val focusManager = LocalFocusManager.current
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                         placeholder = {
                             Text(
                                 text = rc.archiveBrowserSearchHint,
@@ -1178,7 +1186,7 @@ fun ArchiveEntryBrowserPanel(
                                 IconButton(onClick = { searchQuery = "" }) {
                                     Icon(
                                         imageVector = OmniBrandIcons.ActionClose,
-                                        contentDescription = null,
+                                        contentDescription = rc.archiveBrowserClearAll,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -1189,22 +1197,24 @@ fun ArchiveEntryBrowserPanel(
                     )
                 }
 
-                val listScroll = rememberScrollState()
-                Column(
+                LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 260.dp)
                         .clip(tileShape)
                         .background(omniColors.cardBackground)
-                        .border(0.6.dp, omniColors.hairlineDivider, squircleShape(10f))
-                        .verticalScroll(listScroll)
+                        .border(0.6.dp, omniColors.hairlineDivider, tileShape)
                 ) {
-                    filteredEntries.forEachIndexed { idx, entry ->
+                    itemsIndexed(
+                        items = filteredEntries,
+                        key = { idx, entry -> "${idx}_${entry.path}" }
+                    ) { idx, entry ->
                         val checked = entry.path in selectedPaths
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
+                                .heightIn(min = 48.dp)
+                                .clickable(role = Role.Checkbox) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onToggleEntry(entry.path)
                                 }
@@ -1232,7 +1242,8 @@ fun ArchiveEntryBrowserPanel(
                                     text = UriCacheRepository.formatBytes(entry.sizeBytes),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             if (entry.canPreview) {
@@ -1241,7 +1252,7 @@ fun ArchiveEntryBrowserPanel(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onPreviewEntry(entry.path)
                                     },
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.omniMinTouchTarget()
                                 ) {
                                     Icon(
                                         imageVector = OmniUiIcons.Visibility,
@@ -1322,7 +1333,7 @@ private fun ArchiveEntryPreviewDialog(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.omniMinTouchTarget()) {
                         Icon(imageVector = OmniBrandIcons.ActionClose, contentDescription = strings.customColorCancel)
                     }
                 }
@@ -1418,7 +1429,7 @@ private fun ArchiveEntryPreviewDialog(
                         Text(
                             text = preview.message,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error
+                            color = omniColors.dangerInk
                         )
                     }
 

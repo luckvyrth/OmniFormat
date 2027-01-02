@@ -1090,4 +1090,24 @@ object OmniBrandIcons {
         arcTo(radius, radius, 0f, isMoreThanHalf = true, isPositiveArc = true, cx + radius, cy)
         close()
     }
+
+    /** W22 Offline QR & Barcode: Three crisp rounded finder squares with center matrix modules. */
+    val WfQrBarcode: ImageVector by lazy {
+        icon24("OmniWfQrBarcode") {
+            strokePath(width = 1.65f) {
+                roundedRect(4.0f, 4.0f, 10.2f, 10.2f, 1.4f)
+                roundedRect(13.8f, 4.0f, 20.0f, 10.2f, 1.4f)
+                roundedRect(4.0f, 13.8f, 10.2f, 20.0f, 1.4f)
+                hBar(14.0f, 17.0f, 13.8f)
+                vBar(14.0f, 13.8f, 20.0f)
+                hBar(17.0f, 20.0f, 16.9f)
+                hBar(17.0f, 20.0f, 20.0f)
+            }
+            fillPath {
+                circle(7.1f, 7.1f, 1.15f)
+                circle(16.9f, 7.1f, 1.15f)
+                circle(7.1f, 16.9f, 1.15f)
+            }
+        }
+    }
 }

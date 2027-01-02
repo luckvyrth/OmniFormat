@@ -15,21 +15,31 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.omniformat.app.data.io.MediaStoreOutputWriter
+import com.omniformat.app.data.io.OcrTextExportHelper
 import com.omniformat.app.data.io.UriCacheRepository
 import com.omniformat.app.data.preferences.UserPreferencesRepository
+import com.omniformat.app.data.update.AppUpdateManager
+import com.omniformat.app.domain.model.AppUpdateState
 import com.omniformat.app.domain.model.ConversionTask
 import com.omniformat.app.domain.model.ToolWorkspaceId
 import com.omniformat.app.system.OmniShortcutManager
+import com.omniformat.app.system.PerAppLocaleSync
+import com.omniformat.app.ui.components.OmniAboutConfig
+import com.omniformat.app.ui.home.HomePlatformActions
 import com.omniformat.app.ui.home.HomeScreen
 import com.omniformat.app.ui.home.HomeViewModel
+import com.omniformat.app.ui.home.OmniRoute
 import com.omniformat.app.ui.theme.OmniFormatTheme
 import com.omniformat.app.ui.theme.stringsForLanguage
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -44,6 +54,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var userPreferencesRepository: UserPreferencesRepository
 
+    @Inject
+    lateinit var appUpdateManager: AppUpdateManager
+
     private enum class PickerTarget { HOME, TOOL, PIPELINE }
     private val viewModel: HomeViewModel by viewModels()
     private val pendingQuickImportTrigger = mutableStateOf(0)
@@ -51,6 +64,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        syncLanguageFromSystemIfNeeded()
+        savedInstanceState?.getString(KEY_PENDING_PICKER_TARGET)
+            ?.let { runCatching { PickerTarget.valueOf(it) }.getOrNull() }
+            ?.let { pendingPickerTarget = it }
         enableEdgeToEdge()
         requestHighRefreshRate()
         if (savedInstanceState == null) {
@@ -65,10 +82,14 @@ class MainActivity : ComponentActivity() {
             ) { uris ->
                 val target = pendingPickerTarget
                 pendingPickerTarget = PickerTarget.HOME
+                val state = viewModel.uiState.value
+                val hasPipelineTarget = state.pipeline.activePipelineForRun != null ||
+                    state.secondaryRoutes.any { it is OmniRoute.PipelineRunner }
                 when {
-                    target == PickerTarget.PIPELINE && viewModel.uiState.value.activePipelineForRun != null ->
+                    target == PickerTarget.PIPELINE && hasPipelineTarget ->
                         viewModel.stagePipelineUris(uris)
-                    target == PickerTarget.TOOL && viewModel.uiState.value.activeToolWorkspace != null ->
+                    target == PickerTarget.PIPELINE -> Unit
+                    target == PickerTarget.TOOL && state.workspace.activeToolWorkspace != null ->
                         viewModel.appendToolUris(uris)
                     else -> viewModel.importUris(uris)
                 }
@@ -121,7 +142,7 @@ class MainActivity : ComponentActivity() {
                 if (granted) {
                     viewModel.startActiveConversion()
                 } else {
-                    val s = stringsForLanguage(viewModel.uiState.value.appLanguage)
+                    val s = stringsForLanguage(viewModel.uiState.value.appearance.appLanguage)
                     viewModel.showBannerMessage(s.bannerNeedStoragePerm)
                 }
             }
@@ -165,40 +186,48 @@ class MainActivity : ComponentActivity() {
             ) {
                 OmniFormatHomeHost(
                     viewModel = viewModel,
-                    onImportClick = {
-                        pendingPickerTarget = PickerTarget.HOME
-                        viewModel.setPendingPreferredTarget(null)
-                        safPickerLauncher.launch(arrayOf("*/*"))
-                    },
-                    onImportWithMimeTypes = { mimes, preferredTarget ->
-                        pendingPickerTarget = PickerTarget.HOME
-                        viewModel.setPendingPreferredTarget(preferredTarget)
-                        safPickerLauncher.launch(mimes)
-                    },
-                    onStartConversion = launchConversionWithPermissions,
-                    onShareTask = ::shareConvertedTask,
-                    onOpenTask = ::openConvertedTask,
-                    onPickToolFiles = { mimes ->
-                        pendingPickerTarget = PickerTarget.TOOL
-                        safPickerLauncher.launch(mimes)
-                    },
-                    onPickPipelineFiles = { mimes ->
-                        pendingPickerTarget = PickerTarget.PIPELINE
-                        safPickerLauncher.launch(mimes)
-                    },
-                    onPickToolFolder = {
-                        val initialDocumentsUri = android.provider.DocumentsContract.buildDocumentUri(
-                            "com.android.externalstorage.documents",
-                            "primary:Documents"
-                        )
-                        folderPickerLauncher.launch(initialDocumentsUri)
-                    },
-                    onPickToolSignaturePhoto = {
-                        signaturePhotoPickerLauncher.launch(arrayOf("image/*"))
-                    },
-                    onPickBackupImport = {
-                        backupImportPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
-                    }
+                    platformActions = HomePlatformActions(
+                        onImportClick = {
+                            pendingPickerTarget = PickerTarget.HOME
+                            viewModel.setPendingPreferredTarget(null)
+                            safPickerLauncher.launch(arrayOf("*/*"))
+                        },
+                        onImportWithMimeTypes = { mimes, preferredTarget ->
+                            pendingPickerTarget = PickerTarget.HOME
+                            viewModel.setPendingPreferredTarget(preferredTarget)
+                            safPickerLauncher.launch(mimes)
+                        },
+                        onStartConversion = launchConversionWithPermissions,
+                        onShareTask = ::shareConvertedTask,
+                        onOpenTask = ::openConvertedTask,
+                        onBatchShareTasks = ::shareConvertedTasksBatch,
+                        onBatchZipShareTasks = ::zipAndShareConvertedTasksBatch,
+                        onShareOcrText = ::shareOcrText,
+                        onPickToolFiles = { mimes ->
+                            pendingPickerTarget = PickerTarget.TOOL
+                            safPickerLauncher.launch(mimes)
+                        },
+                        onPickPipelineFiles = { mimes ->
+                            pendingPickerTarget = PickerTarget.PIPELINE
+                            safPickerLauncher.launch(mimes)
+                        },
+                        onPickToolFolder = {
+                            val initialDocumentsUri = android.provider.DocumentsContract.buildDocumentUri(
+                                "com.android.externalstorage.documents",
+                                "primary:Documents"
+                            )
+                            folderPickerLauncher.launch(initialDocumentsUri)
+                        },
+                        onPickToolSignaturePhoto = {
+                            signaturePhotoPickerLauncher.launch(arrayOf("image/*"))
+                        },
+                        onPickBackupImport = {
+                            backupImportPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                        },
+                        onInstallUpdateApk = ::installVerifiedUpdateApk,
+                        onGrantUpdateInstallPermission = ::openUnknownSourcesSettings,
+                        onOpenUpdateReleaseInBrowser = ::openUpdateReleaseInBrowser
+                    )
                 )
             }
         }
@@ -207,165 +236,39 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun OmniFormatHomeHost(
         viewModel: HomeViewModel,
-        onImportClick: () -> Unit,
-        onImportWithMimeTypes: (Array<String>, com.omniformat.app.domain.model.FileFormat?) -> Unit,
-        onStartConversion: () -> Unit,
-        onShareTask: (ConversionTask) -> Unit,
-        onOpenTask: (ConversionTask) -> Unit,
-        onPickToolFiles: (Array<String>) -> Unit,
-        onPickPipelineFiles: (Array<String>) -> Unit,
-        onPickToolFolder: () -> Unit,
-        onPickToolSignaturePhoto: () -> Unit,
-        onPickBackupImport: () -> Unit
+        platformActions: HomePlatformActions
     ) {
         val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+        val onAction = remember(viewModel) { viewModel::dispatch }
         HomeScreen(
             uiState = uiState,
             activeTasksFlow = viewModel.activeTasks,
-            onSelectTab = viewModel::selectTab,
-            onImportClick = onImportClick,
-            onImportWithMimeTypes = onImportWithMimeTypes,
-            onSelectLanguage = viewModel::selectAppLanguage,
-            onSelectThemeMode = viewModel::selectThemeMode,
-            onToggleDynamicColor = viewModel::toggleDynamicColor,
-            onSelectAccentPreset = viewModel::selectAccentPreset,
-            onSelectColorStyle = viewModel::selectColorStyle,
-            onSelectCustomAccentColor = viewModel::selectCustomAccentColor,
-            onSelectDuotonePreset = viewModel::selectDuotonePreset,
-            onToggleDuotoneSwap = viewModel::toggleDuotoneSwap,
-            onSwitchToSingleColorTheme = viewModel::switchToSingleColorTheme,
-            onSwitchToDuotoneTheme = viewModel::switchToDuotoneTheme,
-            onSelectLiquidGlassLevel = viewModel::selectLiquidGlassLevel,
-            onChangeCornerRadius = viewModel::updateCornerRadius,
-            onSelectTileStyle = viewModel::selectTileStyle,
-            onSelectSliderStyle = viewModel::selectSliderStyle,
-            onSaveOutputSubfolder = viewModel::saveOutputSubfolder,
-            onToggleWidgetHideFilename = viewModel::setWidgetHideFilename,
-            onClearCache = viewModel::clearCache,
-            onClearHistory = viewModel::clearHistoryRecords,
-            onSelectTargetFormat = viewModel::selectTargetFormat,
-            onSelectExtractArchive = viewModel::selectHomeExtractArchive,
-            onChangeCustomOutputName = viewModel::updateHomeCustomOutputName,
-            onChangeArchivePassword = viewModel::updateHomeArchivePassword,
-            onUpdateHomeImageEditOptions = viewModel::updateHomeImageEditOptions,
-            onToggleHomeScannedPdfOcr = viewModel::toggleHomeScannedPdfOcr,
-            onSelectHomeOcrScript = viewModel::selectHomeOcrScript,
-            onSelectQuality = viewModel::selectQuality,
-            onStartConversion = onStartConversion,
-            onDismissConfigSheet = viewModel::dismissConfigSheet,
-            onExpandQuickShareToFullConfig = viewModel::expandQuickShareToFullConfig,
-            onApplyQuickShareRecipe = viewModel::openPendingQuickShareInRecipe,
-            onApplyQuickSharePipeline = viewModel::applyQuickSharePipeline,
-            onDeleteTask = viewModel::deleteHistoryTask,
-            onBatchDeleteTasks = viewModel::deleteHistoryTasks,
-            onBatchShareTasks = ::shareConvertedTasksBatch,
-            onBatchZipShareTasks = ::zipAndShareConvertedTasksBatch,
-            onCancelTask = viewModel::cancelActiveTask,
-            onShareTask = onShareTask,
-            onOpenTask = onOpenTask,
-            onRenameTask = viewModel::renameCompletedTask,
-            onRetryTask = viewModel::retryFailedTask,
-            onContinueTaskGeneral = viewModel::continueTaskToGeneralConvert,
-            onContinueTaskWorkspace = viewModel::continueTaskToWorkspace,
-            onContinueTaskPipeline = viewModel::continueTaskToPipeline,
-            onInspectTaskFile = viewModel::inspectTaskFile,
-            onDismissFileInspection = viewModel::dismissFileInspection,
-            onBannerShown = viewModel::clearBannerMessage,
-            onOpenToolWorkspace = viewModel::openToolWorkspace,
-            onOpenRecipe = viewModel::openRecipe,
-            onDeleteRecipe = viewModel::deleteCustomRecipe,
-            onSaveWorkspaceAsRecipe = viewModel::saveCurrentWorkspaceAsRecipe,
-            onOpenPipeline = viewModel::openPipelineRunner,
-            onDeletePipeline = viewModel::deleteCustomPipeline,
-            onOpenPipelineBuilder = viewModel::openPipelineBuilder,
-            onDismissPipelineBuilder = viewModel::dismissPipelineBuilder,
-            onSaveCustomPipeline = viewModel::saveCustomPipeline,
-            onDismissPipelineRunner = viewModel::dismissPipelineRunner,
-            onPickPipelineFiles = onPickPipelineFiles,
-            onRemovePipelineStagedFile = viewModel::removePipelineStagedFile,
-            onRunActivePipeline = viewModel::runActivePipeline,
-            onOpenBackupExport = viewModel::openBackupExportSheet,
-            onDismissBackupExport = viewModel::dismissBackupExportSheet,
-            onConfirmBackupExport = viewModel::exportOfflineBackup,
-            onPickBackupImport = onPickBackupImport,
-            onConfirmBackupPassword = viewModel::confirmEncryptedBackupRestore,
-            onDismissBackupPassword = viewModel::dismissBackupPasswordDialog,
-            onCloseToolWorkspace = viewModel::closeToolWorkspace,
-            onPickToolFiles = onPickToolFiles,
-            onPickToolFolder = onPickToolFolder,
-            onRemoveToolFile = viewModel::removeToolStagedFile,
-            onMoveToolFile = viewModel::moveToolStagedFile,
-            onClearToolFiles = viewModel::clearToolStagedFiles,
-            onSelectToolTarget = viewModel::selectToolTarget,
-            onSelectToolQuality = viewModel::selectToolQuality,
-            onChangeToolCustomOutputName = viewModel::updateToolCustomOutputName,
-            onChangeToolArchivePassword = viewModel::updateToolArchivePassword,
-            onUpdateToolImageEditOptions = viewModel::updateToolImageEditOptions,
-            onSelectToolStitchOrientation = viewModel::selectToolStitchOrientation,
-            onSelectToolPdfSplitMode = viewModel::selectToolPdfSplitMode,
-            onChangeToolPdfSplitRange = viewModel::updateToolPdfSplitRange,
-            onChangeToolPdfSplitChunkSize = viewModel::updateToolPdfSplitChunkSize,
-            onRotateToolPdfPage = viewModel::rotateToolPdfPage,
-            onMoveToolPdfPage = viewModel::moveToolPdfPage,
-            onDeleteToolPdfPage = viewModel::deleteToolPdfPage,
-            onRestoreAllToolPdfPages = viewModel::restoreAllToolPdfPages,
-            onSelectToolPdfUnlockMode = viewModel::selectToolPdfUnlockMode,
-            onUpdateToolPdfWatermarkOptions = viewModel::updateToolPdfWatermarkOptions,
-            onSelectToolVideoTargetHeight = viewModel::selectToolVideoTargetHeight,
-            onChangeToolVideoTargetSizeMb = viewModel::updateToolVideoTargetSizeMb,
-            onSelectToolVideoSubtitleBurnIn = viewModel::selectToolVideoSubtitleBurnIn,
-            onChangeToolMediaTrimRange = viewModel::updateToolMediaTrimRange,
-            onSelectToolMediaTrimAccurate = viewModel::selectToolMediaTrimAccurate,
-            onChangeToolAnimatedFps = viewModel::updateToolAnimatedFps,
-            onChangeToolAnimatedMaxWidth = viewModel::updateToolAnimatedMaxWidth,
-            onChangeToolMediaSpeed = viewModel::updateToolMediaSpeed,
-            onChangeToolMediaVolume = viewModel::updateToolMediaVolumePercent,
-            onChangeToolAudioFadeIn = viewModel::updateToolAudioFadeInSec,
-            onChangeToolAudioFadeOut = viewModel::updateToolAudioFadeOutSec,
-            onToggleToolAudioNormalizeLoudness = viewModel::toggleToolAudioNormalizeLoudness,
-            onToggleToolAudioDenoise = viewModel::toggleToolAudioDenoise,
-            onSelectToolVideoRotation = viewModel::selectToolVideoRotation,
-            onSelectToolVideoCropAspect = viewModel::selectToolVideoCropAspect,
-            onSelectToolPdfPageNumberFormat = viewModel::selectToolPdfPageNumberFormat,
-            onSelectToolPdfPageNumberPosition = viewModel::selectToolPdfPageNumberPosition,
-            onChangeToolPdfPageNumberFontSize = viewModel::updateToolPdfPageNumberFontSize,
-            onChangeToolPdfPageNumberMarginPt = viewModel::updateToolPdfPageNumberMarginPt,
-            onToggleToolPdfPageNumberSkipFirst = viewModel::toggleToolPdfPageNumberSkipFirst,
-            onSelectToolImageGridMode = viewModel::selectToolImageGridMode,
-            onToggleToolScannedPdfOcr = viewModel::toggleToolScannedPdfOcr,
-            onSelectToolOcrScript = viewModel::selectToolOcrScript,
-            onSelectToolScanEnhanceMode = viewModel::selectToolScanEnhanceMode,
-            onChangeToolScanContrastBoost = viewModel::updateToolScanContrastBoost,
-            onUpdateToolScanPerspectiveQuad = viewModel::updateToolScanPerspectiveQuad,
-            onSelectToolA4LayoutMode = viewModel::selectToolA4LayoutMode,
-            onSelectToolA4MarginPreset = viewModel::selectToolA4MarginPreset,
-            onToggleToolA4ShowCutLines = viewModel::toggleToolA4ShowCutLines,
-            onChangeToolA4WatermarkText = viewModel::updateToolA4WatermarkText,
-            onChangeToolPdfSignPageIndex = viewModel::updateToolPdfSignPageIndex,
-            onSelectToolPdfSignScope = viewModel::selectToolPdfSignScope,
-            onSelectToolPdfSignDateFormat = viewModel::selectToolPdfSignDateFormat,
-            onUpdateToolPdfSignPlacement = viewModel::updateToolPdfSignPlacement,
-            onChangeToolPdfSignWidthRatio = viewModel::updateToolPdfSignWidthRatio,
-            onToolPdfSignImageSaved = viewModel::setToolPdfSignImagePath,
-            onSelectSavedSignature = viewModel::selectSavedSignature,
-            onDeleteSavedSignature = viewModel::deleteSavedSignature,
-            onPickToolSignaturePhoto = onPickToolSignaturePhoto,
-            onSelectToolRedactionStyle = viewModel::selectToolRedactionStyle,
-            onSelectToolRedactionToolMode = viewModel::selectToolRedactionToolMode,
-            onSelectToolRedactionBrushWidth = viewModel::selectToolRedactionBrushWidth,
-            onChangeToolRedactionPageIndex = viewModel::updateToolRedactionPageIndex,
-            onAddToolRedactionBox = viewModel::addToolRedactionBox,
-            onAddToolRedactionStroke = viewModel::addToolRedactionStroke,
-            onUndoToolRedactionOp = viewModel::undoToolRedactionOp,
-            onClearToolRedactionPageOps = viewModel::clearToolRedactionPageOps,
-            onToggleToolArchiveEntry = viewModel::toggleToolArchiveEntry,
-            onSelectAllToolArchiveEntries = viewModel::selectAllToolArchiveEntries,
-            onClearAllToolArchiveEntries = viewModel::clearAllToolArchiveEntries,
-            onRefreshToolArchiveEntries = viewModel::refreshToolArchiveEntries,
-            onPreviewToolArchiveEntry = viewModel::previewToolArchiveEntry,
-            onDismissToolArchivePreview = viewModel::dismissToolArchivePreview,
-            onStartToolConversion = onStartConversion
+            onAction = onAction,
+            platformActions = platformActions
         )
+    }
+
+    override fun onResume() {
+        super.onResume()
+        syncLanguageFromSystemIfNeeded()
+        viewModel.refreshInstallPermissionState { apkFile ->
+            runCatching {
+                startActivity(appUpdateManager.buildInstallApkIntent(apkFile))
+            }
+        }
+    }
+
+    private fun syncLanguageFromSystemIfNeeded() {
+        PerAppLocaleSync.resolveSystemOverride(this)?.let { systemLang ->
+            if (systemLang != userPreferencesRepository.getAppLanguage()) {
+                viewModel.syncLanguageFromSystem(systemLang)
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_PENDING_PICKER_TARGET, pendingPickerTarget.name)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -423,31 +326,29 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestHighRefreshRate() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            runCatching {
-                val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    this.display
-                } else {
-                    @Suppress("DEPRECATION")
-                    windowManager.defaultDisplay
-                } ?: return
-                val currentMode = display.mode
-                val bestMode = display.supportedModes
-                    .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
-                    .maxByOrNull { it.refreshRate }
-                    ?: display.supportedModes.maxByOrNull { it.refreshRate }
-                if (bestMode != null) {
-                    val params = window.attributes
-                    params.preferredDisplayModeId = bestMode.modeId
-                    params.preferredRefreshRate = bestMode.refreshRate
-                    window.attributes = params
-                }
+        runCatching {
+            val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                this.display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val currentMode = display.mode
+            val bestMode = display.supportedModes
+                .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+                ?: display.supportedModes.maxByOrNull { it.refreshRate }
+            if (bestMode != null) {
+                val params = window.attributes
+                params.preferredDisplayModeId = bestMode.modeId
+                params.preferredRefreshRate = bestMode.refreshRate
+                window.attributes = params
             }
         }
     }
 
     private fun shareConvertedTask(task: ConversionTask) {
-        val s = stringsForLanguage(viewModel.uiState.value.appLanguage)
+        val s = stringsForLanguage(viewModel.uiState.value.appearance.appLanguage)
         val uriString = task.outputUriString
         if (uriString.isNullOrBlank()) {
             viewModel.showBannerMessage(s.bannerNoOutputUri)
@@ -462,7 +363,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun shareConvertedTasksBatch(tasks: List<ConversionTask>) {
-        val s = stringsForLanguage(viewModel.uiState.value.appLanguage)
+        val s = stringsForLanguage(viewModel.uiState.value.appearance.appLanguage)
         val intent = outputWriter.buildMultiShareIntent(tasks)
         if (intent == null) {
             viewModel.showBannerMessage(s.bannerNoOutputUri)
@@ -476,7 +377,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun zipAndShareConvertedTasksBatch(tasks: List<ConversionTask>, onDone: () -> Unit) {
-        val s = stringsForLanguage(viewModel.uiState.value.appLanguage)
+        val s = stringsForLanguage(viewModel.uiState.value.appearance.appLanguage)
         lifecycleScope.launch {
             try {
                 val intent = outputWriter.buildBatchZipShareIntent(tasks)
@@ -497,8 +398,60 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun shareOcrText(baseName: String, text: String) {
+        val s = stringsForLanguage(viewModel.uiState.value.appearance.appLanguage)
+        lifecycleScope.launch {
+            val shareIntent = runCatching {
+                withContext(Dispatchers.IO) {
+                    OcrTextExportHelper.buildShareIntent(this@MainActivity, text, baseName)
+                }
+            }.getOrElse {
+                viewModel.showBannerMessage(s.bannerCannotShare)
+                return@launch
+            }
+            runCatching {
+                startActivity(Intent.createChooser(shareIntent, s.bannerShareChooserTitle))
+            }.onFailure {
+                viewModel.showBannerMessage(s.bannerCannotShare)
+            }
+        }
+    }
+
+    private fun installVerifiedUpdateApk(ready: AppUpdateState.ReadyToInstall) {
+        val s = stringsForLanguage(viewModel.uiState.value.appearance.appLanguage)
+        val apkFile = java.io.File(ready.apkFilePath)
+        if (!apkFile.exists()) {
+            viewModel.showBannerMessage(s.appUpdate.errorStorageOrIo)
+            return
+        }
+        if (!appUpdateManager.canInstallPackages()) {
+            openUnknownSourcesSettings()
+            return
+        }
+        runCatching {
+            startActivity(appUpdateManager.buildInstallApkIntent(apkFile))
+        }.onFailure {
+            viewModel.showBannerMessage(s.appUpdate.errorInvalidPackage)
+        }
+    }
+
+    private fun openUnknownSourcesSettings() {
+        runCatching {
+            startActivity(appUpdateManager.buildUnknownSourcesSettingsIntent())
+        }
+    }
+
+    private fun openUpdateReleaseInBrowser(url: String?) {
+        val s = stringsForLanguage(viewModel.uiState.value.appearance.appLanguage)
+        val targetUrl = url?.takeIf { OmniAboutConfig.isSafeExternalHttpsUrl(it) }
+            ?: OmniAboutConfig.GITHUB_RELEASES_URL
+        if (!OmniAboutConfig.openExternalUrl(this, targetUrl)) {
+            viewModel.showBannerMessage(s.mediaExtras.aboutNoBrowserBanner)
+        }
+    }
+
     private fun openConvertedTask(task: ConversionTask) {
-        val s = stringsForLanguage(viewModel.uiState.value.appLanguage)
+        val s = stringsForLanguage(viewModel.uiState.value.appearance.appLanguage)
         val folderIntent = outputWriter.buildOpenFolderIntent(
             uriString = task.outputUriString,
             targetFormat = task.targetFormat,
@@ -511,5 +464,9 @@ class MainActivity : ComponentActivity() {
         }.onFailure {
             viewModel.showBannerMessage(s.bannerNoOpenApp(task.outputDisplayPath))
         }
+    }
+
+    companion object {
+        private const val KEY_PENDING_PICKER_TARGET = "pending_picker_target"
     }
 }

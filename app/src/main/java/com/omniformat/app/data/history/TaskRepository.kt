@@ -36,8 +36,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import android.util.Log
+import java.io.IOException
+import androidx.core.util.AtomicFile
 import java.io.File
 import java.io.FileOutputStream
 import javax.inject.Inject
@@ -52,7 +55,8 @@ import javax.inject.Singleton
  */
 @Singleton
 class TaskRepository @Inject constructor(
-    @param:ApplicationContext private val context: Context
+    @param:ApplicationContext private val context: Context,
+    private val passwordVault: TaskPasswordVault = TaskPasswordVault()
 ) {
     private val file: File get() = File(context.filesDir, "conversion_history.json")
     private val writeLock = Mutex()
@@ -64,8 +68,13 @@ class TaskRepository @Inject constructor(
 
     init {
         scope.launch {
-            val diskTasks = readFromDisk()
+            val (diskTasks, hadLegacyPlaintext) = readFromDisk()
             _tasks.value = diskTasks
+            if (hadLegacyPlaintext) {
+                writeLock.withLock {
+                    writeToDisk(_tasks.value)
+                }
+            }
             sweepOrphanedBeforePreviews(diskTasks)
             loaded.complete(Unit)
         }
@@ -77,6 +86,24 @@ class TaskRepository @Inject constructor(
         awaitLoaded()
         return _tasks.value.firstOrNull { it.id == id }
     }
+
+    /** Loads a task for worker execution, hydrating transient in-memory secrets if active. */
+    suspend fun findForExecution(id: String): ConversionTask? {
+        val task = find(id) ?: return null
+        if (!task.status.isActive) return task
+        val secrets = passwordVault.get(id) ?: return task
+        return task.copy(
+            archivePassword = secrets.archivePassword,
+            pdfProtectPassword = secrets.pdfProtectPassword
+        )
+    }
+
+    fun getRetryableFailedTasks(): List<ConversionTask> =
+        _tasks.value.filter {
+            it.status == TaskStatus.FAILED &&
+                !it.requiresPassword &&
+                it.sourcePaths.isNotEmpty()
+        }
 
     suspend fun findActiveByJobId(jobId: String): List<ConversionTask> {
         if (jobId.isBlank()) return emptyList()
@@ -90,8 +117,30 @@ class TaskRepository @Inject constructor(
         list.map { if (it.id == id) transform(it) else it }
     }
 
-    suspend fun delete(id: String) = mutate { list ->
+    suspend fun delete(id: String, preserveBeforePreview: Boolean = false) = mutate(preserveBeforePreview) { list ->
         list.filterNot { it.id == id }
+    }
+
+    /** Deletes [candidatePaths] from before_thumbs only if no retained task still references them. */
+    suspend fun purgeUnreferencedBeforePreviews(candidatePaths: List<String>) {
+        if (candidatePaths.isEmpty()) return
+        awaitLoaded()
+        withContext(Dispatchers.IO) {
+            writeLock.withLock {
+                val kept = _tasks.value.mapNotNull { it.beforePreviewPath }.toHashSet()
+                candidatePaths.filter { it.isNotBlank() && it !in kept }.forEach { deleteBeforePreviewPath(it) }
+            }
+        }
+    }
+
+    /** Re-inserts a previously deleted task at [index] (clamped to bounds) if absent, then persists. */
+    suspend fun restore(task: ConversionTask, index: Int = 0) = mutate { list ->
+        if (list.any { it.id == task.id }) {
+            list
+        } else {
+            val safeIndex = index.coerceIn(0, list.size)
+            list.toMutableList().apply { add(safeIndex, task) }
+        }
     }
 
     /** Removes all finished or failed tasks while preserving active ones. */
@@ -139,7 +188,8 @@ class TaskRepository @Inject constructor(
                         errorMessage = reason,
                         timestampText = timestamp,
                         archivePassword = "",
-                        pdfProtectPassword = ""
+                        pdfProtectPassword = "",
+                        statusDetail = null
                     )
                 } else {
                     task
@@ -147,6 +197,63 @@ class TaskRepository @Inject constructor(
             }
         }
         return previous
+    }
+
+    /** Atomically marks every active task as failed, clears vault secrets, and returns pre-cancellation snapshots. */
+    suspend fun cancelAllActive(reason: String, timestamp: String): List<ConversionTask> {
+        var cancelled: List<ConversionTask> = emptyList()
+        mutate { list ->
+            val snapshot = mutableListOf<ConversionTask>()
+            val updated = list.map { task ->
+                if (task.status.isActive) {
+                    snapshot += task
+                    task.copy(
+                        status = TaskStatus.FAILED,
+                        errorMessage = reason,
+                        timestampText = timestamp,
+                        archivePassword = "",
+                        pdfProtectPassword = "",
+                        statusDetail = null
+                    )
+                } else {
+                    task
+                }
+            }
+            cancelled = snapshot
+            updated
+        }
+        return cancelled
+    }
+
+    /** Atomically marks all active tasks in [jobId] as failed, clears their vault secrets, and returns snapshots. */
+    suspend fun cancelActiveByJobId(
+        jobId: String,
+        reason: String,
+        timestamp: String
+    ): List<ConversionTask> {
+        if (jobId.isBlank()) return emptyList()
+        var cancelled: List<ConversionTask> = emptyList()
+        mutate { list ->
+            val snapshot = mutableListOf<ConversionTask>()
+            val updated = list.map { task ->
+                if (task.jobId == jobId && task.status.isActive) {
+                    snapshot += task
+                    task.copy(
+                        status = TaskStatus.FAILED,
+                        errorMessage = reason,
+                        timestampText = timestamp,
+                        archivePassword = "",
+                        pdfProtectPassword = "",
+                        statusDetail = null
+                    )
+                } else {
+                    task
+                }
+            }
+            cancelled = snapshot
+            updated
+        }
+        return cancelled
     }
 
     /** Marks active tasks whose WorkManager job no longer exists as failed. */
@@ -159,20 +266,62 @@ class TaskRepository @Inject constructor(
         applyFailOrphans(list, aliveJobIds, reason, timestamp, candidateIds)
     }
 
-    private suspend fun mutate(block: (List<ConversionTask>) -> List<ConversionTask>) {
+    private suspend fun mutate(
+        preserveBeforePreview: Boolean = false,
+        block: (List<ConversionTask>) -> List<ConversionTask>
+    ) {
         awaitLoaded()
         withContext(Dispatchers.IO) {
             writeLock.withLock {
                 var removedPaths: List<String> = emptyList()
+                var previousTasks: List<ConversionTask> = emptyList()
+                var nextTasks: List<ConversionTask> = emptyList()
                 _tasks.update { current ->
-                    val next = trim(block(current).map(::scrubInactiveTaskPasswords))
-                    val keptPaths = next.mapNotNull { it.beforePreviewPath }.toHashSet()
-                    removedPaths = current.mapNotNull { it.beforePreviewPath }.filter { it !in keptPaths }
+                    previousTasks = current
+                    val next = trim(block(current).map(::vaultAndScrubTaskPasswords))
+                    nextTasks = next
+                    if (!preserveBeforePreview) {
+                        val keptPaths = next.mapNotNull { it.beforePreviewPath }.toHashSet()
+                        removedPaths = current.mapNotNull { it.beforePreviewPath }.filter { it !in keptPaths }
+                    }
                     next
                 }
+                if (nextTasks.none { it.status.isActive }) {
+                    passwordVault.clearAll()
+                } else {
+                    val keptActiveIds = nextTasks.asSequence()
+                        .filter { it.status.isActive }
+                        .map { it.id }
+                        .toHashSet()
+                    previousTasks.forEach { prev ->
+                        if (prev.id !in keptActiveIds) {
+                            passwordVault.clear(prev.id)
+                        }
+                    }
+                }
                 removedPaths.forEach { deleteBeforePreviewPath(it) }
-                writeToDisk(_tasks.value)
+                writeToDisk(nextTasks)
             }
+        }
+    }
+
+    private fun vaultAndScrubTaskPasswords(task: ConversionTask): ConversionTask {
+        return if (task.status.isActive) {
+            if (task.archivePassword.isNotBlank() || task.pdfProtectPassword.isNotBlank()) {
+                passwordVault.put(task.id, task.archivePassword, task.pdfProtectPassword)
+                task.copy(
+                    archivePassword = "",
+                    pdfProtectPassword = "",
+                    requiresPassword = true
+                )
+            } else if (task.archivePassword.isNotEmpty() || task.pdfProtectPassword.isNotEmpty()) {
+                task.copy(archivePassword = "", pdfProtectPassword = "")
+            } else {
+                task
+            }
+        } else {
+            passwordVault.clear(task.id)
+            scrubInactiveTaskPasswords(task)
         }
     }
 
@@ -215,40 +364,70 @@ class TaskRepository @Inject constructor(
 
     // ---------------------------------------------------------------- JSON
 
-    private fun readFromDisk(): List<ConversionTask> {
-        if (!file.exists()) return emptyList()
-        return runCatching {
-            val array = JSONArray(file.readText(Charsets.UTF_8))
-            buildList(array.length()) {
+    private fun readFromDisk(): Pair<List<ConversionTask>, Boolean> {
+        val bakFile = File(file.parentFile, "${file.name}.bak")
+        if (!file.exists() && !bakFile.exists()) return emptyList<ConversionTask>() to false
+        return try {
+            val rawText = AtomicFile(file).readFully().toString(Charsets.UTF_8)
+            val array = JSONArray(rawText)
+            var hadLegacyPlaintext = false
+            val parsed = buildList(array.length()) {
                 for (i in 0 until array.length()) {
                     // Isolate malformed records so one corrupt entry never wipes the full history.
-                    runCatching { parse(array.getJSONObject(i)) }.getOrNull()?.let { add(it) }
+                    try {
+                        val obj = array.getJSONObject(i)
+                        if (obj.optString("archivePassword").isNotEmpty() ||
+                            obj.optString("pdfProtectPassword").isNotEmpty()
+                        ) {
+                            hadLegacyPlaintext = true
+                        }
+                        parse(obj)?.let { add(it) }
+                    } catch (_: JSONException) {
+                    } catch (_: IllegalArgumentException) {
+                    }
                 }
             }
-        }.getOrDefault(emptyList())
+            parsed to hadLegacyPlaintext
+        } catch (err: JSONException) {
+            backupCorruptHistoryFile(err)
+            emptyList<ConversionTask>() to false
+        } catch (err: IllegalArgumentException) {
+            backupCorruptHistoryFile(err)
+            emptyList<ConversionTask>() to false
+        } catch (err: IOException) {
+            Log.w("TaskRepository", "Failed to read conversion history (${err.javaClass.simpleName})")
+            emptyList<ConversionTask>() to false
+        }
+    }
+
+    private fun backupCorruptHistoryFile(err: Exception) {
+        val backup = File(file.parentFile, "${file.name}.corrupt")
+        val moved = if (file.exists()) {
+            if (backup.exists()) backup.delete()
+            file.renameTo(backup)
+        } else {
+            false
+        }
+        Log.w("TaskRepository", "History file corrupt (${err.javaClass.simpleName}); backupMoved=$moved")
     }
 
     private fun writeToDisk(list: List<ConversionTask>) {
-        runCatching {
+        val atomicFile = AtomicFile(file)
+        var fos: FileOutputStream? = null
+        try {
             val array = JSONArray()
             list.forEach { array.put(toJson(it)) }
             val payload = array.toString().toByteArray(Charsets.UTF_8)
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            FileOutputStream(tmp).use { fos ->
-                fos.write(payload)
-                fos.flush()
-                runCatching { fos.fd.sync() }
-            }
-            if (!tmp.renameTo(file)) {
-                FileOutputStream(file).use { fos ->
-                    fos.write(payload)
-                    fos.flush()
-                    runCatching { fos.fd.sync() }
-                }
-                tmp.delete()
-            }
-        }.onFailure { err ->
-            Log.w("TaskRepository", "Failed to persist conversion history", err)
+            val stream = atomicFile.startWrite()
+            fos = stream
+            stream.write(payload)
+            stream.flush()
+            atomicFile.finishWrite(stream)
+            fos = null
+        } catch (t: Throwable) {
+            fos?.let { runCatching { atomicFile.failWrite(it) } }
+            if (t is Error) throw t
+            Log.w("TaskRepository", "Failed to persist conversion history (${t.javaClass.simpleName})")
         }
     }
 
@@ -335,8 +514,14 @@ class TaskRepository @Inject constructor(
             jobId = obj.optString("jobId"),
             sourcePaths = paths,
             archiveEntryNames = entryNames,
-            archivePassword = if (status.isActive) obj.optString("archivePassword") else "",
-            pdfProtectPassword = if (status.isActive) obj.optString("pdfProtectPassword") else "",
+            archivePassword = "",
+            pdfProtectPassword = "",
+            requiresPassword = obj.optBoolean("requiresPassword", false) ||
+                (status.isActive && (
+                    obj.optString("archivePassword").isNotBlank() ||
+                        obj.optString("pdfProtectPassword").isNotBlank()
+                    )),
+            isFolderBatchConvert = obj.optBoolean("isFolderBatchConvert", false),
             outputBaseName = obj.optString("outputBaseName"),
             isMergedPdf = obj.optBoolean("isMergedPdf", false),
             isArchivePack = obj.optBoolean("isArchivePack", false),
@@ -434,7 +619,26 @@ class TaskRepository @Inject constructor(
                     }
                 }
             },
-            pipelineSpecJson = obj.optString("pipelineSpecJson")
+            pipelineSpecJson = obj.optString("pipelineSpecJson"),
+            pdfOutlineSpec = obj.optString("pdfOutlineSpec"),
+            mediaSplitSegmentsSpec = obj.optString("mediaSplitSegmentsSpec"),
+            videoFrameTimestampMs = obj.optLong("videoFrameTimestampMs", 0L).coerceAtLeast(0L),
+            videoFrameIntervalSec = obj.optDouble("videoFrameIntervalSec", 0.0).toFloat()
+                .let { if (it.isFinite()) it else 0f }.coerceIn(0f, 60f),
+            videoFrameOutputPng = obj.optBoolean("videoFrameOutputPng", false),
+            barcodeAction = runCatching {
+                com.omniformat.app.domain.model.BarcodeTaskAction.valueOf(obj.optString("barcodeAction", "NONE"))
+            }.getOrDefault(com.omniformat.app.domain.model.BarcodeTaskAction.NONE),
+            barcodeFormat = runCatching {
+                com.omniformat.app.domain.model.BarcodeFormatOption.valueOf(obj.optString("barcodeFormat", "QR_CODE"))
+            }.getOrDefault(com.omniformat.app.domain.model.BarcodeFormatOption.QR_CODE),
+            barcodePayload = obj.optString("barcodePayload"),
+            barcodeQrEcc = runCatching {
+                com.omniformat.app.domain.model.QrEccLevel.valueOf(obj.optString("barcodeQrEcc", "M"))
+            }.getOrDefault(com.omniformat.app.domain.model.QrEccLevel.M),
+            barcodeSizePx = obj.optInt("barcodeSizePx", 1024).coerceIn(256, 2048),
+            barcodeFgArgb = (0xFF000000L or (obj.optLong("barcodeFgArgb", 0xFF000000L) and 0xFFFFFFL)),
+            barcodeBgArgb = (0xFF000000L or (obj.optLong("barcodeBgArgb", 0xFFFFFFFFL) and 0xFFFFFFL))
         )
     }
 
@@ -458,9 +662,11 @@ class TaskRepository @Inject constructor(
         put("jobId", task.jobId)
         put("sourcePaths", JSONArray(task.sourcePaths))
         put("archiveEntryNames", JSONArray(task.archiveEntryNames))
-        // Only persist password transiently while queued/converting; never retain plaintext in completed history.
-        put("archivePassword", if (task.status.isActive) task.archivePassword else "")
-        put("pdfProtectPassword", if (task.status.isActive) task.pdfProtectPassword else "")
+        // Passwords live solely in TaskPasswordVault in memory and are never persisted to disk.
+        put("archivePassword", "")
+        put("pdfProtectPassword", "")
+        put("requiresPassword", task.requiresPassword)
+        put("isFolderBatchConvert", task.isFolderBatchConvert)
         put("outputBaseName", task.outputBaseName)
         put("isMergedPdf", task.isMergedPdf)
         put("isArchivePack", task.isArchivePack)
@@ -550,6 +756,18 @@ class TaskRepository @Inject constructor(
         put("redactionStrokesSpec", task.redactionStrokesSpec)
         put("archiveSelectedEntries", JSONArray(task.archiveSelectedEntries))
         put("pipelineSpecJson", task.pipelineSpecJson)
+        put("pdfOutlineSpec", task.pdfOutlineSpec)
+        put("mediaSplitSegmentsSpec", task.mediaSplitSegmentsSpec)
+        put("videoFrameTimestampMs", task.videoFrameTimestampMs)
+        put("videoFrameIntervalSec", task.videoFrameIntervalSec.toDouble())
+        put("videoFrameOutputPng", task.videoFrameOutputPng)
+        put("barcodeAction", task.barcodeAction.name)
+        put("barcodeFormat", task.barcodeFormat.name)
+        put("barcodePayload", task.barcodePayload)
+        put("barcodeQrEcc", task.barcodeQrEcc.name)
+        put("barcodeSizePx", task.barcodeSizePx)
+        put("barcodeFgArgb", task.barcodeFgArgb)
+        put("barcodeBgArgb", task.barcodeBgArgb)
     }
 
     companion object {

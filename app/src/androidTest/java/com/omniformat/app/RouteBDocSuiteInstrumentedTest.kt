@@ -22,6 +22,7 @@ import com.omniformat.app.data.engine.SpecializedDocumentEngine
 import com.omniformat.app.data.history.SavedSignatureRepository
 import com.omniformat.app.domain.model.A4LayoutMode
 import com.omniformat.app.domain.model.A4MarginPreset
+import com.omniformat.app.domain.model.AppDistribution
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.OcrScript
 import com.omniformat.app.domain.model.PdfSignDateFormat
@@ -39,6 +40,7 @@ import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -126,6 +128,7 @@ class RouteBDocSuiteInstrumentedTest {
 
     @Test
     fun scanEnhance_removesShadowAndBuildsSearchableTwoLayerOcrPdf() = runBlocking {
+        Assume.assumeTrue("Requires full flavor with offline OCR", AppDistribution.hasOfflineOcr)
         val shadowed = createShadowedDocPhoto(
             "shadow_contract.jpg",
             listOf("OmniFormat Scan Enhance", "Offline Document 2026", "Pure White Background")

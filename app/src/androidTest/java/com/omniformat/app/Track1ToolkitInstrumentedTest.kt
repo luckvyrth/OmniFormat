@@ -163,7 +163,11 @@ class Track1ToolkitInstrumentedTest {
             pdfToolbox.unlockPdf(locked, "WrongPass", wrongOut) {}
             fail("Wrong password must fail")
         } catch (e: IllegalArgumentException) {
-            assertTrue(e.message.orEmpty().contains("密码"))
+            val msg = e.message.orEmpty()
+            assertTrue(
+                "Unexpected wrong-password error: $msg",
+                msg.contains("密码") || msg.contains("password", ignoreCase = true)
+            )
         }
 
         // Correct password unlocks cleanly

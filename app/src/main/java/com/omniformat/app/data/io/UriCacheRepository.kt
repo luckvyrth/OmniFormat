@@ -46,13 +46,20 @@ class UriCacheRepository @Inject constructor(
     private val signaturesDir: File
         get() = File(context.cacheDir, "signatures").apply { mkdirs() }
 
-    suspend fun stageUris(uris: List<Uri>): ImportBatchResult = withContext(Dispatchers.IO) {
+    suspend fun stageUris(
+        uris: List<Uri>,
+        allowInternalFileProvider: Boolean = false
+    ): ImportBatchResult = withContext(Dispatchers.IO) {
         val imported = mutableListOf<ImportedFileItem>()
         val unsupported = mutableListOf<String>()
 
         runWithStorageGuard(onCleanup = { cleanupStagedItems(imported) }) {
             for (uri in uris) {
                 ensureActive()
+                if (!isAllowedStagingUri(uri, allowInternalFileProvider)) {
+                    unsupported += "Protected file"
+                    continue
+                }
                 val (displayName, reportedSize) = queryUriMetadata(uri)
                 val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
                 val staged = stageSingleDocument(
@@ -62,7 +69,8 @@ class UriCacheRepository @Inject constructor(
                     mimeType = mimeType,
                     relativePath = null,
                     allowUnknownOrEmpty = false,
-                    maxBytes = Long.MAX_VALUE
+                    maxBytes = MAX_SINGLE_IMPORT_BYTES,
+                    allowInternalFileProvider = allowInternalFileProvider
                 )
                 if (staged != null) {
                     imported += staged
@@ -79,11 +87,7 @@ class UriCacheRepository @Inject constructor(
         val unsupported = mutableListOf<String>()
         val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
             ?: return@withContext ImportBatchResult(emptyList(), listOf("无效目录 URI"))
-        val normalizedId = rootDocId.lowercase(Locale.ROOT)
-        if (normalizedId.endsWith(":") ||
-            normalizedId == "primary:android" ||
-            normalizedId.startsWith("primary:android/")
-        ) {
+        if (isForbiddenTreeDocumentId(rootDocId)) {
             return@withContext ImportBatchResult(
                 imported = emptyList(),
                 unsupportedNames = listOf("为保护系统安全，不支持打包根目录或 Android 系统目录，请选择具体的子文件夹")
@@ -116,7 +120,8 @@ class UriCacheRepository @Inject constructor(
                 val sizeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
                 while (c.moveToNext() && imported.size < MAX_FOLDER_FILES) {
                     ensureActive()
-                    val docId = if (idCol >= 0) c.getString(idCol) else continue
+                    val docId = if (idCol >= 0 && !c.isNull(idCol)) c.getString(idCol) else continue
+                    if (docId.isNullOrBlank() || isForbiddenTreeDocumentId(docId)) continue
                     val childName = (if (nameCol >= 0 && !c.isNull(nameCol)) c.getString(nameCol) else null)
                         ?.takeIf { it.isNotBlank() } ?: continue
                     if (childName.startsWith(".")) continue
@@ -165,8 +170,11 @@ class UriCacheRepository @Inject constructor(
         mimeType: String?,
         relativePath: String?,
         allowUnknownOrEmpty: Boolean,
-        maxBytes: Long
+        maxBytes: Long,
+        allowInternalFileProvider: Boolean = false
     ): ImportedFileItem? {
+        if (!isAllowedStagingUri(uri, allowInternalFileProvider)) return null
+        if (reportedSize > maxBytes) return null
         ensureSufficientStorageSpace(reportedSize)
 
         val safeName = sanitizeFileName(displayName.substringAfterLast('/'))
@@ -266,17 +274,70 @@ class UriCacheRepository @Inject constructor(
             }
             else -> emptyList()
         }
-        if (fromExtras.isNotEmpty()) return fromExtras
+        if (fromExtras.isNotEmpty()) {
+            return fromExtras.filter { uri ->
+                isSafeExternalSharedUri(uri.scheme, uri.authority, uri.path, context.packageName)
+            }
+        }
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             val clip = intent.clipData ?: return emptyList()
             return buildList(clip.itemCount) {
                 for (i in 0 until clip.itemCount) {
-                    clip.getItemAt(i)?.uri?.let { add(it) }
+                    val uri = clip.getItemAt(i)?.uri ?: continue
+                    if (isSafeExternalSharedUri(uri.scheme, uri.authority, uri.path, context.packageName)) {
+                        add(uri)
+                    }
                 }
             }
         }
         return emptyList()
     }
+
+    private fun isAllowedStagingUri(uri: Uri, allowInternalFileProvider: Boolean): Boolean {
+        if (!uri.scheme.equals("content", ignoreCase = true)) return false
+        val rawAuthority = uri.authority?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (rawAuthority.isBlank()) return false
+        val hostAuthority = rawAuthority.substringAfterLast('@').substringBefore(':')
+        val pkg = context.packageName.trim().lowercase(Locale.ROOT)
+        val selfFileProvider = "$pkg.fileprovider"
+        val normalizedPath = uri.path.orEmpty()
+            .replace('\\', '/')
+            .replace(MULTIPLE_SLASHES_REGEX, "/")
+        val lowerPath = normalizedPath.lowercase(Locale.ROOT)
+        val hasParentTraversal = normalizedPath.split('/').any { it == ".." }
+
+        if (rawAuthority == selfFileProvider || hostAuthority == selfFileProvider) {
+            if (!allowInternalFileProvider ||
+                rawAuthority != selfFileProvider ||
+                !normalizedPath.startsWith("/downloads/") ||
+                hasParentTraversal ||
+                lowerPath.contains("/import_staging/") ||
+                lowerPath.contains("/export_temp/")
+            ) {
+                return false
+            }
+        } else if (!isSafeExternalSharedUri(uri.scheme, uri.authority, uri.path, context.packageName)) {
+            return false
+        }
+
+        val privateDirs = privateDirCanonicals()
+        if (isPathInsidePrivateDirs(normalizedPath, privateDirs)) return false
+        if (normalizedPath.startsWith("/")) {
+            val canon = runCatching { File(normalizedPath).canonicalPath }.getOrNull()
+            if (canon != null && isPathInsidePrivateDirs(canon, privateDirs)) return false
+        }
+        return true
+    }
+
+    private fun privateDirCanonicals(): List<String> = listOfNotNull(
+        runCatching { context.dataDir?.canonicalPath }.getOrNull(),
+        runCatching { context.filesDir.canonicalPath }.getOrNull(),
+        runCatching { context.cacheDir.canonicalPath }.getOrNull(),
+        runCatching { context.noBackupFilesDir.canonicalPath }.getOrNull(),
+        runCatching { context.codeCacheDir.canonicalPath }.getOrNull(),
+        runCatching { context.externalCacheDir?.canonicalPath }.getOrNull(),
+        runCatching { context.getExternalFilesDir(null)?.canonicalPath }.getOrNull()
+    ).distinct()
 
     private fun queryUriMetadata(uri: Uri): Pair<String, Long> {
         var name = uri.lastPathSegment?.substringAfterLast('/') ?: "imported_file"
@@ -311,6 +372,7 @@ class UriCacheRepository @Inject constructor(
                 destination.outputStream().use { output ->
                     val buffer = ByteArray(DEFAULT_COPY_BUFFER_BYTES)
                     var total = 0L
+                    var bytesSinceSpaceCheck = 0L
                     while (true) {
                         currentCoroutineContext().ensureActive()
                         val read = input.read(buffer)
@@ -319,6 +381,11 @@ class UriCacheRepository @Inject constructor(
                         if (total > maxBytes) {
                             destination.delete()
                             return -1L
+                        }
+                        bytesSinceSpaceCheck += read
+                        if (bytesSinceSpaceCheck >= STORAGE_RECHECK_INTERVAL_BYTES) {
+                            bytesSinceSpaceCheck = 0L
+                            ensureSufficientStorageSpace(1L)
                         }
                         output.write(buffer, 0, read)
                     }
@@ -329,6 +396,9 @@ class UriCacheRepository @Inject constructor(
         } catch (cancel: CancellationException) {
             destination.delete()
             throw cancel
+        } catch (storage: InsufficientStorageException) {
+            destination.delete()
+            throw storage
         } catch (_: Exception) {
             destination.delete()
             -1L
@@ -363,8 +433,68 @@ class UriCacheRepository @Inject constructor(
         private const val MAX_FOLDER_DEPTH = 20
         private const val MAX_FOLDER_FILES = 1500
         private const val MAX_FOLDER_BYTES = 512L * 1024 * 1024
+        internal const val MAX_SINGLE_IMPORT_BYTES = 2L * 1024L * 1024L * 1024L
+        internal const val STORAGE_RECHECK_INTERVAL_BYTES = 8L * 1024L * 1024L
         private const val ORPHAN_STALE_MS = 5L * 60L * 1000L
+        private val MULTIPLE_SLASHES_REGEX = Regex("/+")
+        private val FORBIDDEN_TREE_DOC_REGEX = Regex("^[^:]+:android(/.*)?$", RegexOption.IGNORE_CASE)
         internal const val MIN_FREE_STORAGE_MARGIN_BYTES = 32L * 1024L * 1024L
+
+        fun isSafeExternalSharedUri(
+            scheme: String?,
+            authority: String?,
+            path: String?,
+            packageName: String
+        ): Boolean {
+            if (!scheme.equals("content", ignoreCase = true)) return false
+            val rawAuthority = authority?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            if (rawAuthority.isBlank()) return false
+            val hostAuthority = rawAuthority.substringAfterLast('@').substringBefore(':')
+            val pkg = packageName.trim().lowercase(Locale.ROOT)
+            if (pkg.isNotEmpty()) {
+                if (rawAuthority == pkg ||
+                    rawAuthority.startsWith("$pkg.") ||
+                    hostAuthority == pkg ||
+                    hostAuthority.startsWith("$pkg.")
+                ) {
+                    return false
+                }
+                val normalizedPath = path.orEmpty()
+                    .lowercase(Locale.ROOT)
+                    .replace('\\', '/')
+                    .replace(MULTIPLE_SLASHES_REGEX, "/")
+                if (normalizedPath.contains("/data/data/$pkg")) return false
+                if (normalizedPath.contains("/data/user/") && normalizedPath.contains("/$pkg")) return false
+            }
+            return true
+        }
+
+        fun isPathInsidePrivateDirs(
+            canonicalPath: String,
+            privateDirCanonicals: List<String>
+        ): Boolean {
+            val target = canonicalPath.trim()
+                .replace('\\', '/')
+                .replace(MULTIPLE_SLASHES_REGEX, "/")
+                .trimEnd('/')
+            if (target.isEmpty()) return false
+            return privateDirCanonicals.any { dir ->
+                val base = dir.trim()
+                    .replace('\\', '/')
+                    .replace(MULTIPLE_SLASHES_REGEX, "/")
+                    .trimEnd('/')
+                base.isNotEmpty() && (target == base || target.startsWith("$base/"))
+            }
+        }
+
+        fun isForbiddenTreeDocumentId(rootDocId: String): Boolean {
+            if (rootDocId.isBlank()) return true
+            val normalized = rootDocId.trim()
+                .replace('\\', '/')
+                .lowercase(Locale.ROOT)
+            if (normalized.endsWith(":")) return true
+            return FORBIDDEN_TREE_DOC_REGEX.matches(normalized)
+        }
 
         internal fun checkSufficientStorageSpace(
             availableBytes: Long,

@@ -3,12 +3,13 @@ package com.omniformat.app.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
@@ -44,8 +45,11 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -242,10 +246,12 @@ fun OmniSelectableTile(
     minHeight: Dp = if (compact) 46.dp else if (subtitle != null || topIcon != null) 62.dp else if (topColorSwatch != null) 54.dp else 48.dp,
     titleFontSizeSp: Float = if (compact) 13f else 13.5f,
     horizontalPaddingOverride: Dp? = null,
-    styleOverride: TileStyle? = null
+    styleOverride: TileStyle? = null,
+    role: Role = Role.RadioButton
 ) {
     val omniColors = LocalOmniColors.current
     val haptic = LocalHapticFeedback.current
+    val isLargeFont = LocalDensity.current.fontScale >= 1.3f
     val tileStyle = styleOverride ?: omniColors.tileStyle
     val primary = MaterialTheme.colorScheme.primary
     val onPrimary = MaterialTheme.colorScheme.onPrimary
@@ -279,19 +285,20 @@ fun OmniSelectableTile(
         postcardSoftSelected -> if (contrastRatio(omniColors.cardBackground, primary) >= 3.0f) primary else onSurfaceVariant
         else -> onPrimary.copy(alpha = 0.86f)
     }
+    val reducedMotion = rememberReducedMotion()
     val titleColor by animateColorAsState(
         targetValue = targetTitleColor,
-        animationSpec = tween(durationMillis = 160),
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 160),
         label = "tile_title_color"
     )
     val subColor by animateColorAsState(
         targetValue = targetSubColor,
-        animationSpec = tween(durationMillis = 160),
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 160),
         label = "tile_sub_color"
     )
     val selectAnim by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
         label = "tile_sel_anim"
     )
 
@@ -612,13 +619,16 @@ fun OmniSelectableTile(
                     }
                 }
             }
-            .clickable(
+            .selectable(
+                selected = selected,
                 interactionSource = interaction,
-                indication = null
-            ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
+                indication = null,
+                role = role,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+            )
             .padding(horizontal = horizontalPad, vertical = verticalPad),
         contentAlignment = Alignment.Center
     ) {
@@ -630,7 +640,7 @@ fun OmniSelectableTile(
             ) {
                 Icon(
                     imageVector = topIcon,
-                    contentDescription = title,
+                    contentDescription = null,
                     tint = titleColor,
                     modifier = Modifier.size(19.dp)
                 )
@@ -641,9 +651,10 @@ fun OmniSelectableTile(
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                     ),
                     color = titleColor,
-                    maxLines = 1,
+                    maxLines = if (isLargeFont) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
-                    softWrap = false
+                    softWrap = isLargeFont,
+                    textAlign = TextAlign.Center
                 )
             }
         } else if (topColorSwatch != null) {
@@ -671,9 +682,10 @@ fun OmniSelectableTile(
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                     ),
                     color = titleColor,
-                    maxLines = 1,
+                    maxLines = if (isLargeFont) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
-                    softWrap = false
+                    softWrap = isLargeFont,
+                    textAlign = TextAlign.Center
                 )
             }
         } else if (subtitle != null) {
@@ -702,9 +714,10 @@ fun OmniSelectableTile(
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
                         ),
                         color = titleColor,
-                        maxLines = 1,
+                        maxLines = if (isLargeFont) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
-                        softWrap = false
+                        softWrap = isLargeFont,
+                        textAlign = TextAlign.Center
                     )
                 }
                 Text(
@@ -714,9 +727,10 @@ fun OmniSelectableTile(
                         lineHeight = 13.sp
                     ),
                     color = subColor,
-                    maxLines = 1,
+                    maxLines = if (isLargeFont) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
-                    softWrap = false
+                    softWrap = isLargeFont,
+                    textAlign = TextAlign.Center
                 )
             }
         } else {
@@ -741,9 +755,10 @@ fun OmniSelectableTile(
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
                     ),
                     color = titleColor,
-                    maxLines = 1,
+                    maxLines = if (isLargeFont) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
-                    softWrap = false
+                    softWrap = isLargeFont,
+                    textAlign = TextAlign.Center
                 )
             }
         }

@@ -3,6 +3,7 @@ package com.omniformat.app.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,10 +16,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,12 +38,16 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.omniformat.app.domain.model.AppDistribution
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.ui.theme.LocalOmniColors
 import com.omniformat.app.ui.theme.LocalOmniStrings
@@ -174,8 +178,14 @@ fun PrecisionFormatGrid(
     modifier: Modifier = Modifier
 ) {
     if (entries.isEmpty()) return
-    val columns = remember(entries) {
-        resolveFormatGridColumns(entries.map { it.code })
+    val isLargeFont = LocalDensity.current.fontScale >= 1.3f
+    val columns = remember(entries, isLargeFont) {
+        val base = resolveFormatGridColumns(entries.map { it.code })
+        if (isLargeFont && base > 2) {
+            minOf(base, if (entries.any { it.code.length > 5 }) 2 else 3)
+        } else {
+            base
+        }
     }
     val rows = remember(entries, columns) { entries.chunked(columns) }
 
@@ -265,8 +275,15 @@ fun FormatTargetSelectorGrid(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalOmniStrings.current
+    val visibleTargets = remember(availableTargets) {
+        if (AppDistribution.hasRarSupport) {
+            availableTargets
+        } else {
+            availableTargets.filterNot { it == FileFormat.RAR }
+        }
+    }
     val entries = remember(
-        availableTargets,
+        visibleTargets,
         selectedTarget,
         extractActionLabel,
         extractActionSelected,
@@ -284,7 +301,7 @@ fun FormatTargetSelectorGrid(
                     )
                 )
             }
-            availableTargets.forEach { target ->
+            visibleTargets.forEach { target ->
                 val meta = formatTileMetaFor(target, strings.uiCraft)
                 add(
                     FormatGridEntry(
@@ -316,6 +333,9 @@ fun splitSupportedInputSpecs(rawItems: List<String>): Pair<List<SpecFormatCell>,
     val notes = mutableListOf<String>()
     rawItems.forEach { raw ->
         val trimmed = raw.trim()
+        if (!AppDistribution.hasRarSupport && trimmed.equals("RAR", ignoreCase = true)) {
+            return@forEach
+        }
         when {
             trimmed.startsWith("*") || trimmed.startsWith("+") -> notes.add(trimmed)
             trimmed.equals("Markdown", ignoreCase = true) -> cells.add(SpecFormatCell("MD"))
@@ -365,11 +385,20 @@ fun CompactSpecFormatGrid(
 ) {
     if (cells.isEmpty()) return
     val omniColors = LocalOmniColors.current
-    val primary = MaterialTheme.colorScheme.primary
+    val strings = LocalOmniStrings.current
     val haptic = LocalHapticFeedback.current
-    val columns = remember(cells) { resolveSpecGridColumns(cells) }
+    val isLargeFont = LocalDensity.current.fontScale >= 1.3f
+    val columns = remember(cells, isLargeFont) {
+        val base = resolveSpecGridColumns(cells)
+        if (isLargeFont) minOf(base, 3) else base
+    }
     val hasAnySubTag = remember(cells) { cells.any { !it.subTag.isNullOrBlank() } }
-    val cellHeight = if (hasAnySubTag) 44.dp else 34.dp
+    val cellHeight = when {
+        isLargeFont && hasAnySubTag -> 56.dp
+        isLargeFont -> 44.dp
+        hasAnySubTag -> 44.dp
+        else -> 34.dp
+    }
     val sheetCornerDp = resolveAdaptiveTileCornerDp(
         omniColors.cardCornerRadiusDp,
         ratio = 0.56f,
@@ -378,10 +407,9 @@ fun CompactSpecFormatGrid(
     )
     val sheetShape = remember(sheetCornerDp) { squircleShape(sheetCornerDp) }
 
-    val accentInk = if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.onPrimaryContainer else primary
+    val accentInk = omniColors.accentInk
     val sheetBg = if (highlighted) {
-        if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.primaryContainer
-        else primary.copy(alpha = if (omniColors.isDark) 0.16f else 0.08f)
+        omniColors.accentContainer
     } else {
         when {
             omniColors.isDuotoneTheme -> omniColors.secondaryCardBackground
@@ -390,11 +418,7 @@ fun CompactSpecFormatGrid(
         }
     }
     val sheetBorder = if (highlighted) {
-        if (omniColors.isDuotoneTheme && omniColors.primaryOutlineColor != Color.Transparent) {
-            omniColors.primaryOutlineColor
-        } else {
-            accentInk.copy(alpha = if (omniColors.isDark) 0.42f else 0.34f)
-        }
+        omniColors.accentOutline
     } else {
         when {
             omniColors.isDuotoneTheme -> omniColors.hairlineDivider
@@ -431,10 +455,14 @@ fun CompactSpecFormatGrid(
     val rows = remember(displaySlots, columns) { displaySlots.chunked(columns) }
     val rowCount = rows.size
 
+    val reducedMotion = rememberReducedMotion()
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
+            .then(
+                if (reducedMotion) Modifier
+                else Modifier.animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
+            )
             .clip(sheetShape)
             .background(sheetBg)
             .border(0.8.dp, sheetBorder, sheetShape)
@@ -477,19 +505,17 @@ fun CompactSpecFormatGrid(
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(cellHeight)
-                                .background(
-                                    if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.primaryContainer
-                                    else primary.copy(alpha = if (omniColors.isDark) 0.18f else 0.10f)
-                                )
+                                .heightIn(min = cellHeight.coerceAtLeast(48.dp))
+                                .background(omniColors.accentContainer)
                                 .clickable(
                                     interactionSource = toggleInteraction,
-                                    indication = null
+                                    indication = null,
+                                    role = Role.Button
                                 ) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onToggleExpanded?.invoke()
                                 }
-                                .padding(horizontal = 4.dp),
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -504,18 +530,19 @@ fun CompactSpecFormatGrid(
                                     ),
                                     color = accentInk,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     softWrap = false
                                 )
                                 Icon(
                                     imageVector = OmniBrandIcons.ActionChevronDown,
-                                    contentDescription = null,
+                                    contentDescription = strings.uiCraft.expandFormats,
                                     tint = accentInk,
                                     modifier = Modifier.size(14.dp)
                                 )
                             } else {
                                 Icon(
                                     imageVector = OmniBrandIcons.ActionChevronUp,
-                                    contentDescription = null,
+                                    contentDescription = strings.uiCraft.collapseFormats,
                                     tint = accentInk,
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -530,8 +557,8 @@ fun CompactSpecFormatGrid(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(cellHeight)
-                                .padding(horizontal = 4.dp),
+                                .heightIn(min = cellHeight)
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Column(
@@ -549,8 +576,9 @@ fun CompactSpecFormatGrid(
                                         platformStyle = PlatformTextStyle(includeFontPadding = false)
                                     ),
                                     color = codeColor,
-                                    maxLines = 1,
-                                    softWrap = false,
+                                    maxLines = if (isLargeFont) 2 else 1,
+                                    softWrap = isLargeFont,
+                                    textAlign = TextAlign.Center,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 if (!slot.subTag.isNullOrBlank()) {
@@ -563,8 +591,9 @@ fun CompactSpecFormatGrid(
                                             platformStyle = PlatformTextStyle(includeFontPadding = false)
                                         ),
                                         color = subColor,
-                                        maxLines = 1,
-                                        softWrap = false,
+                                        maxLines = if (isLargeFont) 2 else 1,
+                                        softWrap = isLargeFont,
+                                        textAlign = TextAlign.Center,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -576,7 +605,7 @@ fun CompactSpecFormatGrid(
                     Spacer(
                         modifier = Modifier
                             .weight(1f)
-                            .height(cellHeight)
+                            .heightIn(min = cellHeight)
                     )
                 }
             }
@@ -597,7 +626,11 @@ fun <T> PrecisionCategoryGrid(
     columns: Int = 4,
     modifier: Modifier = Modifier
 ) {
-    val rows = remember(items, columns) { items.chunked(columns) }
+    val isLargeFont = LocalDensity.current.fontScale >= 1.3f
+    val effectiveColumns = remember(columns, isLargeFont) {
+        if (isLargeFont) minOf(columns, 2) else columns
+    }
+    val rows = remember(items, effectiveColumns) { items.chunked(effectiveColumns) }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -615,13 +648,13 @@ fun <T> PrecisionCategoryGrid(
                         selected = isSelected,
                         onClick = { onSelect(item) },
                         compact = true,
-                        minHeight = 40.dp,
+                        minHeight = 48.dp,
                         titleFontSizeSp = 12f,
                         horizontalPaddingOverride = 4.dp,
                         modifier = Modifier.weight(1f)
                     )
                 }
-                repeat(columns - rowItems.size) {
+                repeat(effectiveColumns - rowItems.size) {
                     Spacer(modifier = Modifier.weight(1f))
                 }
             }

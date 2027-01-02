@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.OmniFormat" parent="android:Theme.Material.NoActionBar" />
+</resources>

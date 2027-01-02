@@ -9,6 +9,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -19,6 +20,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -46,6 +48,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -113,19 +121,22 @@ fun SliderValueReadout(
 ) {
     val omniColors = LocalOmniColors.current
     val view = LocalView.current
+    val reducedMotion = rememberReducedMotion()
     val accent = if (omniColors.isDuotoneTheme) {
         MaterialTheme.colorScheme.onPrimaryContainer
     } else {
         MaterialTheme.colorScheme.primary
     }
     val popScale = remember { Animatable(1f) }
-    LaunchedEffect(text, isSnapped) {
-        if (isSnapped) {
+    LaunchedEffect(text, isSnapped, reducedMotion) {
+        if (isSnapped && !reducedMotion) {
             popScale.snapTo(1.08f)
             popScale.animateTo(
                 targetValue = 1f,
                 animationSpec = spring(dampingRatio = 0.58f, stiffness = Spring.StiffnessMedium)
             )
+        } else {
+            popScale.snapTo(1f)
         }
     }
     val canReset = isModified && onResetToDefault != null
@@ -252,6 +263,7 @@ fun OmniSlider(
     val isDark = omniColors.isDark
     val isDuotone = omniColors.isDuotoneTheme
     val onPrimary = MaterialTheme.colorScheme.onPrimary
+    val duotoneThumbBorder = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
     val tickColor = if (isDark) Color.White.copy(alpha = 0.24f) else Color(0x3E151C26)
     val accentTickColor = if (isDuotone) {
         MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
@@ -310,15 +322,16 @@ fun OmniSlider(
         return
     }
 
+    val reducedMotion = rememberReducedMotion()
     var isDragging by remember { mutableStateOf(false) }
     val dragLift by animateFloatAsState(
         targetValue = if (isDragging) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
         label = "omni_slider_drag_lift"
     )
 
-    // Only run the infinite wave phase transition when SEA_WAVE is actively selected (zero idle cost otherwise!)
-    val wavePhase = if (resolvedStyle == SliderStyle.SEA_WAVE) {
+    // Only run the infinite wave phase transition when SEA_WAVE is actively dragging and reduced motion is off
+    val wavePhase = if (resolvedStyle == SliderStyle.SEA_WAVE && !reducedMotion && isDragging) {
         val infinite = rememberInfiniteTransition(label = "sea_wave_slider")
         val phase by infinite.animateFloat(
             initialValue = 0f,
@@ -357,7 +370,32 @@ fun OmniSlider(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(sliderHeight)
+            .heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) {
+                if (!latestEnabled) disabled()
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = latestValue.coerceIn(latestRange.start, latestRange.endInclusive),
+                    range = latestRange,
+                    steps = latestSteps.coerceAtLeast(0)
+                )
+                setProgress { targetValue ->
+                    if (!latestEnabled) {
+                        false
+                    } else {
+                        val span = (latestRange.endInclusive - latestRange.start).coerceAtLeast(1e-6f)
+                        val rawFrac = ((targetValue - latestRange.start) / span).coerceIn(0f, 1f)
+                        val next = applyMagneticValue(
+                            rawValue = rawValueForFraction(rawFrac),
+                            forceTapClickIfUnsnapped = false
+                        )
+                        if (next != latestValue) {
+                            latestOnChange(next)
+                            latestOnFinish?.invoke()
+                        }
+                        true
+                    }
+                }
+            }
             .pointerInput(resolvedStyle, valueRange, steps) {
                 val padPx = 14.dp.toPx()
                 fun fractionForX(rawX: Float): Float {
@@ -485,7 +523,15 @@ fun OmniSlider(
                         size = Size(tw, th),
                         cornerRadius = thumbCorner
                     )
-                    if (dragLift > 0.05f && !isDuotone) {
+                    if (isDuotone) {
+                        drawRoundRect(
+                            color = duotoneThumbBorder.copy(alpha = 0.28f * activeAlpha),
+                            topLeft = thumbTopLeft,
+                            size = Size(tw, th),
+                            cornerRadius = thumbCorner,
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+                    } else if (dragLift > 0.05f) {
                         drawRoundRect(
                             color = Color.White.copy(alpha = 0.90f * dragLift),
                             topLeft = thumbTopLeft,
@@ -669,6 +715,15 @@ fun OmniSlider(
                         size = Size(cw, ch),
                         cornerRadius = cCorner
                     )
+                    if (isDuotone) {
+                        drawRoundRect(
+                            color = duotoneThumbBorder.copy(alpha = 0.28f * activeAlpha),
+                            topLeft = topLeft,
+                            size = Size(cw, ch),
+                            cornerRadius = cCorner,
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+                    }
                     val barW = 10.dp.toPx()
                     val barH = 2.4.dp.toPx()
                     drawRoundRect(
@@ -874,6 +929,7 @@ fun OmniRangeSlider(
     val primary = MaterialTheme.colorScheme.primary
     val onPrimary = MaterialTheme.colorScheme.onPrimary
     val isDuotone = omniColors.isDuotoneTheme
+    val duotoneThumbBorder = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
     val inactiveTrack = if (isDuotone) omniColors.secondaryCardBackground else omniColors.insetBackground
     val view = LocalView.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -887,15 +943,16 @@ fun OmniRangeSlider(
     val latestMinGap by rememberUpdatedState(minGap)
     val latestTick by rememberUpdatedState(tickInterval)
 
+    val reducedMotion = rememberReducedMotion()
     var activeThumb by remember { mutableStateOf(0) } // 0 = none, 1 = start, 2 = end
     val startLift by animateFloatAsState(
         targetValue = if (activeThumb == 1) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
         label = "range_start_lift"
     )
     val endLift by animateFloatAsState(
         targetValue = if (activeThumb == 2) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
         label = "range_end_lift"
     )
 
@@ -906,7 +963,32 @@ fun OmniRangeSlider(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(40.dp)
+            .heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) {
+                if (!latestEnabled) disabled()
+                stateDescription = "${(startFrac * 100f).roundToInt()}% – ${(endFrac * 100f).roundToInt()}%"
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = latestValue.endInclusive.coerceIn(latestRange.start, latestRange.endInclusive),
+                    range = latestRange
+                )
+                setProgress { targetValue ->
+                    if (!latestEnabled) {
+                        false
+                    } else {
+                        val gap = latestMinGap.coerceAtMost((latestRange.endInclusive - latestRange.start) * 0.5f)
+                        val cur = latestValue
+                        val nextEnd = targetValue.coerceIn(
+                            (cur.start + gap).coerceAtMost(latestRange.endInclusive),
+                            latestRange.endInclusive
+                        )
+                        if (nextEnd != cur.endInclusive) {
+                            latestOnChange(cur.start..nextEnd)
+                            latestOnFinish?.invoke()
+                        }
+                        true
+                    }
+                }
+            }
             .pointerInput(valueRange) {
                 val padPx = 14.dp.toPx()
                 fun valueForX(rawX: Float): Float {
@@ -1013,7 +1095,11 @@ fun OmniRangeSlider(
                     cornerRadius = cCorner
                 )
                 drawRoundRect(
-                    color = accent.copy(alpha = 0.85f),
+                    color = if (isDuotone && omniColors.primaryOutlineColor != Color.Transparent) {
+                        duotoneThumbBorder.copy(alpha = 0.28f * alpha)
+                    } else {
+                        accent.copy(alpha = 0.85f)
+                    },
                     topLeft = tl,
                     size = Size(hw, hh),
                     cornerRadius = cCorner,

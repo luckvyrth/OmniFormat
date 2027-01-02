@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,20 +32,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.omniformat.app.domain.model.AppDistribution
 import com.omniformat.app.domain.model.ConversionPipeline
 import com.omniformat.app.domain.model.ConversionTask
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.MediaCategory
 import com.omniformat.app.domain.model.PipelineInputDomain
+import com.omniformat.app.domain.model.PipelineStepKind
 import com.omniformat.app.domain.model.ToolWorkspaceId
 import com.omniformat.app.domain.model.spec
 import com.omniformat.app.ui.theme.LocalOmniColors
 import com.omniformat.app.ui.theme.LocalOmniStrings
-import com.omniformat.app.ui.tools.domainCategory
-import com.omniformat.app.ui.tools.icon
+import com.omniformat.app.ui.tools.ToolUiRegistry
 
 /**
  * Pure deterministic lookup of the most useful follow-up specialized workflows
@@ -94,7 +97,9 @@ fun resolveNextWorkflowsForFormat(format: FileFormat): List<ToolWorkspaceId> {
         )
         else -> emptyList()
     }
-    return candidates.filter { it.spec().accepts(format) }
+    return candidates.filter {
+        it.spec().accepts(format) && (AppDistribution.hasOfflineOcr || it != ToolWorkspaceId.WORKFLOW_OCR)
+    }
 }
 
 /**
@@ -107,7 +112,10 @@ fun resolveNextPipelinesForFormat(
     maxCount: Int = 4
 ): List<ConversionPipeline> {
     if (pipelines.isEmpty() || maxCount <= 0) return emptyList()
-    val compatible = pipelines.filter { it.acceptsInitialFormat(format) }
+    val compatible = pipelines.filter { pipeline ->
+        pipeline.acceptsInitialFormat(format) &&
+            (AppDistribution.hasOfflineOcr || pipeline.steps.none { it.kind == PipelineStepKind.OFFLINE_OCR })
+    }
     val customFirst = compatible.filter { !it.isBuiltIn } + compatible.filter { it.isBuiltIn }
     return customFirst.distinctBy { it.id }.take(maxCount)
 }
@@ -169,19 +177,23 @@ fun ContinueProcessingSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        shape = AsymmetricSquircleShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = omniColors.sheetBackground,
         scrimColor = BottomSheetDefaults.ScrimColor,
-        dragHandle = { OmniSheetDragHandle() }
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+        dragHandle = null
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .sheetBoundaryBorder(omniColors)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding()
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            OmniSheetDragHandle()
             // Sheet title & output file header
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -222,7 +234,7 @@ fun ContinueProcessingSheet(
                     .clip(cardShape)
                     .background(omniColors.sheetCardBackground)
                     .border(0.85.dp, accent.copy(alpha = 0.35f), cardShape)
-                    .clickable(interactionSource = generalInteraction, indication = null) {
+                    .clickable(interactionSource = generalInteraction, indication = null, role = Role.Button) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onDismiss()
                         onContinueGeneralConvert(task)
@@ -278,8 +290,7 @@ fun ContinueProcessingSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         row.forEach { toolId ->
-                            val spec = remember(toolId) { toolId.spec() }
-                            val title = spec.titleProvider(strings)
+                            val title = ToolUiRegistry.title(toolId, strings)
                             val tileInteraction = remember(toolId) { MutableInteractionSource() }
                             Row(
                                 modifier = Modifier
@@ -289,7 +300,7 @@ fun ContinueProcessingSheet(
                                     .clip(tileShape)
                                     .background(omniColors.sheetCardBackground)
                                     .border(0.75.dp, omniColors.hairlineDivider, tileShape)
-                                    .clickable(interactionSource = tileInteraction, indication = null) {
+                                    .clickable(interactionSource = tileInteraction, indication = null, role = Role.Button) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onDismiss()
                                         onContinueToWorkspace(task, toolId)
@@ -299,9 +310,9 @@ fun ContinueProcessingSheet(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 DomainIconBadge(
-                                    icon = toolId.icon(),
-                                    category = toolId.domainCategory(),
-                                    contentDescription = title,
+                                    icon = ToolUiRegistry.iconFor(toolId),
+                                    category = ToolUiRegistry.domainCategoryFor(toolId),
+                                    contentDescription = null,
                                     iconSize = 21.dp
                                 )
                                 Text(
@@ -352,7 +363,7 @@ fun ContinueProcessingSheet(
                                     .clip(tileShape)
                                     .background(omniColors.sheetCardBackground)
                                     .border(0.75.dp, omniColors.hairlineDivider, tileShape)
-                                    .clickable(interactionSource = tileInteraction, indication = null) {
+                                    .clickable(interactionSource = tileInteraction, indication = null, role = Role.Button) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onDismiss()
                                         onContinueToPipeline(task, pipeline)
@@ -364,7 +375,7 @@ fun ContinueProcessingSheet(
                                 DomainIconBadge(
                                     icon = OmniBrandIcons.forPipelineDomain(pipeline.inputDomain),
                                     category = pipeline.inputDomain.toBadgeCategory(),
-                                    contentDescription = title,
+                                    contentDescription = null,
                                     iconSize = 21.dp
                                 )
                                 Column(modifier = Modifier.weight(1f)) {

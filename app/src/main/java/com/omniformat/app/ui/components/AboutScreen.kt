@@ -13,6 +13,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,18 +23,20 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -42,11 +46,13 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,14 +60,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.omniformat.app.R
+import com.omniformat.app.domain.model.AppDistribution
+import com.omniformat.app.domain.model.AppUpdateState
 import com.omniformat.app.ui.theme.LocalOmniColors
 import com.omniformat.app.ui.theme.LocalOmniStrings
 
 /**
  * Single source of truth for OmniFormat's About metadata.
- * Leave [GITHUB_REPO_URL] empty until the GitHub repository goes public;
- * setting it to "https://github.com/<owner>/OmniFormat" immediately activates external browser launch
- * via ACTION_VIEW with zero INTERNET permission required.
+ * External links always launch via Android's `ACTION_VIEW` intent (requiring zero permissions).
+ * The `foss` flavor ships with zero network access and opens [GITHUB_RELEASES_URL] externally;
+ * the `full` flavor optionally uses the in-app updater only when the user checks or enables auto-check.
  */
 object OmniAboutConfig {
     const val APP_DISPLAY_NAME = "OmniFormat"
@@ -150,7 +158,7 @@ fun OmniBrandV8Icon(
     ) {
         Image(
             painter = painterResource(id = R.drawable.ic_launcher_foreground),
-            contentDescription = OmniAboutConfig.APP_DISPLAY_NAME,
+            contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .fillMaxSize()
@@ -165,14 +173,21 @@ fun OmniBrandV8Icon(
 
 /**
  * Clean, airy Level-2 About screen inspired by prism_ui / FlClash:
- * - Centered full-bleed V8 icon, app name, version + license badges, concise 2-line tagline
- * - Single "More" card with "Project" and external "Check for updates" rows (0 INTERNET permission)
+ * - Centered full-bleed V8 icon, app name, version + edition + license badges, concise 2-line tagline
+ * - Single "More" card with "Project", single-line "Check for updates", optional "Auto-check on launch"
+ *   (full edition only), and "Open-Source Licenses & Privacy" entry
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AboutScreenContent(
     topContentPadding: Dp,
     onShowMessage: (String) -> Unit,
     listState: LazyListState = rememberLazyListState(),
+    updateState: AppUpdateState = AppUpdateState.Idle,
+    autoCheckUpdates: Boolean = false,
+    onCheckForUpdates: () -> Unit = {},
+    onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
+    onOpenLicenses: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -192,10 +207,16 @@ fun AboutScreenContent(
             strings.mediaExtras.aboutProjectPlaceholderSub
         }
     }
-    val accentInk = if (omniColors.isDuotoneTheme) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.primary
+    val accentInk = omniColors.accentInk
+    val badgeShape = remember(omniColors.cardCornerRadiusDp) {
+        squircleShape(
+            resolveAdaptiveTileCornerDp(
+                omniColors.cardCornerRadiusDp,
+                ratio = 0.48f,
+                minDp = 8f,
+                maxDp = 12f
+            )
+        )
     }
 
     LazyColumn(
@@ -233,16 +254,16 @@ fun AboutScreenContent(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Spacer(modifier = Modifier.height(12.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // Version badge (primary filled)
                     Box(
                         modifier = Modifier
-                            .clip(CircleShape)
+                            .clip(badgeShape)
                             .background(MaterialTheme.colorScheme.primary)
-                            .padding(horizontal = 14.dp, vertical = 5.dp)
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
                     ) {
                         Text(
                             text = versionLabel,
@@ -250,16 +271,39 @@ fun AboutScreenContent(
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimary,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             softWrap = false
                         )
                     }
-                    // License badge (clean surface pill)
+                    // Edition badge (FOSS / Full)
                     Box(
                         modifier = Modifier
-                            .clip(CircleShape)
+                            .clip(badgeShape)
+                            .background(omniColors.accentContainer)
+                            .border(0.75.dp, omniColors.subtleBorder, badgeShape)
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = if (AppDistribution.isFossFlavor) {
+                                strings.v140.editionFossLabel
+                            } else {
+                                strings.v140.editionFullLabel
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = omniColors.accentInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            softWrap = false
+                        )
+                    }
+                    // License badge (clean surface badge)
+                    Box(
+                        modifier = Modifier
+                            .clip(badgeShape)
                             .background(omniColors.cardBackground)
-                            .border(0.75.dp, omniColors.hairlineDivider, CircleShape)
-                            .padding(horizontal = 14.dp, vertical = 5.dp)
+                            .border(0.75.dp, omniColors.subtleBorder, badgeShape)
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
                     ) {
                         Text(
                             text = OmniAboutConfig.LICENSE_BADGE,
@@ -267,6 +311,7 @@ fun AboutScreenContent(
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             softWrap = false
                         )
                     }
@@ -282,7 +327,7 @@ fun AboutScreenContent(
             }
         }
 
-        // 2. "More" section -> "Project" + external "Check for updates" rows (0 INTERNET permission)
+        // 2. "More" section -> "Project", in-app "Check for updates", and auto-check toggle
         item(key = "about_more_section") {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -293,10 +338,11 @@ fun AboutScreenContent(
                     style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 0.25.sp),
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 6.dp, bottom = 2.dp)
+                    modifier = Modifier
+                        .padding(start = 6.dp, bottom = 2.dp)
+                        .omniHeading()
                 )
 
-                val releasesUrl = OmniAboutConfig.GITHUB_RELEASES_URL.trim()
                 OmniCard(
                     shape = cardShape,
                     modifier = Modifier.fillMaxWidth()
@@ -324,21 +370,48 @@ fun AboutScreenContent(
                         HorizontalDivider(
                             modifier = Modifier.padding(start = 54.dp, end = 16.dp),
                             thickness = 0.67.dp,
-                            color = omniColors.hairlineDivider
+                            color = omniColors.subtleBorder
                         )
-                        AboutExternalLinkRow(
-                            icon = OmniBrandIcons.ReleaseUpdate,
+                        AboutCheckUpdateRow(
                             iconTint = accentInk,
                             title = strings.mediaExtras.aboutCheckUpdateTitle,
-                            subtitle = strings.mediaExtras.aboutCheckUpdateSub,
-                            enabled = releasesUrl.isNotEmpty(),
+                            updateState = if (AppDistribution.hasInAppUpdater) updateState else AppUpdateState.Idle,
+                            latestBadge = strings.appUpdate.statusLatestBadge,
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (releasesUrl.isEmpty()) {
-                                    onShowMessage(strings.mediaExtras.aboutProjectComingSoonBanner)
-                                } else if (!OmniAboutConfig.openExternalUrl(context, releasesUrl)) {
+                                if (AppDistribution.hasInAppUpdater) {
+                                    onCheckForUpdates()
+                                } else if (!OmniAboutConfig.openExternalUrl(context, OmniAboutConfig.GITHUB_RELEASES_URL)) {
                                     onShowMessage(strings.mediaExtras.aboutNoBrowserBanner)
                                 }
+                            }
+                        )
+                        if (AppDistribution.hasInAppUpdater) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 54.dp, end = 16.dp),
+                                thickness = 0.67.dp,
+                                color = omniColors.subtleBorder
+                            )
+                            AboutAutoCheckRow(
+                                iconTint = accentInk,
+                                title = strings.appUpdate.autoCheckTitle,
+                                checked = autoCheckUpdates,
+                                onCheckedChange = { enabled ->
+                                    onToggleAutoCheckUpdates(enabled)
+                                }
+                            )
+                        }
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 54.dp, end = 16.dp),
+                            thickness = 0.67.dp,
+                            color = omniColors.subtleBorder
+                        )
+                        AboutLicensesRow(
+                            iconTint = accentInk,
+                            title = strings.v140.aboutLicensesTitle,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenLicenses()
                             }
                         )
                     }
@@ -361,6 +434,7 @@ private fun AboutExternalLinkRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 56.dp)
             .pressSurfaceGlow(
                 interactionSource = rowInteraction,
                 glowColor = MaterialTheme.colorScheme.onSurface,
@@ -369,6 +443,7 @@ private fun AboutExternalLinkRow(
             .clickable(
                 interactionSource = rowInteraction,
                 indication = null,
+                role = Role.Button,
                 onClick = onClick
             )
             .padding(horizontal = 16.dp, vertical = 15.dp),
@@ -377,7 +452,7 @@ private fun AboutExternalLinkRow(
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = title,
+            contentDescription = null,
             tint = iconTint,
             modifier = Modifier.size(24.dp)
         )
@@ -405,6 +480,267 @@ private fun AboutExternalLinkRow(
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(
                 alpha = if (enabled) 0.85f else 0.45f
             ),
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+@Composable
+private fun AboutCheckUpdateRow(
+    iconTint: Color,
+    title: String,
+    updateState: AppUpdateState,
+    latestBadge: String,
+    onClick: () -> Unit
+) {
+    val rowInteraction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .pressSurfaceGlow(
+                interactionSource = rowInteraction,
+                glowColor = MaterialTheme.colorScheme.onSurface,
+                maxAlpha = 0.06f
+            )
+            .clickable(
+                interactionSource = rowInteraction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(
+            imageVector = OmniBrandIcons.ReleaseUpdate,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(24.dp)
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        when (updateState) {
+            is AppUpdateState.Checking,
+            is AppUpdateState.Downloading,
+            is AppUpdateState.Verifying -> {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = iconTint,
+                    trackColor = iconTint.copy(alpha = 0.16f)
+                )
+            }
+
+            is AppUpdateState.Available -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(iconTint)
+                    )
+                    Text(
+                        text = formatUpdateVersionLabel(updateState.release.versionName),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        color = iconTint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false
+                    )
+                    Icon(
+                        imageVector = OmniBrandIcons.ActionChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            is AppUpdateState.ReadyToInstall -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(iconTint)
+                    )
+                    Text(
+                        text = formatUpdateVersionLabel(updateState.release.versionName),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        color = iconTint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false
+                    )
+                    Icon(
+                        imageVector = OmniBrandIcons.ActionChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            is AppUpdateState.UpToDate -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = latestBadge,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false
+                    )
+                    Icon(
+                        imageVector = OmniBrandIcons.ActionChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            AppUpdateState.Idle,
+            is AppUpdateState.Error -> {
+                Icon(
+                    imageVector = if (AppDistribution.hasInAppUpdater) {
+                        OmniBrandIcons.ActionChevronRight
+                    } else {
+                        OmniUiIcons.OpenInNew
+                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AboutAutoCheckRow(
+    iconTint: Color,
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val rowInteraction = remember { MutableInteractionSource() }
+    val haptic = LocalHapticFeedback.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .pressSurfaceGlow(
+                interactionSource = rowInteraction,
+                glowColor = MaterialTheme.colorScheme.onSurface,
+                maxAlpha = 0.06f
+            )
+            .toggleable(
+                value = checked,
+                interactionSource = rowInteraction,
+                indication = null,
+                role = Role.Switch
+            ) { next ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onCheckedChange(next)
+            }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(
+            imageVector = OmniUiIcons.Refresh,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(24.dp)
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        LiquidGlassSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            decorativeOnly = true
+        )
+    }
+}
+
+@Composable
+private fun AboutLicensesRow(
+    iconTint: Color,
+    title: String,
+    onClick: () -> Unit
+) {
+    val rowInteraction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .pressSurfaceGlow(
+                interactionSource = rowInteraction,
+                glowColor = MaterialTheme.colorScheme.onSurface,
+                maxAlpha = 0.06f
+            )
+            .clickable(
+                interactionSource = rowInteraction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(
+            imageVector = OmniBrandIcons.DocumentSheet,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(24.dp)
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Icon(
+            imageVector = OmniBrandIcons.ActionChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
             modifier = Modifier.size(20.dp)
         )
     }

@@ -17,12 +17,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -46,10 +47,13 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -106,8 +110,8 @@ fun CustomColorPickerDialog(
         value = hsv[2]
     }
 
-    val dialogShape = RoundedCornerShape(omniColors.cardCornerRadiusDp.coerceAtLeast(24f).dp)
-    val fieldShape = RoundedCornerShape((omniColors.cardCornerRadiusDp - 4f).coerceAtLeast(16f).dp)
+    val dialogShape = squircleShape(omniColors.cardCornerRadiusDp.coerceAtLeast(24f))
+    val fieldShape = squircleShape((omniColors.cardCornerRadiusDp - 4f).coerceAtLeast(16f))
     val hexText = String.format(Locale.ROOT, "#%06X", selectedInt and 0xFFFFFF)
 
     Dialog(onDismissRequest = onDismiss) {
@@ -160,7 +164,7 @@ fun CustomColorPickerDialog(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // 2D Saturation & Value Palette
-                val svShape = RoundedCornerShape(16.dp)
+                val svShape = squircleShape(16f)
                 val pureHueColor = remember(hue) {
                     Color(AndroidColor.HSVToColor(floatArrayOf(hue, 1f, 1f)))
                 }
@@ -232,9 +236,7 @@ fun CustomColorPickerDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(26.dp)
-                        .clip(CircleShape)
-                        .border(0.8.dp, omniColors.hairlineDivider, CircleShape)
+                        .heightIn(min = 48.dp)
                         .pointerInput(Unit) {
                             detectTapGestures { offset ->
                                 hue = ((offset.x / size.width).coerceIn(0f, 1f)) * 360f
@@ -249,24 +251,33 @@ fun CustomColorPickerDialog(
                                 change.consume()
                                 hue = ((change.position.x / size.width).coerceIn(0f, 1f)) * 360f
                             }
-                        }
-                        .drawWithCache {
-                            val hueBrush = Brush.horizontalGradient(hueColors)
-                            val radius = CornerRadius(size.height / 2f, size.height / 2f)
-                            val thumbR = 9.dp.toPx()
-                            val thumbStroke = Stroke(width = 2.8.dp.toPx())
-                            onDrawBehind {
-                                drawRoundRect(brush = hueBrush, cornerRadius = radius)
-                                val thumbX = (hue / 360f).coerceIn(0f, 1f) * size.width
-                                drawCircle(
-                                    color = Color.White,
-                                    radius = thumbR,
-                                    center = Offset(thumbX.coerceIn(thumbR, size.width - thumbR), size.height / 2f),
-                                    style = thumbStroke
-                                )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(26.dp)
+                            .clip(CircleShape)
+                            .border(0.8.dp, omniColors.hairlineDivider, CircleShape)
+                            .drawWithCache {
+                                val hueBrush = Brush.horizontalGradient(hueColors)
+                                val radius = CornerRadius(size.height / 2f, size.height / 2f)
+                                val thumbR = 9.dp.toPx()
+                                val thumbStroke = Stroke(width = 2.8.dp.toPx())
+                                onDrawBehind {
+                                    drawRoundRect(brush = hueBrush, cornerRadius = radius)
+                                    val thumbX = (hue / 360f).coerceIn(0f, 1f) * size.width
+                                    drawCircle(
+                                        color = Color.White,
+                                        radius = thumbR,
+                                        center = Offset(thumbX.coerceIn(thumbR, size.width - thumbR), size.height / 2f),
+                                        style = thumbStroke
+                                    )
+                                }
                             }
-                        }
-                )
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(16.dp))
 
@@ -312,6 +323,16 @@ fun CustomColorPickerDialog(
 
                 Spacer(modifier = Modifier.height(18.dp))
 
+                val actionButtonShape = remember(omniColors.cardCornerRadiusDp) {
+                    squircleShape(
+                        resolveAdaptiveTileCornerDp(
+                            omniColors.cardCornerRadiusDp,
+                            ratio = 0.62f,
+                            minDp = 12f,
+                            maxDp = 18f
+                        )
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -320,10 +341,11 @@ fun CustomColorPickerDialog(
                     Button(
                         onClick = onDismiss,
                         interactionSource = cancelInteraction,
-                        shape = CircleShape,
+                        shape = actionButtonShape,
                         contentPadding = PaddingValues(vertical = 12.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .liquidPressScale(cancelInteraction, pressedScaleX = 0.94f, pressedScaleY = 0.94f),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = omniColors.secondaryCardBackground,
@@ -343,10 +365,11 @@ fun CustomColorPickerDialog(
                             onConfirm(finalArgb)
                         },
                         interactionSource = confirmInteraction,
-                        shape = CircleShape,
+                        shape = actionButtonShape,
                         contentPadding = PaddingValues(vertical = 12.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .liquidPressScale(confirmInteraction, pressedScaleX = 0.94f, pressedScaleY = 0.94f),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = selectedColor,
@@ -368,17 +391,22 @@ fun CustomColorPickerDialog(
 private fun RgbChannelField(
     label: String,
     value: String,
-    shape: RoundedCornerShape,
+    shape: Shape,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val omniColors = LocalOmniColors.current
+    val focusManager = LocalFocusManager.current
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         singleLine = true,
         label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Number,
+            imeAction = ImeAction.Done
+        ),
+        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
         shape = shape,
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = MaterialTheme.colorScheme.primary,

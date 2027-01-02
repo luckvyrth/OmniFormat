@@ -1,9 +1,9 @@
 package com.omniformat.app.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,19 +14,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -35,21 +38,27 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.omniformat.app.data.io.UriCacheRepository
+import com.omniformat.app.domain.model.AppDistribution
 import com.omniformat.app.domain.model.FileFormat
 import com.omniformat.app.domain.model.ImageCropAspect
 import com.omniformat.app.domain.model.ImageEditOptions
@@ -77,6 +86,7 @@ fun ScannedPdfOcrSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    if (!AppDistribution.hasOfflineOcr) return
     val strings = LocalOmniStrings.current
     val omniColors = LocalOmniColors.current
     val haptic = LocalHapticFeedback.current
@@ -89,9 +99,12 @@ fun ScannedPdfOcrSwitchRow(
             .clip(shape)
             .background(omniColors.secondaryCardBackground.copy(alpha = if (omniColors.isDark) 0.56f else 0.60f))
             .border(0.65.dp, omniColors.hairlineDivider, shape)
-            .clickable {
+            .toggleable(
+                value = checked,
+                role = Role.Switch
+            ) { next ->
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onCheckedChange(!checked)
+                onCheckedChange(next)
             }
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -116,7 +129,8 @@ fun ScannedPdfOcrSwitchRow(
         }
         LiquidGlassSwitch(
             checked = checked,
-            onCheckedChange = onCheckedChange
+            onCheckedChange = onCheckedChange,
+            decorativeOnly = true
         )
     }
 }
@@ -131,6 +145,7 @@ fun OcrScriptSelectorRow(
     onSelect: (com.omniformat.app.domain.model.OcrScript) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    if (!AppDistribution.hasOfflineOcr) return
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
     val haptic = LocalHapticFeedback.current
@@ -216,29 +231,28 @@ fun BatchNameTemplateBar(
             tokens.forEach { (token, label) ->
                 val isUsed = template.contains(token, ignoreCase = true)
                 val bg = if (isUsed) {
-                    MaterialTheme.colorScheme.primaryContainer
+                    omniColors.accentContainer
                 } else {
                     omniColors.secondaryCardBackground.copy(alpha = 0.72f)
                 }
                 val fg = if (isUsed) {
-                    if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.onPrimaryContainer
-                    else MaterialTheme.colorScheme.primary
+                    omniColors.accentInk
                 } else {
                     MaterialTheme.colorScheme.onSurface
                 }
                 val border = if (isUsed) {
-                    if (omniColors.isDuotoneTheme) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.45f)
-                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
+                    omniColors.accentOutline
                 } else {
                     omniColors.hairlineDivider
                 }
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .omniMinTouchTarget()
                         .clip(tileShape)
                         .background(bg)
                         .border(if (isUsed) 1.dp else 0.65.dp, border, tileShape)
-                        .clickable {
+                        .clickable(role = Role.Button) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onTemplateChange(
                                 com.omniformat.app.domain.model.OutputNameTemplate.appendToken(template, token)
@@ -298,6 +312,7 @@ fun ConversionConfigSheet(
     onToggleScannedPdfOcr: (Boolean) -> Unit = {},
     onSelectOcrScript: (com.omniformat.app.domain.model.OcrScript) -> Unit = {},
     onSelectQuality: (QualityPreset) -> Unit,
+    onInspectFile: ((ImportedFileItem) -> Unit)? = null,
     onStartConversion: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -305,9 +320,6 @@ fun ConversionConfigSheet(
     val haptic = LocalHapticFeedback.current
     val omniColors = LocalOmniColors.current
     val strings = LocalOmniStrings.current
-    val inputFieldShape = remember(omniColors.cardCornerRadiusDp) {
-        squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.62f, minDp = 8f, maxDp = 18f))
-    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -339,7 +351,7 @@ fun ConversionConfigSheet(
 
             // File Summary Card
             OmniCard(
-                shape = RoundedCornerShape(omniColors.cardCornerRadiusDp.dp),
+                shape = squircleShape(omniColors.cardCornerRadiusDp),
                 containerColor = omniColors.sheetCardBackground,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -386,6 +398,24 @@ fun ConversionConfigSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    if (onInspectFile != null && importedFiles.isNotEmpty()) {
+                        val inspectTint = omniColors.accentInk
+                        Spacer(modifier = Modifier.width(4.dp))
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onInspectFile(importedFiles.first())
+                            },
+                            modifier = Modifier.omniMinTouchTarget()
+                        ) {
+                            Icon(
+                                imageVector = OmniUiIcons.Info,
+                                contentDescription = strings.v131.inspectBeforeConvertDesc,
+                                tint = inspectTint,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -399,33 +429,16 @@ fun ConversionConfigSheet(
             val isMultiArchivePack = !extractArchiveSelected && importedFiles.size > 1 &&
                 selectedTarget?.category == MediaCategory.ARCHIVE
 
-            Text(
-                text = strings.configTargetFormat,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (extractArchiveSelected) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = strings.toolWsExtractArchiveNote,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            } else if (isMultiImagePdf) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = strings.configMultiImagePdfHint,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            } else if (isMultiArchivePack) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = strings.configMultiArchivePackHint,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
+            val targetHintText = when {
+                extractArchiveSelected -> strings.toolWsExtractArchiveNote
+                isMultiImagePdf -> strings.configMultiImagePdfHint
+                isMultiArchivePack -> strings.configMultiArchivePackHint
+                else -> null
             }
+            TargetFormatHeaderRow(
+                hintText = targetHintText,
+                hintColor = omniColors.accentInk
+            )
             Spacer(modifier = Modifier.height(10.dp))
 
             FormatTargetSelectorGrid(
@@ -439,60 +452,30 @@ fun ConversionConfigSheet(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            Text(
-                text = strings.configCustomNameLabel,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(8.dp))
             val isSingleOutputNameFlow = importedFiles.size <= 1 || isMultiImagePdf || isMultiArchivePack
-            OutlinedTextField(
-                value = customOutputName,
-                onValueChange = onChangeCustomOutputName,
-                singleLine = true,
-                placeholder = {
-                    Text(
-                        text = if (isSingleOutputNameFlow) {
-                            strings.configCustomNameSingleHint
-                        } else {
-                            strings.workflowExtras.batchTemplateHint
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                shape = inputFieldShape,
-                modifier = Modifier.fillMaxWidth()
-            )
             val previewTargetFormat = selectedTarget ?: importedFiles.firstOrNull()?.format
-            if (!isSingleOutputNameFlow && importedFiles.size > 1 && previewTargetFormat != null) {
-                Spacer(modifier = Modifier.height(8.dp))
-                BatchNameTemplateBar(
-                    template = customOutputName,
-                    sampleDisplayName = importedFiles.first().displayName,
-                    targetFormat = previewTargetFormat,
-                    totalCount = importedFiles.size,
-                    isExtractArchive = extractArchiveSelected,
-                    onTemplateChange = onChangeCustomOutputName
-                )
-            }
+            OutputFileNameSection(
+                customOutputName = customOutputName,
+                onCustomOutputNameChange = onChangeCustomOutputName,
+                isSingleOutputNameFlow = isSingleOutputNameFlow,
+                sampleDisplayName = importedFiles.firstOrNull()?.displayName,
+                previewTargetFormat = previewTargetFormat,
+                totalCount = importedFiles.size,
+                isExtractArchive = extractArchiveSelected
+            )
 
-            val showScannedPdfOcrSwitch = !extractArchiveSelected &&
+            val showScannedPdfOcrSwitch = AppDistribution.hasOfflineOcr &&
+                !extractArchiveSelected &&
                 importedFiles.any { it.format == FileFormat.PDF } &&
                 selectedTarget in PDF_OCR_ELIGIBLE_TARGETS
             if (showScannedPdfOcrSwitch) {
                 Spacer(modifier = Modifier.height(16.dp))
-                ScannedPdfOcrSwitchRow(
-                    checked = enableScannedPdfOcr,
-                    onCheckedChange = onToggleScannedPdfOcr
+                ScannedPdfOcrSection(
+                    enabled = enableScannedPdfOcr,
+                    selectedScript = ocrScript,
+                    onToggleEnabled = onToggleScannedPdfOcr,
+                    onSelectScript = onSelectOcrScript
                 )
-                if (enableScannedPdfOcr) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OcrScriptSelectorRow(
-                        selected = ocrScript,
-                        onSelect = onSelectOcrScript
-                    )
-                }
             }
 
             val showImageSlider = !extractArchiveSelected &&
@@ -555,15 +538,9 @@ fun ConversionConfigSheet(
             }
             if (showArchivePassword) {
                 Spacer(modifier = Modifier.height(14.dp))
-                OutlinedTextField(
-                    value = archivePassword,
-                    onValueChange = onChangeArchivePassword,
-                    singleLine = true,
-                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                    label = { Text(strings.archivePasswordLabel) },
-                    placeholder = { Text(strings.archivePasswordHint) },
-                    shape = inputFieldShape,
-                    modifier = Modifier.fillMaxWidth()
+                ArchivePasswordInputField(
+                    password = archivePassword,
+                    onPasswordChange = onChangeArchivePassword
                 )
             }
 
@@ -644,9 +621,6 @@ fun QualityPresetSection(
 ) {
     if (mode == QualityUiMode.HIDDEN) return
     val strings = LocalOmniStrings.current
-    val omniColors = LocalOmniColors.current
-    val haptic = LocalHapticFeedback.current
-    val primary = MaterialTheme.colorScheme.primary
     val title = when (mode) {
         QualityUiMode.AUDIO -> strings.configAudioQualityTitle
         QualityUiMode.ARCHIVE -> strings.configArchiveLevelTitle
@@ -683,76 +657,28 @@ fun QualityPresetSection(
         }
     }
 
-    val rowShape = remember(omniColors.cardCornerRadiusDp) {
-        squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.62f, minDp = 10f, maxDp = 16f))
-    }
-    val interaction = remember { MutableInteractionSource() }
-    val pillBg = if (omniColors.isDuotoneTheme) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        primary.copy(alpha = if (omniColors.isDark) 0.18f else 0.11f)
-    }
-    val pillFg = if (omniColors.isDuotoneTheme) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        primary
-    }
-
-    // Q3 Compact Single-Row Quality Switcher (tap anywhere to cycle presets cleanly)
     Spacer(modifier = Modifier.height(14.dp))
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .liquidPressScale(interaction, pressedScaleX = 0.98f, pressedScaleY = 0.97f)
-            .clip(rowShape)
-            .background(omniColors.secondaryCardBackground)
-            .clickable(
-                interactionSource = interaction,
-                indication = null
-            ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                val entries = QualityPreset.entries
-                val nextIdx = (entries.indexOf(selectedQuality).coerceAtLeast(0) + 1) % entries.size
-                onSelectQuality(entries[nextIdx])
-            }
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = descFor(selectedQuality),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Box(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(pillBg)
-                .padding(horizontal = 11.dp, vertical = 5.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "${labelFor(selectedQuality)} ↻",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = pillFg,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        LiquidGlassCapsuleSelector(
+            options = QualityPreset.entries,
+            selected = selectedQuality,
+            labelProvider = labelFor,
+            onSelect = onSelectQuality,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text(
+            text = descFor(selectedQuality),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -796,18 +722,15 @@ fun ImageEditOptionsPanel(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (hasVisualEdits) {
-                val resetAccent = if (omniColors.isDuotoneTheme) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    primary
-                }
+                val resetAccent = omniColors.accentInk
                 Text(
                     text = strings.mediaExtras.imgOptReset,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = resetAccent,
                     modifier = Modifier
-                        .clickable {
+                        .omniMinTouchTarget()
+                        .clickable(role = Role.Button) {
                             resetView.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
                             onUpdate {
                                 it.copy(
@@ -939,7 +862,7 @@ fun ImageEditOptionsPanel(
                     selected = options.cropAspect == aspect,
                     onClick = { onUpdate { it.copy(cropAspect = aspect) } },
                     compact = true,
-                    minHeight = 44.dp,
+                    minHeight = 48.dp,
                     titleFontSizeSp = if (label.length >= 4) 11.5f else 12.5f,
                     horizontalPaddingOverride = 4.dp,
                     modifier = Modifier.weight(1f)
@@ -1086,221 +1009,277 @@ fun ImageEditOptionsPanel(
             )
         }
 
-        if (showQualitySlider) {
-            HorizontalDivider(thickness = 0.5.dp, color = omniColors.hairlineDivider)
-            ImageQualityOrTargetKbSection(
-                qualityPercent = options.imageQualityPercent,
-                targetSizeKb = options.targetSizeKb,
-                supportsTargetKb = com.omniformat.app.data.engine.ImageTargetSizeEngine.supportsTargetSizeKb(selectedTarget),
-                onChangeQualityPercent = { pct -> onUpdate { it.copy(imageQualityPercent = pct) } },
-                onChangeTargetSizeKb = { kb -> onUpdate { it.copy(targetSizeKb = kb) } }
-            )
+        val hasAdvancedEdits =
+            (showQualitySlider && (options.imageQualityPercent < 100 || options.targetSizeKb > 0)) ||
+                options.hasScaleChange ||
+                options.watermarkText.isNotBlank()
+        var advancedExpanded by rememberSaveable { mutableStateOf(hasAdvancedEdits) }
+        LaunchedEffect(hasAdvancedEdits) {
+            if (hasAdvancedEdits) advancedExpanded = true
+        }
+        val haptic = LocalHapticFeedback.current
+        val advancedToggleShape = remember(omniColors.cardCornerRadiusDp) {
+            squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.56f, minDp = 10f, maxDp = 16f))
         }
 
         HorizontalDivider(thickness = 0.5.dp, color = omniColors.hairlineDivider)
 
-        // 3. 缩小放大单开一列，拖动期维持局部草稿，松手时再提交 ViewModel
-        Column(modifier = Modifier.fillMaxWidth()) {
-            var scaleDraft by remember(options.scaleMode, options.activeScalePercent) {
-                mutableFloatStateOf(options.activeScalePercent.toFloat())
-            }
-            val displayScalePct = scaleDraft.roundToInt().coerceIn(10, 200)
-            val previewOverall = if (options.scaleMode == ImageScaleMode.OVERALL) displayScalePct else options.overallScalePercent
-            val previewWidth = if (options.scaleMode == ImageScaleMode.WIDTH) displayScalePct else options.widthScalePercent
-            val previewHeight = if (options.scaleMode == ImageScaleMode.HEIGHT) displayScalePct else options.heightScalePercent
-            val activeModeLabel = when (options.scaleMode) {
-                ImageScaleMode.OVERALL -> strings.imgOptScaleOverall
-                ImageScaleMode.WIDTH -> strings.imgOptScaleWidth
-                ImageScaleMode.HEIGHT -> strings.imgOptScaleHeight
-            }
-            val otherModified = buildList {
-                if (options.scaleMode != ImageScaleMode.OVERALL && previewOverall != 100) {
-                    add("${strings.imgOptScaleOverall} $previewOverall%")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(advancedToggleShape)
+                .background(omniColors.secondaryCardBackground.copy(alpha = if (omniColors.isDark) 0.52f else 0.56f))
+                .clickable(role = Role.Button) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    advancedExpanded = !advancedExpanded
                 }
-                if (options.scaleMode != ImageScaleMode.WIDTH && previewWidth != 100) {
-                    add("${strings.imgOptScaleWidth} $previewWidth%")
-                }
-                if (options.scaleMode != ImageScaleMode.HEIGHT && previewHeight != 100) {
-                    add("${strings.imgOptScaleHeight} $previewHeight%")
-                }
-            }
-            val scaleSummary = buildString {
-                append("$activeModeLabel $displayScalePct%")
-                if (otherModified.isNotEmpty()) {
-                    append(" · ")
-                    append(otherModified.joinToString(" · "))
-                }
-            }
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = if (advancedExpanded) strings.v140.imageEditLessOptionsTitle else strings.v140.imageEditMoreOptionsTitle,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = omniColors.accentInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
+            )
+            Icon(
+                imageVector = if (advancedExpanded) OmniBrandIcons.ActionChevronUp else OmniBrandIcons.ActionChevronDown,
+                contentDescription = null,
+                tint = omniColors.accentInk,
+                modifier = Modifier.size(18.dp)
+            )
+        }
 
-            val scaleSnaps = remember { listOf(50f, 100f, 150f) }
-            Row(
+        AnimatedVisibility(visible = advancedExpanded) {
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = strings.imgOptScaleTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                SliderValueReadout(
-                    text = scaleSummary,
-                    isModified = displayScalePct != 100 || otherModified.isNotEmpty(),
-                    isSnapped = isValueAtDetent(displayScalePct.toFloat(), scaleSnaps, epsilon = 0.2f),
-                    onResetToDefault = {
-                        scaleDraft = 100f
-                        onUpdate {
-                            when (it.scaleMode) {
-                                ImageScaleMode.OVERALL -> it.copy(overallScalePercent = 100)
-                                ImageScaleMode.WIDTH -> it.copy(widthScalePercent = 100)
-                                ImageScaleMode.HEIGHT -> it.copy(heightScalePercent = 100)
-                            }
-                        }
+                if (showQualitySlider) {
+                    ImageQualityOrTargetKbSection(
+                        qualityPercent = options.imageQualityPercent,
+                        targetSizeKb = options.targetSizeKb,
+                        supportsTargetKb = com.omniformat.app.data.engine.ImageTargetSizeEngine.supportsTargetSizeKb(selectedTarget),
+                        onChangeQualityPercent = { pct -> onUpdate { it.copy(imageQualityPercent = pct) } },
+                        onChangeTargetSizeKb = { kb -> onUpdate { it.copy(targetSizeKb = kb) } }
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = omniColors.hairlineDivider)
+                }
+
+                // 3. 缩小放大单开一列，拖动期维持局部草稿，松手时再提交 ViewModel
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    var scaleDraft by remember(options.scaleMode, options.activeScalePercent) {
+                        mutableFloatStateOf(options.activeScalePercent.toFloat())
                     }
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            LiquidGlassCapsuleSelector(
-                options = ImageScaleMode.entries,
-                selected = options.scaleMode,
-                labelProvider = { mode ->
-                    when (mode) {
+                    val displayScalePct = scaleDraft.roundToInt().coerceIn(10, 200)
+                    val previewOverall = if (options.scaleMode == ImageScaleMode.OVERALL) displayScalePct else options.overallScalePercent
+                    val previewWidth = if (options.scaleMode == ImageScaleMode.WIDTH) displayScalePct else options.widthScalePercent
+                    val previewHeight = if (options.scaleMode == ImageScaleMode.HEIGHT) displayScalePct else options.heightScalePercent
+                    val activeModeLabel = when (options.scaleMode) {
                         ImageScaleMode.OVERALL -> strings.imgOptScaleOverall
                         ImageScaleMode.WIDTH -> strings.imgOptScaleWidth
                         ImageScaleMode.HEIGHT -> strings.imgOptScaleHeight
                     }
-                },
-                onSelect = { mode -> onUpdate { it.copy(scaleMode = mode) } }
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            OmniSlider(
-                value = scaleDraft,
-                onValueChange = { raw -> scaleDraft = raw.coerceIn(10f, 200f) },
-                onValueChangeFinished = {
-                    val pct = scaleDraft.roundToInt().coerceIn(10, 200)
-                    onUpdate {
-                        when (it.scaleMode) {
-                            ImageScaleMode.OVERALL -> it.copy(overallScalePercent = pct)
-                            ImageScaleMode.WIDTH -> it.copy(widthScalePercent = pct)
-                            ImageScaleMode.HEIGHT -> it.copy(heightScalePercent = pct)
+                    val otherModified = buildList {
+                        if (options.scaleMode != ImageScaleMode.OVERALL && previewOverall != 100) {
+                            add("${strings.imgOptScaleOverall} $previewOverall%")
+                        }
+                        if (options.scaleMode != ImageScaleMode.WIDTH && previewWidth != 100) {
+                            add("${strings.imgOptScaleWidth} $previewWidth%")
+                        }
+                        if (options.scaleMode != ImageScaleMode.HEIGHT && previewHeight != 100) {
+                            add("${strings.imgOptScaleHeight} $previewHeight%")
                         }
                     }
-                },
-                valueRange = 10f..200f,
-                snapPoints = scaleSnaps,
-                strongSnapPoints = remember { listOf(100f) },
-                snapRadius = 4.5f
-            )
-        }
+                    val scaleSummary = buildString {
+                        append("$activeModeLabel $displayScalePct%")
+                        if (otherModified.isNotEmpty()) {
+                            append(" · ")
+                            append(otherModified.joinToString(" · "))
+                        }
+                    }
 
-        HorizontalDivider(thickness = 0.5.dp, color = omniColors.hairlineDivider)
-
-        // 4. Cohesive single-pass optional text watermark (zero extra decode/encode loss!)
-        val wmFieldShape = remember(omniColors.cardCornerRadiusDp) {
-            squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.62f, minDp = 8f, maxDp = 18f))
-        }
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = strings.mediaExtras.imgOptWatermarkTitle,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            OutlinedTextField(
-                value = options.watermarkText,
-                onValueChange = { raw -> onUpdate { it.copy(watermarkText = raw.take(48)) } },
-                singleLine = true,
-                placeholder = {
-                    Text(
-                        text = strings.mediaExtras.imgOptWatermarkHint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    val scaleSnaps = remember { listOf(50f, 100f, 150f) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = strings.imgOptScaleTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        SliderValueReadout(
+                            text = scaleSummary,
+                            isModified = displayScalePct != 100 || otherModified.isNotEmpty(),
+                            isSnapped = isValueAtDetent(displayScalePct.toFloat(), scaleSnaps, epsilon = 0.2f),
+                            onResetToDefault = {
+                                scaleDraft = 100f
+                                onUpdate {
+                                    when (it.scaleMode) {
+                                        ImageScaleMode.OVERALL -> it.copy(overallScalePercent = 100)
+                                        ImageScaleMode.WIDTH -> it.copy(widthScalePercent = 100)
+                                        ImageScaleMode.HEIGHT -> it.copy(heightScalePercent = 100)
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LiquidGlassCapsuleSelector(
+                        options = ImageScaleMode.entries,
+                        selected = options.scaleMode,
+                        labelProvider = { mode ->
+                            when (mode) {
+                                ImageScaleMode.OVERALL -> strings.imgOptScaleOverall
+                                ImageScaleMode.WIDTH -> strings.imgOptScaleWidth
+                                ImageScaleMode.HEIGHT -> strings.imgOptScaleHeight
+                            }
+                        },
+                        onSelect = { mode -> onUpdate { it.copy(scaleMode = mode) } }
                     )
-                },
-                shape = wmFieldShape,
-                modifier = Modifier.fillMaxWidth()
-            )
-            androidx.compose.animation.AnimatedVisibility(visible = options.watermarkText.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    OmniSlider(
+                        value = scaleDraft,
+                        onValueChange = { raw -> scaleDraft = raw.coerceIn(10f, 200f) },
+                        onValueChangeFinished = {
+                            val pct = scaleDraft.roundToInt().coerceIn(10, 200)
+                            onUpdate {
+                                when (it.scaleMode) {
+                                    ImageScaleMode.OVERALL -> it.copy(overallScalePercent = pct)
+                                    ImageScaleMode.WIDTH -> it.copy(widthScalePercent = pct)
+                                    ImageScaleMode.HEIGHT -> it.copy(heightScalePercent = pct)
+                                }
+                            }
+                        },
+                        valueRange = 10f..200f,
+                        snapPoints = scaleSnaps,
+                        strongSnapPoints = remember { listOf(100f) },
+                        snapRadius = 4.5f
+                    )
+                }
+
+                HorizontalDivider(thickness = 0.5.dp, color = omniColors.hairlineDivider)
+
+                // 4. Cohesive single-pass optional text watermark (zero extra decode/encode loss!)
+                val wmFieldShape = remember(omniColors.cardCornerRadiusDp) {
+                    squircleShape(resolveAdaptiveTileCornerDp(omniColors.cardCornerRadiusDp, ratio = 0.62f, minDp = 8f, maxDp = 18f))
+                }
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    LiquidGlassCapsuleSelector(
-                        options = listOf(true, false),
-                        selected = options.watermarkTiled,
-                        labelProvider = { tiled ->
-                            if (tiled) strings.track1.pdfWatermarkTiled else strings.track1.pdfWatermarkSingle
-                        },
-                        onSelect = { tiled -> onUpdate { it.copy(watermarkTiled = tiled) } }
+                    Text(
+                        text = strings.mediaExtras.imgOptWatermarkTitle,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    val inkOptions = remember(strings) {
-                        listOf(
-                            0xFF1F2937L to strings.mediaExtras.watermarkColorDark,
-                            0xFFFFFFFFL to strings.mediaExtras.watermarkColorWhite,
-                            0xFF6B7280L to strings.mediaExtras.watermarkColorGray
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        inkOptions.forEach { (argb, label) ->
-                            val selected = (options.watermarkColorArgb and 0xFFFFFFL) == (argb and 0xFFFFFFL)
-                            OmniSelectableTile(
-                                title = label,
-                                selected = selected,
-                                onClick = { onUpdate { it.copy(watermarkColorArgb = argb) } },
-                                compact = true,
-                                minHeight = 42.dp,
-                                titleFontSizeSp = 12f,
-                                horizontalPaddingOverride = 4.dp,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                    var wmOpacityDraft by remember(options.watermarkOpacity) {
-                        mutableFloatStateOf(options.watermarkOpacity.coerceIn(0.05f, 0.80f))
-                    }
-                    val wmOpacitySnaps = remember { listOf(0.15f, 0.25f, 0.40f, 0.60f) }
-                    val wmPct = (wmOpacityDraft * 100f).roundToInt().coerceIn(5, 80)
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                    val focusManager = LocalFocusManager.current
+                    OutlinedTextField(
+                        value = options.watermarkText,
+                        onValueChange = { raw -> onUpdate { it.copy(watermarkText = raw.take(48)) } },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                        placeholder = {
                             Text(
-                                text = strings.track1.pdfWatermarkOpacityLabel,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                text = strings.mediaExtras.imgOptWatermarkHint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            SliderValueReadout(
-                                text = "$wmPct%",
-                                isModified = wmPct != 25,
-                                isSnapped = isValueAtDetent(wmOpacityDraft, wmOpacitySnaps, epsilon = 0.008f),
-                                onResetToDefault = {
-                                    wmOpacityDraft = 0.25f
-                                    onUpdate { it.copy(watermarkOpacity = 0.25f) }
+                        },
+                        shape = wmFieldShape,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    AnimatedVisibility(visible = options.watermarkText.isNotBlank()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            LiquidGlassCapsuleSelector(
+                                options = listOf(true, false),
+                                selected = options.watermarkTiled,
+                                labelProvider = { tiled ->
+                                    if (tiled) strings.track1.pdfWatermarkTiled else strings.track1.pdfWatermarkSingle
+                                },
+                                onSelect = { tiled -> onUpdate { it.copy(watermarkTiled = tiled) } }
+                            )
+                            val inkOptions = remember(strings) {
+                                listOf(
+                                    0xFF1F2937L to strings.mediaExtras.watermarkColorDark,
+                                    0xFFFFFFFFL to strings.mediaExtras.watermarkColorWhite,
+                                    0xFF6B7280L to strings.mediaExtras.watermarkColorGray
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                inkOptions.forEach { (argb, label) ->
+                                    val selected = (options.watermarkColorArgb and 0xFFFFFFL) == (argb and 0xFFFFFFL)
+                                    OmniSelectableTile(
+                                        title = label,
+                                        selected = selected,
+                                        onClick = { onUpdate { it.copy(watermarkColorArgb = argb) } },
+                                        compact = true,
+                                        minHeight = 48.dp,
+                                        titleFontSizeSp = 12f,
+                                        horizontalPaddingOverride = 4.dp,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
-                            )
+                            }
+                            var wmOpacityDraft by remember(options.watermarkOpacity) {
+                                mutableFloatStateOf(options.watermarkOpacity.coerceIn(0.05f, 0.80f))
+                            }
+                            val wmOpacitySnaps = remember { listOf(0.15f, 0.25f, 0.40f, 0.60f) }
+                            val wmPct = (wmOpacityDraft * 100f).roundToInt().coerceIn(5, 80)
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = strings.track1.pdfWatermarkOpacityLabel,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    SliderValueReadout(
+                                        text = "$wmPct%",
+                                        isModified = wmPct != 25,
+                                        isSnapped = isValueAtDetent(wmOpacityDraft, wmOpacitySnaps, epsilon = 0.008f),
+                                        onResetToDefault = {
+                                            wmOpacityDraft = 0.25f
+                                            onUpdate { it.copy(watermarkOpacity = 0.25f) }
+                                        }
+                                    )
+                                }
+                                OmniSlider(
+                                    value = wmOpacityDraft,
+                                    onValueChange = { raw ->
+                                        wmOpacityDraft = (raw * 100f).roundToInt().coerceIn(5, 80) / 100f
+                                    },
+                                    onValueChangeFinished = {
+                                        val committed = (wmOpacityDraft * 100f).roundToInt().coerceIn(5, 80) / 100f
+                                        onUpdate { it.copy(watermarkOpacity = committed) }
+                                    },
+                                    valueRange = 0.05f..0.80f,
+                                    snapPoints = wmOpacitySnaps,
+                                    strongSnapPoints = remember { listOf(0.25f) },
+                                    snapRadius = 0.02f
+                                )
+                            }
                         }
-                        OmniSlider(
-                            value = wmOpacityDraft,
-                            onValueChange = { raw ->
-                                wmOpacityDraft = (raw * 100f).roundToInt().coerceIn(5, 80) / 100f
-                            },
-                            onValueChangeFinished = {
-                                val committed = (wmOpacityDraft * 100f).roundToInt().coerceIn(5, 80) / 100f
-                                onUpdate { it.copy(watermarkOpacity = committed) }
-                            },
-                            valueRange = 0.05f..0.80f,
-                            snapPoints = wmOpacitySnaps,
-                            strongSnapPoints = remember { listOf(0.25f) },
-                            snapRadius = 0.02f
-                        )
                     }
                 }
             }
