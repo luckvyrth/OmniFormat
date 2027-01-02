@@ -103,6 +103,6 @@ jobs:
       - name: Assemble Release APKs
         run: ./gradlew :app:assembleFullRelease :app:assembleFossRelease --stacktrace
 
-      - name: Verify Release APKs (full & foss flavors: 16KB, permissions, Baseline Profile)
+      - name: "Verify Release APKs (full & foss flavors: 16KB, permissions, Baseline Profile)"
         shell: bash
         run: python3 scripts/verify_release_apk.py --flavor all
